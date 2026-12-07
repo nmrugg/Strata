@@ -8763,6 +8763,9 @@ def make_handler(svc: Service):
             if path == "/config":
                 self._config_post()
                 return
+            if path == "/mcp":                              # the Monitor's chips and the Settings page: an MCP
+                self._mcp_post()                            # server or tool off/on, a server added or removed,
+                return                                      # and the tool-name aliases (todo #mcp-live-toggles)
             if path in ("/unload", "/load") and not self._control_body():
                 return
             # JSON from Strata's own page only, as /settings: else a plain form POST from any site unloads the model
@@ -9093,6 +9096,122 @@ def make_handler(svc: Service):
                 self._json(500, {"error": {"type": "server_error", "message": f"the run config cannot be read: {e}"}})
                 return
             self._json(200, runconfig.view(cfg, svc.config_path))
+
+        def _mcp_post(self):
+            """The MCP switches - the Monitor's chips and the composer's wrench panel, which post the same change
+            through the same endpoint.  JSON from Strata's own page only, as /config (the key is checked before).
+            It writes the run config AND updates the running hub, so a switch is live without a restart.  What it
+            costs: the tool list is rendered into the first system turn and reuse is exact token-prefix matching,
+            so a conversation whose list changed reads its history again on its next message - the page says so
+            where the switches are (todo #mcp-server-toggle, #tool-exclude, #mcp-chat-picker).
+            A change that turns out to be a no-op answers 200 with changed: []: two views of one switch can send
+            the same click twice, and a 400 there broke the card.
+
+            The body carries "mcp" (the server and tool switches) and/or "mcp_aliases" (the tool-name aliases,
+            todo #mcp-tool-alias).  Aliases cost nothing in the prompt: they never name a tool to the model, so
+            they change no conversation's tools block and need no re-read and no reload."""
+            body = self._body()
+            if not self._own_page("the MCP servers can be changed"):
+                return
+            if not svc.config_path:
+                self._json(404, {"error": {"message": "this server was started without a run config"}})
+                return
+            try:
+                req = json.loads(body or b"{}")
+                if not isinstance(req, dict) or not any(k in req for k in ("mcp", "mcp_aliases")):
+                    raise ValueError('send {"mcp": [...]} and/or {"mcp_aliases": {"name": "tool", ...}}')
+                with svc.config_lock:
+                    cfg = runconfig.load(svc.config_path)
+                    changed: list[str] = []
+                    alias_changed: list[str] = []
+                    server_changed: list[str] = []
+                    new = cfg
+                    alias_block = None
+                    if "mcp_aliases" in req:
+                        new, alias_changed, alias_block = runconfig.set_mcp_aliases(cfg, req["mcp_aliases"])
+                        changed += alias_changed
+                    if "mcp" in req:
+                        # a whole-server change needs the tool names, and only the running hub has them
+                        known = {s.name: [t["name"] for t in s.tools]
+                                 for s in svc.mcp.servers.values()} if svc.mcp else None
+                        new, server_changed = runconfig.set_mcp(new, req["mcp"], known)
+                        changed += server_changed
+                    bak = runconfig.save(svc.config_path, new) if changed else None
+            except ValueError as e:
+                self._json(400, {"error": {"type": "invalid_request_error", "message": str(e)}})
+                return
+            except SystemExit as e:
+                # a validator that stops the process is a bug, but nothing a request thread raises may take the
+                # server down with it - that would end every chat on this box (todo #mcp-server-add)
+                self._json(400, {"error": {"type": "invalid_request_error", "message": str(e)}})
+                return
+            except OSError as e:
+                self._json(500, {"error": {"type": "server_error", "message": f"the run config cannot be written: {e}"}})
+                return
+            # Apply it to the running hub too (todo #mcp-live-toggles): a new conversation sees the change from its
+            # next request, with no restart.  A conversation that already carries the old list sends it
+            # (strata_mcp_tools) and keeps its prompt - except when a whole server goes off, whose tools can no
+            # longer be rendered at all: that chat re-reads, and "reloads" tells the page to say so.
+            live, reloads = [], []
+            block = runconfig.mcp_block(new)[0] or {}
+            # server_changed, not changed: an aliases-only write must not start a hub for servers the file
+            # already had and this server chose not to run (todo #mcp-tool-alias)
+            if svc.mcp is None and server_changed and block:
+                # the first MCP server this config ever had.  A switch has needed no restart since
+                # todo #mcp-live-toggles, so an added server must not be the exception (todo #mcp-server-add).
+                # Every entry was checked by runconfig.set_mcp already, and servers_from drops the ones the config
+                # leaves off, so this cannot start something the file does not ask for.
+                try:
+                    hub = McpHub(servers_from(block, Path(svc.config_path).name), settings_from(new),
+                                 alias_map(new))
+                except SystemExit as e:                   # never fatal on a request thread
+                    print(f"[strata] the MCP servers are in the file, but the hub could not start: {e}", flush=True)
+                else:
+                    import atexit
+                    svc.mcp = hub
+                    hub.start()
+                    atexit.register(hub.close)            # what Strata started ends with it, as at start-up
+            if svc.mcp is not None:
+                if alias_block is not None:               # the aliases are the hub's now, live (todo #mcp-tool-alias)
+                    svc.mcp.refresh_aliases(alias_block)
+                    live += [f"alias {ch}" for ch in alias_changed]
+                for ch in req.get("mcp") or []:
+                    name = str(ch.get("server") or "")
+                    if ch.get("add") is not None or ch.get("edit") is not None:
+                        # an added or changed entry is not a toggle: the running server has to be closed and
+                        # rebuilt from the new one, or the hub keeps answering with tools the file no longer
+                        # describes (todo #mcp-server-add)
+                        entry = block.get(name)
+                        if isinstance(entry, dict):
+                            if entry.get("disabled") is True:
+                                svc.mcp.set_server_disabled(name, True)
+                            elif svc.mcp.replace_server(name, entry):
+                                live.append(f"{name} ({'added' if ch.get('add') is not None else 'changed'})")
+                    elif ch.get("remove") is not None:
+                        if svc.mcp.set_server_disabled(name, True):
+                            live.append(f"{name} (removed)")
+                            reloads.append(name)          # its tools can no longer be rendered: those chats re-read
+                    elif ch.get("tool") is not None:
+                        if svc.mcp.set_tool_disabled(name, str(ch["tool"]), ch.get("enabled", True) is not True):
+                            live.append(f"{name}__{ch['tool']}")
+                    elif ch.get("tools") is not None:
+                        want = {str(x) for x in ch["tools"]}
+                        s = svc.mcp.servers.get(name)
+                        if s is not None:
+                            for t in s.tools:
+                                svc.mcp.set_tool_disabled(name, t["name"], t["name"] not in want)
+                            live.append(f"{name} ({len(want)} tools on)")
+                    elif "disabled" in ch:
+                        off = ch["disabled"] is True
+                        if svc.mcp.set_server_disabled(name, off, block.get(name)):
+                            live.append(f"{name} ({'off' if off else 'on'})")
+                            if off:
+                                reloads.append(name)
+            if changed:
+                print(f"[strata] the MCP changes: {', '.join(changed)} in "
+                      f"{Path(svc.config_path).name} (the earlier file: {bak.name}); live, no restart", flush=True)
+            self._json(200, {"changed": changed, "configured": runconfig.mcp_state(new),
+                             "live": live, "reloads": reloads})
 
         def _config_post(self):
             """#564: change a few documented keys of the run config - JSON from Strata's own page only, as

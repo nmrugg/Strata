@@ -426,7 +426,9 @@ class LoopFixture(unittest.TestCase):
         tok = ByteTokenizer()
         self.engine = ScriptedEngine(tok, list(scripts), delay_s=delay_s)
         self.svc = Service(self.engine, tok, ChatTemplate(ROOT / "serve/chat_template.jinja"))
-        self.svc.undeclared_tool_calls = self.undeclared
+        # getattr, not self.undeclared: test_mcp_media.ImageLoop borrows these methods by assignment rather
+        # than inheriting the class, so it has no class attribute to find
+        self.svc.undeclared_tool_calls = getattr(self, "undeclared", "text")
         self.svc.mcp = self.hub
         self.httpd = serve(self.svc, port=0)
         self.base = f"http://127.0.0.1:{self.httpd.server_address[1]}"
