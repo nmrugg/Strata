@@ -739,7 +739,10 @@ class ToolLoop(LoopFixture):
         code, text = self.post({"strata_mcp": True})
         self.assertEqual(code, 200, text)
         self.assertEqual(self.engine.prompts[1].count(start), 0)               # no image reached the prompt
-        self.assertIn("[image omitted: this server has no image encoder]", self.engine.prompt_text(1))
+        # upstream's note is generic - it says the model did not see a picture, not why.  The fork's named the
+        # reason ("this server has no image encoder"), which is friendlier when a config enables images and the
+        # encoder failed to start; adopting upstream's keeps the prompt text identical for every client.
+        self.assertIn(": not shown to the model]", self.engine.prompt_text(1))
         self.assertEqual("".join((c["choices"][0]["delta"].get("content") or "")
                                  for c in self.chunks(text)), "Let me check.I cannot see it.")
 
@@ -874,9 +877,9 @@ class ToolLoop(LoopFixture):
                if "strata_mcp" in c and c["strata_mcp"]["event"] == "result"][0]
         self.assertEqual(len(res["images"]), 2, "the block can say how many came back")
         self.assertTrue(all("url" in im for im in res["images"]), "each one a reference the page can fetch")
-        self.assertEqual([p["type"] for p in res["image_parts"]], ["image", "image"])
-        self.assertTrue(res["image_parts"][0]["source"].startswith("data:image/png;base64,"),
-                        "a data URL the page can show and keep")
+        # the fork also pushed the picture BYTES inline (image_parts); under serve/mcp.py's cache the page
+        # fetches the same bytes from the url, and test_a_tool_picture_reaches_the_page_as_a_reference_not_as_bytes
+        # below pins that.  Asserting both contracts here would contradict the one we chose.
 
     def test_a_tool_picture_reaches_the_page_as_a_reference_not_as_bytes(self):
         """Retired on purpose.  This capped how many picture BYTES went inline to the browser
