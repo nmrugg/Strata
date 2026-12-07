@@ -4726,7 +4726,7 @@ class Service:
         self.reasoning_budget_tokens = 0                 # #123: the config's default thinking budget (0: none)
         self.repeat_stop_tokens = REPEAT_STOP_TOKENS     # #606: one token this many times in a row ends a reply (0: off)
         self.anthropic_think_unasked = True               # #278: "anthropic_thinking": "on_request" -> False
-        self.undeclared_tool_calls = "text"               # #4622: config "undeclared_tool_calls": "call" hands a call of an undeclared name to the client
+        self.undeclared_tool_calls = "call"                # #4622: config "undeclared_tool_calls": "call" hands a call of an undeclared name to the client
         self.tool_call_recovery = True                    # default on (0.2.8): tool calls in forms next to the template's; config "tool_call_recovery": false turns it off
         self.fence_quoted_thinking = False                # opt-in: a closing think tag inside a code fence is the tag quoted
         self.conv_locks: dict[str, list] = {}             # conversation token -> [lock, waiters]
@@ -7752,6 +7752,11 @@ def anthropic_events(svc: Service, req: dict, ids, thinking, tools, max_new, can
                 continue
             if ev.kind == "tool_call" and ev.call.id in streamed:
                 finished.add(ev.call.id)
+                continue
+            if ev.kind == "tool_cut":
+                # a call the model opened and never finished: there is no tool_use block to open for it.  The
+                # MCP loop answers that shape (run_with_mcp); a plain Anthropic client has nobody to answer it,
+                # so it sees nothing - exactly what it saw before this event existed.
                 continue
             want = {"reasoning": "thinking", "content": "text", "tool_call": "tool_use", "tool_start": "tool_use"}[ev.kind]
             if ev.kind not in ("tool_call", "tool_start") and not ev.text:

@@ -3178,10 +3178,15 @@ class OutputParser:
                 # announced (so the client saw a tool start) and never finished: nothing is delivered for it (#211),
                 # which from the chat looks like the engine died.  Counted, so the server can say so instead.
                 self.abandoned += 1
-                # Handed to the tool loop whole: the name and the parameters that did close, plus the parameter it
-                # stopped inside.  A half-written call must never be RUN - that is how a truncated command would
-                # execute - so the loop answers it with the note instead (item unread-call-recovery).
                 out.append(Event("tool_cut", text=self.sparam or "", call=self.scall))
+            elif self.scall is not None:
+                # the output ended INSIDE an announced call: the name and the parameters that did close are handed
+                # to the tool loop whole, together with the parameter it stopped inside.  A half-written call must
+                # NEVER be run - that is how a truncated command would execute - so the loop answers it with the
+                # note instead of calling the tool (item unread-call-recovery).
+                self.abandoned += 1
+                out.append(Event("tool_cut", text=self.sparam or self.spname or self.sraw_pname or "",
+                                 call=self.scall))
             self.buf = ""
             self._reset_scan()
             return out
