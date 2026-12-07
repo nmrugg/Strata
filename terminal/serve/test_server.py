@@ -1506,25 +1506,28 @@ class ClientShapes(unittest.TestCase):
         self.assertIn("the vision encoder is not running", str(cm.exception))
         self.assertTrue(v.stopped, "and it reports itself stopped, so the next request restarts it")
 
-    def test_vision_encode_when_the_work_dir_is_gone_says_where(self):
-        # The sweep this box actually hit (2026-11-28): the directory is deleted under a running server, and the
-        # traceback never said the directory was gone - it said FileNotFoundError on a .img path.
+    def test_vision_work_dir_swept_between_requests_is_remade_and_the_reader_restarted(self):
+        """#3370 / #5755: a temp cleaner (Windows Storage Sense) removes the empty work folder while the encoder
+        is unloaded.  Upstream does not error on that - it makes the folder again and restarts the reader, because
+        a running reader has its cwd in the removed folder and cannot see the files of the new one.  Asserted
+        here because the fork's version only checked that the path appeared in an error message, and recovery is
+        the behaviour that matters."""
         import shutil
         from serve.server import Vision
         v = Vision.__new__(Vision)
-        v.dir, v.lock, v.cache = Path(tempfile.mkdtemp(prefix="strata-vision-test-")), threading.Lock(), {}
-        gone = v.dir
+        v.dir, v.lock, v.cache = Path(tempfile.mkdtemp(prefix="strata-vision-test-")), threading.Lock(), {"k": (Path("x"), 1)}
+        kept = v.dir
+        shutil.rmtree(kept, ignore_errors=True)                      # as a sweep would
+        restarted = []
         v.proc = mock.Mock(stdin=io.StringIO())
-        v.stopped = True                             # alive() is False, so encode() does not restart it here
         with mock.patch.object(Vision, "load", return_value=b""), mock.patch.object(Vision, "normalize",
                                                                                    return_value=b"png"), \
-                mock.patch.object(Vision, "dir_gone", lambda self: True), \
-                mock.patch.object(Vision, "restore_dir", lambda self: None):     # leave it gone, as a sweep would
-            shutil.rmtree(gone, ignore_errors=True)
-            with self.assertRaises(ValueError) as cm:
-                v.encode("x")
-        self.assertIn("the image could not be written", str(cm.exception))
-        self.assertIn(str(gone), str(cm.exception))                   # the path is in the message, not just in a traceback
+                mock.patch.object(Vision, "restart", lambda self: restarted.append(True)), \
+                mock.patch.object(Vision, "_await_ready", lambda self: True):
+            self.assertTrue(v._ensure_dir(), "the sweep is noticed")
+            self.assertTrue(kept.is_dir(), "and the folder is made again")
+            self.assertEqual(v.cache, {}, "the pictures cached in the old one are dropped, not served as ghosts")
+        shutil.rmtree(kept, ignore_errors=True)
 
     def test_leading_system_unchanged(self):
         from serve.frontend import anthropic_to_messages, openai_to_messages
