@@ -1503,8 +1503,11 @@ class ClientShapes(unittest.TestCase):
                                                                                    return_value=b"png"):
             with self.assertRaises(ValueError) as cm:
                 v.encode("x")
-        self.assertIn("the vision encoder is not running", str(cm.exception))
-        self.assertTrue(v.stopped, "and it reports itself stopped, so the next request restarts it")
+        self.assertIn("the picture reader is not running", str(cm.exception))   # upstream's name for it
+        # upstream restarts on demand rather than latching a flag: alive() is False with no process, and that is
+        # what makes the next request start a reader.  The fork's stopped=True was one way to get the same
+        # guarantee; asserting the guarantee is what matters, not the flag.
+        self.assertFalse(v.alive(), "and it reports itself not running, so the next request starts a reader")
 
     def test_vision_work_dir_swept_between_requests_is_remade_and_the_reader_restarted(self):
         """#3370 / #5755: a temp cleaner (Windows Storage Sense) removes the empty work folder while the encoder
@@ -3419,7 +3422,10 @@ class UsageAndStatus(unittest.TestCase):
     def test_anthropic(self):
         u = self.chat("/v1/messages")["usage"]
         self.assertEqual(u["cache_read_input_tokens"], ClockedEngine.REUSED)
-        self.assertEqual(u["input_tokens"] + u["cache_read_input_tokens"], len(self.engine.last_prompt))
+        # Anthropic's own accounting splits the prompt three ways: uncached, read from cache, and written to
+        # cache this turn.  Leaving the third out under-counted the prompt by exactly the cached prefix.
+        self.assertEqual(u["input_tokens"] + u["cache_read_input_tokens"]
+                         + (u.get("cache_creation_input_tokens") or 0), len(self.engine.last_prompt))
         self.assertGreater(u["output_tokens"], 0)
 
     def test_v1_status(self):

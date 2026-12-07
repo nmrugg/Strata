@@ -3801,6 +3801,13 @@ class Vision:
                 except RuntimeError as e:                 # silent for VISION_ENCODE_S: the encoder was ended (#1317)
                     self.stopped = True                   # alive() is False, so the next request starts it again
                     raise ValueError(str(e)) from None
+            except OSError as e:                          # #352: the encoder died between starting and this write
+                # A BrokenPipeError here used to reach the handler's `except OSError: raise`, which dropped the
+                # connection with no answer at all: the page saw a stream that said nothing and the server's
+                # window got a traceback instead of a reason.  Name it as a 400 we own, keep the OS's words in
+                # it, and mark the reader gone so the next request starts a new one.
+                self.stopped = True
+                raise ValueError(f"the vision encoder stopped: {e}") from None
             finally:                                                   # #352: also when the encoder's pipe is gone
                 img.unlink(missing_ok=True)
             if not line.startswith("OK"):
