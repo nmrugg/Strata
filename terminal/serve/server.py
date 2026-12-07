@@ -5850,17 +5850,21 @@ class Service:
             state = "unloaded"
         else:
             state = "idle"
+        # busy is False between engine rounds, which is exactly while a tool runs - so gating the numbers on
+        # busy alone made the Context fill gauge read 0% mid-turn (the report this fixes).  The figures are in
+        # status for the whole turn; the gate has to include the wait.
+        shown = bool(s.get("busy")) or bool(tool_running)
         live = {"state": state, "queued": s.get("queued", 0), "tool": tool_running,
-                "phase": s.get("phase") if s.get("busy") else None,
-                "prompt_tokens": s.get("prompt_tokens") if s.get("busy") else None,
-                "prompt_read": None, "prompt_total": None, "generated": s.get("generated") if s.get("busy") else None,
-                "max_tokens": s.get("max_tokens") if s.get("busy") else None,
-                "elapsed_s": round(now - s["started"], 1) if s.get("busy") and s.get("started") else None,
+                "phase": s.get("phase") if shown else None,
+                "prompt_tokens": s.get("prompt_tokens") if shown else None,
+                "prompt_read": None, "prompt_total": None, "generated": s.get("generated") if shown else None,
+                "max_tokens": s.get("max_tokens") if shown else None,
+                "elapsed_s": round(now - s["started"], 1) if shown and s.get("started") else None,
                 "tok_s": round(self._tok_s(), 1) if state == "generating" else None,
                 "tok_s_mean": round(self._tok_s_mean(), 1) if state == "generating" else None,
-                "prefill_tok_s_mean": getattr(self.engine, "prefill_tok_s_mean", None) if s.get("busy") else None,
+                "prefill_tok_s_mean": getattr(self.engine, "prefill_tok_s_mean", None) if shown else None,
                 # #4636: prompt tokens the prefix cache already held for the running request (RESUME): the Context gauge's Cached share
-                "reused": int(getattr(self.engine, "reused", 0) or 0) if s.get("busy") else None,
+                "reused": int(getattr(self.engine, "reused", 0) or 0) if shown else None,
                 # which of the page's chats the engine is holding: the request said so with strata_conv, and the
                 # per-conversation turn lock is keyed on the same token (item turn-lock-per-conversation)
                 "conv": s.get("conv"),
