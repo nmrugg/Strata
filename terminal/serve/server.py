@@ -7187,6 +7187,10 @@ class Service:
                                 "prompt_total": len(ids), "prompt_read": last.get("prompt_read"),
                                 "reasoning_recoveries": recovery_count,
                                 "reasoning_repeat_coverage": round(repeat_coverage, 3),
+                                # how many tools this request rendered: the tools block is the first system turn,
+                                # so a round whose count differs from the one before it broke every chat's prefix
+                                # from that point (item unread-call-recovery, the re-read question)
+                                "tools": len(tools or []),
                                 "engine_generated": last.get("generated"),
                                 "prompt_ms": last.get("prompt_ms"), "decode_ms": last.get("decode_ms"),
                                 "decode_tok_s": round(last["generated"] / (last["decode_ms"] / 1000), 1)

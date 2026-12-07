@@ -559,6 +559,12 @@ def result_text(result: dict) -> str:
     return "\n".join(parts)
 
 
+# The largest base64 payload cache_images will take from a tool, in characters of base64 (about 18 MB decoded).
+# A server must not be able to hand the conversation a picture of any size.  Named rather than a literal so the
+# cap is checkable without editing the function (item ai-image-visible).
+MAX_IMAGE_B64_CHARS = 24_000_000
+
+
 def cache_images(result, directory):
     """Keep raster tool outputs outside chat history; never expose arbitrary tool paths."""
     images = []
@@ -572,7 +578,7 @@ def cache_images(result, directory):
         if block.get("type") != "image" or mime not in types or len(images) >= 4:
             continue
         encoded = block.get("data")
-        if not isinstance(encoded, str) or len(encoded) > 24_000_000:
+        if not isinstance(encoded, str) or len(encoded) > MAX_IMAGE_B64_CHARS:
             continue
         try:
             data = base64.b64decode(encoded, validate=True)

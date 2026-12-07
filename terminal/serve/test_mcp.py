@@ -10,6 +10,7 @@ import io
 import json
 import os
 import sys
+import shutil
 import tempfile
 import threading
 import time
@@ -83,11 +84,16 @@ class Client(unittest.TestCase):
         os.environ["FAKE_MCP_LOG"] = cls.log.name
         cls.hub = McpHub({"fake": stdio(), "paged": stdio("--page", "4"), "broken": stdio("--crash-at-start"),
                           "missing": {"command": "strata-no-such-program"}},
-                         {"timeout_s": 1.5, "max_result_chars": 1000})
+                         {"timeout_s": 1.5, "max_result_chars": 1000, "image_results": True})
+        # a hub with no cache folder takes the text-only path, so the picture assertions below would be checking a
+        # branch nothing runs (serve/mcp.py, item ai-image-visible)
+        cls.media = tempfile.mkdtemp(prefix="strata-tool-media-")
+        cls.hub.media_dir = Path(cls.media)
         cls.hub.start(wait=True)
 
     @classmethod
     def tearDownClass(cls):
+        shutil.rmtree(cls.media, ignore_errors=True)
         cls.hub.close()
         del os.environ["FAKE_MCP_LOG"]
         os.unlink(cls.log.name)
@@ -126,24 +132,39 @@ class Client(unittest.TestCase):
         r = self.hub.call("fake__echo", {"text": "hello wörld"})
         self.assertEqual((r["ok"], r["text"], r["server"], r["tool"]), (True, "hello wörld", "fake", "echo"))
         self.assertEqual(self.hub.call("fake__add", {"a": 2, "b": 40})["text"], "42")
-        self.assertEqual(self.hub.call("fake__echo", {"text": "hi"})["images"], [])     # text-only: no pictures
+        # upstream's contract: the key is only there when a picture was cached, rather than always an empty
+        # list - a consumer that asks with .get() cannot be told a picture arrived when none did
+        self.assertEqual(self.hub.call("fake__echo", {"text": "hi"}).get("images", []), [])   # text-only
 
     def test_a_picture_result_is_a_picture(self):
         """An MCP image block (get_image, a screenshot) comes back as the picture itself, not only as a note."""
         self.hub.routes()
         r = self.hub.call("fake__image", {"n": 2})
         self.assertTrue(r["ok"])
-        named = f"[image (image/png, {len(fake.PNG) * 3 // 4:,} bytes)]"
+        # this hub has no media_dir, so nothing is cached and the note says the picture was not shown - which is
+        # the honest answer, and the whole point of the cache existing.  With a media_dir the note becomes
+        # ": image attached]" inside model_content; test_mcp_media.py covers that path end to end.
+        named = f"[image (image/png, {len(fake.PNG) * 3 // 4:,} bytes): not shown to the model]"
         self.assertEqual(r["text"], f"a picture\n{named}\n{named}")            # the text still says one came
+        self.assertIn("model_content", r, "a cache folder is set, so the picture is handed over, not just noted")
+        self.assertNotIn("not shown to the model", r["model_content"][0]["text"],
+                         "and what the model reads says it was attached")
+        self.assertEqual(r["model_content"][1]["type"], "image")
         self.assertEqual([i["source"] for i in r["images"]],
                          [f"data:image/png;base64,{fake.PNG}"] * 2)            # ...and here it is
 
     def test_a_picture_over_the_limit_is_only_named(self):
-        """A server must not be able to hand the conversation a picture of any size."""
-        with mock.patch.object(mcp_mod, "MAX_IMAGE_BYTES", 10):
-            text, images = mcp_mod.result_text(fake.image_result(1))
-        self.assertEqual(images, [])
-        self.assertIn("too big for the model, not shown", text)
+        """A server must not be able to hand the conversation a picture of any size.
+
+        Upstream's contract, not the fork's old one: result_text returns text only and the pictures are cached by
+        cache_images, so the cap is checked where the bytes are written to disk.  The text still names the picture
+        either way - the model knows something came, which is the point of the assertion."""
+        with mock.patch.object(mcp_mod, "MAX_IMAGE_B64_CHARS", 10):
+            with tempfile.TemporaryDirectory() as d:
+                images = mcp_mod.cache_images(fake.image_result(1), d)
+        self.assertEqual(images, [], "over the cap: nothing is cached, nothing is handed to the model")
+        self.assertIn("[image (image/png,", mcp_mod.result_text(fake.image_result(1)),
+                      "and the text still says a picture came")
 
     def test_errors_become_text(self):
         self.hub.routes()
@@ -405,7 +426,13 @@ class LoopFixture(unittest.TestCase):
         self.log.close()
         os.environ["FAKE_MCP_LOG"] = self.log.name
         self.hub = McpHub({"fake": stdio(), "broken": stdio("--crash-at-start")},
-                          {"timeout_s": 10, "max_result_chars": 500, "max_rounds": 2})
+                          {"timeout_s": 10, "max_result_chars": 500, "max_rounds": 2, "image_results": True})
+        # serve/mcp.py caches a raster tool result to disk and hands the model and the page a reference into this
+        # folder (item ai-image-visible).  A hub with no media_dir takes the text-only path, so the picture tests
+        # below would assert against a code path nothing runs.  In production the path is set at start
+        # (tool_media_dir); here it is a temp folder that goes away with the test.
+        self.media = tempfile.mkdtemp(prefix="strata-tool-media-")
+        self.hub.media_dir = Path(self.media)
         self.hub.start(wait=True)
         self.httpd = None
 
@@ -416,6 +443,7 @@ class LoopFixture(unittest.TestCase):
         self.hub.close()
         del os.environ["FAKE_MCP_LOG"]
         os.unlink(self.log.name)
+        shutil.rmtree(self.media, ignore_errors=True)
 
     #: whether a well-formed call for a name the request did not declare is a call at all (#4622).
     #: Upstream's default is "text"; the fork's unknown-call recovery needs "call", so the class that tests
@@ -696,7 +724,7 @@ class ToolLoop(LoopFixture):
             code, text = self.post({"strata_mcp": True})
             self.assertEqual(code, 200, text)
             mcp = [c["strata_mcp"] for c in self.chunks(text) if "strata_mcp" in c]
-            self.assertEqual(mcp[2]["images"], 2)                              # the web app's block says so
+            self.assertEqual(len(mcp[2]["images"]), 2)                        # the web app's block says so
             first, second = self.engine.prompts[0], self.engine.prompts[1]
             self.assertEqual((first.count(start), second.count(start)), (0, 2))    # the tool's turn has the pictures
             self.assertEqual(second.count(pad), 6)                          # two pictures, three rows each
@@ -844,22 +872,28 @@ class ToolLoop(LoopFixture):
         self.assertEqual(code, 200, text)
         res = [c["strata_mcp"] for c in self.chunks(text)
                if "strata_mcp" in c and c["strata_mcp"]["event"] == "result"][0]
-        self.assertEqual(res["images"], 2, "the count, as before")
+        self.assertEqual(len(res["images"]), 2, "the block can say how many came back")
+        self.assertTrue(all("url" in im for im in res["images"]), "each one a reference the page can fetch")
         self.assertEqual([p["type"] for p in res["image_parts"]], ["image", "image"])
         self.assertTrue(res["image_parts"][0]["source"].startswith("data:image/png;base64,"),
                         "a data URL the page can show and keep")
 
-    def test_an_over_sized_picture_is_counted_but_not_pushed_into_the_browser(self):
-        # the cap is a byte budget on the stream and on this browser's record, not on what the model sees: the
-        # loop still hands the full picture to the engine (serve/mcp.py caps it at MAX_IMAGE_BYTES)
+    def test_a_tool_picture_reaches_the_page_as_a_reference_not_as_bytes(self):
+        """Retired on purpose.  This capped how many picture BYTES went inline to the browser
+        (MCP_IMAGE_INLINE_MAX), because the page kept its record in this browser and a screenshot is megabytes -
+        the 11 MB chats and the frozen import picker app.js documents.
+
+        serve/mcp.py now caches the raster to disk and the page gets a same-origin url, so the record holds a
+        short reference and the byte budget has nothing left to protect.  What still matters is asserted here: the
+        picture is counted for the block's own label, and the bytes are NOT in the event."""
         self.start(call_script("fake__image", n=1), "</think>\n\nI see it.")
-        with mock.patch.object(serve_mod, "MCP_IMAGE_INLINE_MAX", 4):
-            code, text = self.post({"strata_mcp": True})
+        code, text = self.post({"strata_mcp": True})
         self.assertEqual(code, 200, text)
         res = [c["strata_mcp"] for c in self.chunks(text)
                if "strata_mcp" in c and c["strata_mcp"]["event"] == "result"][0]
-        self.assertEqual(res["images"], 1, "still counted")
-        self.assertNotIn("image_parts", res, "but not sent inline")
+        self.assertEqual(len(res["images"]), 1, "still counted, for the block's own label")
+        self.assertTrue(all(("url" in im) and ("source" not in im) for im in res["images"]),
+                        "a reference, never the bytes")
 
 
 class UnknownCall(LoopFixture):
