@@ -60,6 +60,7 @@ import urllib.request
 import uuid
 from http.client import HTTPException
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from email.utils import formatdate, parsedate_to_datetime
 from pathlib import Path
 from typing import Iterator, Protocol
 from urllib.parse import parse_qs, urlsplit, unquote
@@ -4705,6 +4706,7 @@ class Service:
         self.offline = False                             # no image URL fetch or MCP subprocess in strict local mode
         self.telemetry_key = ""                         # optional read-only key, valid only on /v1/telemetry
         self.tool_sig = None                             # the MCP tool names the last request rendered
+        self.mcp_running: dict[object, str] = {}         # tool calls in flight, keyed by the generator that started them
         # sharing the GPU with other programs (all off by default): unload the engine after this many idle seconds,
         # only start it again when this much VRAM is free, and run this command first (e.g. to unload another
         # server's model); the next request after an unload starts the engine again
@@ -5804,18 +5806,34 @@ class Service:
         JSON text of the call, in the order the parser cut it."""
         return bool(req.get("strata_mcp_args"))
 
-    def metrics(self, all_requests=False) -> dict:
+    def metrics(self, all_requests=False, full=True, hw=False) -> dict:
         """GET /metrics: what the Monitor tab shows - the engine's facts, what it is doing, the last requests, and
-        the hardware (with a minute of history per series)."""
+        the hardware (with a minute of history per series).
+
+        Three tiers, because the work each costs is different and the Chat and About tabs were paying for all of
+        it to show a fraction of it:
+          lite          {live, engine}                     - the header pill; no telemetry, no log read
+          lite + hw     + hardware, hardware_static        - About's cards; telemetry only, no log read
+          full          everything                         - the Monitor; telemetry AND the engine-log read
+        The log read is the expensive one: conv_log.poll takes up to a MiB of new engine-log lines, and only
+        conversation_cache_view needs it."""
         with self.status_lock:
             s = dict(self.status)
+            tool_running = next(iter(self.mcp_running.values()), None)
             if self.live_reqs:                          # parallel requests: the newest one's status
                 s = {**s, **dict(list(self.live_reqs.values())[-1][0]), "queued": s.get("queued", 0)}
             hist = list(self.history)
             totals = dict(self.totals)
         now = time.time()
         progress = getattr(self.engine, "progress", None)
-        if s.get("busy") and s.get("first_token") is None:
+        if tool_running:
+            # a tool running is its own state.  Before this, /metrics answered state=idle while a 90-second tool
+            # call was in flight (measured 3 of 3 samples), and the reason is structural: live_reqs is registered
+            # for the engine's turn only, so between rounds there is no live request record at all and busy is
+            # false.  A per-request status field cannot cover that, so the running calls are tracked here.
+            state = "running-tool"
+            live_tool = tool_running
+        elif s.get("busy") and s.get("first_token") is None:
             state = "reading"
         elif s.get("busy"):
             state = "generating"
@@ -5823,7 +5841,8 @@ class Service:
             state = "unloaded"
         else:
             state = "idle"
-        live = {"state": state, "queued": s.get("queued", 0), "phase": s.get("phase") if s.get("busy") else None,
+        live = {"state": state, "queued": s.get("queued", 0), "tool": tool_running,
+                "phase": s.get("phase") if s.get("busy") else None,
                 "prompt_tokens": s.get("prompt_tokens") if s.get("busy") else None,
                 "prompt_read": None, "prompt_total": None, "generated": s.get("generated") if s.get("busy") else None,
                 "max_tokens": s.get("max_tokens") if s.get("busy") else None,
@@ -5853,7 +5872,7 @@ class Service:
                         admitting=int(getattr(self.engine, "admitting", 0) or 0))
             if running and state == "idle":
                 live["state"] = "generating"
-        if hasattr(self.engine, "replica_view"):        # opt-in replicas: each one's state and requests routed to it
+        if full and hasattr(self.engine, "replica_view"):   # opt-in replicas: each one's state and requests routed to it
             live["replicas"] = self.engine.replica_view()
         if hasattr(self.engine, "split_view"):          # opt-in split serving: the hand-overs so far (serve/split.py)
             live["split_serve"] = self.engine.split_view()
@@ -5866,6 +5885,14 @@ class Service:
             engine["ling32"] = ling32_kind.stats_view(getattr(self.engine, "info", None), getattr(self.engine, "last", None), getattr(self.engine, "stat", None), self.totals, args=(getattr(self.engine, "spawn", None) or (None, []))[1])
         if getattr(self.vision, "cpu_note", None):         # the card had no room for the picture reader: the Terminal says so in its summary
             engine["vision_note"] = self.vision.cpu_note
+        if not full:
+            # the Chat tab reads live for the pill and engine for the projection flag; About adds the two
+            # hardware cards.  Neither of them wants the request table, the sparkline history, or a log read.
+            out = {"live": live, "engine": engine, "time": now, "lite": True}
+            if hw:
+                tel = self.telemetry.snapshot() if getattr(self, "telemetry", None) else {"now": {}, "history": {}, "static": {}}
+                out.update(hardware=tel["now"], hardware_static=tel["static"])
+            return out
         tel = self.telemetry.snapshot() if getattr(self, "telemetry", None) else {"now": {}, "history": {}, "static": {}}
         parked = self.conv_log.poll(getattr(self.engine, "log_path", None), getattr(self.engine, "log_start", None))
         return {"engine": engine, "live": live, "requests": hist[::-1][:None if all_requests else 12],
@@ -7446,6 +7473,7 @@ def run_with_mcp(svc: Service, hub, messages, tools, kw, ids, thinking, max_new,
         return name in mcp_names or bool(hub.resolve(name, frozen)[0])
     unknown_calls, unknown_names, unknown_rounds = 0, set(), 0
     cut_calls, cut_rounds, cut_answered = 0, 0, 0   # opened and never finished: counted, streak, answered
+    handle = object()          # this generator: the key its running calls are tracked under, for /metrics
     while True:
         text, reasoning, calls, unknown, own_calls = [], [], [], [], 0
         answered = []          # every call this loop answers, in the order the MODEL wrote them
@@ -7550,6 +7578,8 @@ def run_with_mcp(svc: Service, hub, messages, tools, kw, ids, thinking, max_new,
             # The call runs on a thread while this generator keeps yielding heartbeats: they reach the client as
             # keep-alives, which is how a client that went away (the web app's Stop) is noticed during a slow tool.
             box = {}
+            with svc.status_lock:
+                svc.mcp_running[handle] = c.name
 
             def work(c=c, box=box):
                 try:
@@ -7566,6 +7596,9 @@ def run_with_mcp(svc: Service, hub, messages, tools, kw, ids, thinking, max_new,
             except GeneratorExit:
                 cancel.set()                             # the client is gone: stop the tool too
                 raise
+            finally:
+                with svc.status_lock:
+                    svc.mcp_running.pop(handle, None)
             if "r" not in box:
                 break
             r = box["r"]
@@ -8137,6 +8170,91 @@ def make_handler(svc: Service):
             self.send_header("Content-Length", "0")
             self.end_headers()
 
+        # The web app's own files and the two pages: a validator, so a browser asking "still the same?" gets a
+        # 304 instead of the whole file.  Cache-Control stays no-cache on purpose - edit app.js and the next
+        # reload must show it, no restart - but no-cache only forces a revalidation, and a revalidation with an
+        # ETag is about 150 bytes instead of 29,112 for the icon sprite, which the page re-resolves as it
+        # writes.  The bytes are held against the file's mtime and size, so an edit is picked up on the next
+        # request and the disk is not read once per asset per tab per second.
+        _static_cache = {}
+
+        # The icon sprite, inlined into the pages that use it: symbols referenced as <use href="#i-name">, which
+        # a browser used to satisfy by fetching web/sprite.svg - and re-resolving it as new icons appear while
+        # output streams.  Same-document references never touch the network again.  Only the symbols go in: the
+        # file also carries a C2PA provenance manifest, which is about the file and has no business in every
+        # page.  The file on disk keeps its manifest, and the route still serves it.
+        SPRITE = ROOT / "serve" / "web" / "sprite.svg"
+
+        @classmethod
+        def _sprite_symbols(cls) -> str | None:
+            if not cls.SPRITE.is_file():
+                return None
+            raw = cls.SPRITE.read_text(encoding="utf-8")
+            try:
+                i, j = raw.index("<symbol"), raw.rindex("</symbol>") + len("</symbol>")
+            except ValueError:
+                return None
+            return f'<svg xmlns="http://www.w3.org/2000/svg" style="display:none" aria-hidden="true">{raw[i:j]}</svg>'
+
+        @classmethod
+        def _page_bytes(cls, f: Path) -> bytes:
+            """A page with the symbols after its opening body tag, so they exist before the first <use> is
+            rendered.  A page that references no symbol is left exactly as it is, and a missing or unreadable
+            sprite degrades to the page without them instead of failing the request."""
+            html = f.read_text(encoding="utf-8")
+            if '<use href="#i-' not in html:
+                return html.encode()
+            symbols = cls._sprite_symbols()
+            m = re.search(r"<body[^>]*>", html)
+            if symbols is None or not m:
+                return html.encode()
+            return (html[:m.end()] + symbols + html[m.end():]).encode()
+
+        @classmethod
+        def _static_file(cls, f: Path, build=None):
+            st = f.stat()
+            sst = cls.SPRITE.stat() if build and cls.SPRITE.is_file() else None
+            tag = f'W/"{st.st_mtime_ns:x}-{st.st_size:x}' + (f'-s{sst.st_mtime_ns:x}-{sst.st_size:x}"' if sst else '"')
+            key = str(f)
+            hit = cls._static_cache.get(key)
+            if hit is not None and hit[0] == tag:
+                return tag, st, hit[1]
+            body = build(f) if build else f.read_bytes()
+            cls._static_cache[key] = (tag, body)
+            return tag, st, body
+
+        @staticmethod
+        def _not_modified(header: str, mtime: float) -> bool:
+            try:
+                return int(mtime) <= int(parsedate_to_datetime(header).timestamp())
+            except (TypeError, ValueError):
+                return False                      # a stamp we cannot read is no reason to claim freshness
+
+        def _send_static(self, f: Path, content_type: str, build=None, extra=None) -> None:
+            tag, st, body = self._static_file(f, build)
+            stamp = formatdate(st.st_mtime, usegmt=True)
+            inm, ims = self.headers.get("If-None-Match"), self.headers.get("If-Modified-Since")
+            same = bool(inm) and (inm.strip() == "*" or any(t.strip() == tag for t in inm.split(",")))
+            if same or (not inm and ims and self._not_modified(ims, st.st_mtime)):
+                self.send_response(304)
+                self.send_header("ETag", tag)
+                self.send_header("Last-Modified", stamp)
+                self.send_header("Cache-Control", "no-cache")
+                for k, v in (extra or {}).items():
+                    self.send_header(k, v)
+                self.end_headers()
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", content_type)
+            self.send_header("ETag", tag)
+            self.send_header("Last-Modified", stamp)
+            self.send_header("Cache-Control", "no-cache")
+            for k, v in (extra or {}).items():
+                self.send_header(k, v)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
         def _json(self, code, obj, headers=None, retry_after=None):
             path = self.path.split("?")[0].rstrip("/")
             if code >= 400 and isinstance(obj.get("error"), dict) and \
@@ -8257,16 +8375,16 @@ def make_handler(svc: Service):
                          ".svg": "image/svg+xml"}
                 f = ROOT / "serve" / "web" / name
                 ext = os.path.splitext(name)[1]
+                if name == "sw.js":
+                    # one route for the worker, and it is the root one: a worker served from /web/ has the scope
+                    # /web/ and cannot control the page at "/", so the second path is a way to get this wrong
+                    # silently rather than a second way to get it right
+                    self._json(404, {"error": {"message": "the service worker is served from /sw.js"}})
+                    return
                 if "/" in name or "\\" in name or ext not in types or not f.is_file():
                     self._json(404, {"error": {"message": "not found"}})
                     return
-                body = f.read_bytes()
-                self.send_response(200)
-                self.send_header("Content-Type", types[ext])
-                self.send_header("Cache-Control", "no-cache")
-                self.send_header("Content-Length", str(len(body)))
-                self.end_headers()
-                self.wfile.write(body)
+                self._send_static(f, types[ext])
                 return
             if path == "/metrics/prometheus":
                 if self._authorized():
@@ -8290,7 +8408,13 @@ def make_handler(svc: Service):
                     return
                 if self._authorized():
                     # the last 12 requests; `?requests=all` every one kept (the Monitor's "Show all", issue #35)
-                    self._json(200, svc.metrics(all_requests="requests=all" in self.path))
+                    # the last 12 requests; `?requests=all` every one kept (the Monitor's "Show all");
+                    # `?lite=1` only what the header pill reads, `&hw=1` adds the two hardware blocks About
+                    # draws - neither asks for the sparkline history, the request table, or the engine-log read
+                    q = parse_qs(urlsplit(self.path).query)
+                    on = lambda k: q.get(k, ["0"])[0] in ("1", "true")
+                    self._json(200, svc.metrics(all_requests="requests=all" in self.path,
+                                                full=not on("lite"), hw=on("hw")))
                 return
             if path == "/v1/telemetry":
                 if self._authorized_telemetry():
@@ -8497,17 +8621,21 @@ def make_handler(svc: Service):
                 if self._authorized():
                     self._json(200, svc.mcp.status() if svc.mcp else {"servers": [], "tools": 0})
                 return
+            if path == "/sw.js":
+                # the web app's service worker: it has to be served from the root, because a worker's scope is
+                # its own path and a /web/sw.js could never control "/".  Same validator as every other asset,
+                # and no-cache is deliberate on the WORKER too - a cached old worker keeps serving an old
+                # app.js forever, which is the classic way this feature goes wrong.
+                f = ROOT / "serve" / "web" / "sw.js"
+                if not f.is_file():                    # a checkout without it: the page's register() sees a 404
+                    self._json(404, {"error": {"message": "not found"}})
+                    return
+                self._send_static(f, "text/javascript; charset=utf-8")
+                return
             if path == "" or (path == "/api-monitor" and svc.api_monitor):
-                body = (ROOT / "serve" / "web" / ("monitor.html" if path else "index.html")).read_bytes()
-                self.send_response(200)
-                self.send_header("Content-Type", "text/html; charset=utf-8")
-                if not path:
-                    # the chat's svg/html preview is a sandboxed frame; this keeps it from navigating away to a web page
-                    # (a link or <meta refresh> inside a model's html), which no sandbox flag does (serve/web/preview.js)
-                    self.send_header("Content-Security-Policy", PAGE_CSP)
-                self.send_header("Content-Length", str(len(body)))
-                self.end_headers()
-                self.wfile.write(body)
+                page = ROOT / "serve" / "web" / ("monitor.html" if path else "index.html")
+                self._send_static(page, "text/html; charset=utf-8", build=self._page_bytes,
+                                  extra={"Content-Security-Policy": PAGE_CSP} if not path else None)
             elif path in ("/health", "/api/health"):
                 self._json(200, {"status": "ok", "max_context": svc.reported_ctx(), "model": svc.model,
                                  "family": svc.family,
