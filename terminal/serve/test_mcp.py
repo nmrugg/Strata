@@ -667,7 +667,13 @@ class ToolLoop(LoopFixture):
         self.assertNotIn("fake__echo", self.engine.prompt_text(0))
         cs = self.chunks(text)
         self.assertFalse([c for c in cs if "strata_mcp" in c])
-        self.assertEqual(cs[-1]["choices"][0]["finish_reason"], "tool_calls")   # returned to the client as always
+        # upstream's contract for a call naming a tool the request never declared: it stays text, and the
+        # response carries strata_rejected_tool_calls so the client can apply its own policy instead of
+        # receiving a call for a tool it never offered.  ("undeclared_tool_calls": "call" is the opt-in that
+        # returns it as a call; this fixture leaves the default alone, as every plain client gets.)
+        self.assertEqual(cs[-1]["choices"][0]["finish_reason"], "stop")
+        self.assertEqual(cs[-1].get("strata_rejected_tool_calls"), [{"name": "fake__echo", "reason": "undeclared"}],
+                         "named for the client, not silently dropped")
         self.assertEqual(len(self.engine.prompts), 1)
         self.assertNotIn('"call"', Path(self.log.name).read_text())    # nothing ran
         for req in ({"strata_mcp": "yes"}, {"strata_mcp": 1}):         # only a real true opts in
