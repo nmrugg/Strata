@@ -94,9 +94,13 @@ class MaxTokens(unittest.TestCase):
         msgs = [{"role": "user", "content": "how many tokens is this?"}]
         s, b = self.post("/v1/messages/count_tokens", {"model": "m", "messages": msgs})
         self.assertEqual(s, 200)
-        s2, _, n_in, _ = self.call("anthropic", "how many tokens is this?", max_tokens=8)
+        s2, an_usage, n_in, _ = self.call("anthropic", "how many tokens is this?", max_tokens=8)
         self.assertEqual(s2, 200)
-        self.assertEqual(b["input_tokens"], n_in)
+        # upstream reports Anthropic's prompt-cache split: input_tokens is the UNCACHED part and
+        # cache_creation_input_tokens the part being written to cache, which is what Anthropic's own API says.
+        # The two together are the prompt count_tokens measured - that is the agreement this test is about.
+        self.assertEqual(b["input_tokens"], n_in + ((an_usage.get("usage") or {}).get("cache_creation_input_tokens") or 0),
+                         "count_tokens equals the whole prompt, cached and uncached alike")
 
     def test_request_line_parses_the_engine_summary(self):
         line = ("strata serve: prompt 1200 tokens = 1000 reused + 200 read in 50 ms (4000.0 tok/s), 30 generated in "
