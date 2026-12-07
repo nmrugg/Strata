@@ -4628,6 +4628,7 @@ class Service:
         self.inkling_cfg = {}                         # the run config (its inkling_image_max_mp and --vision-reader), for the cap that follows the engine's reader
         self.inkling_image_max_px = 0                # #7043: pictures for Inkling's CPU reader are scaled down to this many pixels (0: no cap; set at start-up from the config)
         self.reasoning_close_retry = False            # #1053 (opt-in): close the thinking once when a reply ends inside it
+        self.reasoning_close_retry_calls = False      # "calls": the same rescue also covers an abandoned tool call
         self.codex_compaction_cache = False           # #924 (opt-in): a Codex compaction is rendered with its conversation's tools
         self.codex_thread_titles = False              # #923 (opt-in): answer Codex's thread-title turns without the engine
         self.sampling_defaults = dict(sampling_defaults or {})   # the run config's `sampling` block
@@ -6869,7 +6870,11 @@ class Service:
                                 for ev in evs:
                                     if self.reasoning_loop_recovery and ev.kind == "reasoning":
                                         reasoning_text += ev.text or ""
-                                    if ev.kind in ("content", "tool_start", "tool_call"):
+                                    if ev.kind in ("content", "tool_call") or (
+                                            ev.kind == "tool_start" and not self.reasoning_close_retry_calls):
+                                        # something the client can actually use came out.  A call that was only
+                                        # ANNOUNCED counts as answered, except in "calls" mode, whose whole point
+                                        # is that an announced call that never closed delivered nothing at all.
                                         answered = True
                                     yield "event", ev
                                 if evs:
@@ -7001,7 +7006,14 @@ class Service:
                                 finish = "length"
                                 continue
                         if (self.reasoning_close_retry and thinking and finish == "stop" and not close_retried
-                                and not answered and not wrap and not opens and parser.state == "reasoning"
+                                and not answered and not wrap and not opens
+                                and (parser.state == "reasoning"
+                                     or (self.reasoning_close_retry_calls and parser.state == "rcall"))
+                                # "rcall" (the config's "reasoning_close_retry": "calls") is a <tool_call> the model
+                                # opened and never closed - it wrote the tag and then rambled or stopped.  Held
+                                # back, the turn delivers no answer AND no call.  The parser's own rcall branch
+                                # already treats a </think> inside a held call as "it never was a call", which is
+                                # what closing the thinking does.
                                 and parser.buf != THINK_END         # #537: not after a held </think>, the end
                                 and (stops is None or stops.hit is None) and not cancel.is_set()):
                             # #1053: the model wrote its reasoning and stopped before </think>: the client would get
@@ -10916,7 +10928,11 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
         if not isinstance(cfg["inkling_budget_cap"], bool):
             raise SystemExit(f"[strata] config \"inkling_budget_cap\" must be true or false, not {cfg['inkling_budget_cap']!r}")
         svc.inkling_budget_cap = cfg["inkling_budget_cap"]
-    svc.reasoning_close_retry = cfg.get("reasoning_close_retry") is True    # #1053: opt-in, off by default
+    rc = cfg.get("reasoning_close_retry", False)
+    if rc is not False and rc is not True and rc not in ("true", "calls"):
+        raise SystemExit(f'[strata] config "reasoning_close_retry" must be false, true or "calls", not {rc!r}')
+    svc.reasoning_close_retry = rc in (True, "true", "calls")          # #1053: opt-in, off by default
+    svc.reasoning_close_retry_calls = rc == "calls"                    # the rescue also covers a held tool call
     if cfg.get("images"):                               # image generation (serve/images.py), set up by setup --images
         icfg = {k: (os.path.abspath(os.path.join(cfg.get("cwd") or ".", v))
                     if k in ("exe", "diffusion_model", "vae", "llm", "out_dir") and isinstance(v, str)
