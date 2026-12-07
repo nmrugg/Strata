@@ -1873,6 +1873,24 @@ def marks_outside_code(text: str) -> list[str]:
     return out
 
 
+def call_name(body: str) -> str:
+    """The tool name the model wrote inside a call envelope, or "" when it never got that far.  Best effort, and
+    used only to name an unread call in the log - nothing is decided from it (todo #unread-call-instrument)."""
+    s = body.strip()
+    i = s.find(FUNC_START)
+    if i >= 0:
+        j = s.find(">", i + len(FUNC_START))
+        return s[i + len(FUNC_START):j if j >= 0 else i + len(FUNC_START) + 40].strip()
+    i = s.find("{")                                        # the JSON form: the name is a field, not a tag
+    if i >= 0:
+        try:
+            d, _ = json.JSONDecoder().raw_decode(s[i:])    # the wrapper's closer follows the object
+        except ValueError:
+            return ""
+        return str(d.get("name") or "") if isinstance(d, dict) else ""
+    return ""
+
+
 class OutputParser:
     """Incremental parser of the model's text. Feed deltas; get events. A tag split across deltas is held back
     until it is complete, so clients never see `<tool_` or `</thi`."""
@@ -2279,10 +2297,21 @@ class OutputParser:
             elif call is None or not deliver:
                 if call is not None:
                     self.refused += 1
+                else:
+                    self._unread(raw)                       # held as an act, and it names no declared tool
                 if raw:
                     out.append(Event("reasoning", self._track(raw)))
         self.pending = []
         return out
+
+    def _swallowed(self, rest: str, in_fence: bool) -> None:
+        """Remember a call opener that the code-quote rule handed back as text while a code fence (not inline
+        code) was open (todo #unread-call-instrument).  Nothing is counted yet: an unclosed fence and a quoted
+        example look identical until the fence closes or the turn ends, so finish() decides which it was.
+        `in_fence` is passed in, not read: the caller restores the tracking state it snapshotted before the
+        opener, and the fence marker that opened it is in the text before the opener."""
+        if in_fence:
+            self._fenced.append(rest[:240])
 
     def _reset_scan(self):
         self._call_end_checked = 0   # closing-tag search progress for the current wrapped call
@@ -2732,6 +2761,7 @@ class OutputParser:
                     if call is not None or self.pending:
                         self.pending.append([raw, call])    # settled by what follows it (see __init__)
                     else:
+                        self._unread(raw)                   # an act in the thinking that named nothing declared
                         out.append(Event("reasoning", self._track(raw)))
                     self.buf = body[end + drop:]
                     self.state, self.rbare = "reasoning", False
@@ -2791,6 +2821,7 @@ class OutputParser:
                         self.buf = self.buf[tool:]
                         self.state = "rcall"
                     else:                            # mid-sentence, in a fence or in inline code: a quote
+                        self._swallowed(self.buf[tool:], bool(self.fence))
                         out.append(Event("reasoning", self._track(CALL_START)))
                         self.buf = self.buf[tool + len(CALL_START):]
                     continue
@@ -3219,6 +3250,7 @@ class OutputParser:
                 raise
             self._reset_scan()
             self.state = "content"
+            self._unread(body if bare else CALL_START + body + CALL_END)   # an act that never became a call
             return [Event("content", self._track(body if bare else CALL_START + body + CALL_END))]
         if self.scall is not None:
             call.id = self.scall.id
