@@ -1410,16 +1410,26 @@ class UpstreamToolLoopRounds(unittest.TestCase):
         return [json.loads(line[6:]) for line in text.splitlines() if line.startswith("data: {")]
 
     def test_a_call_the_output_ends_inside_is_not_run(self):
-        """#211: the model's turn ends inside an MCP call: nothing runs (it used to run with no arguments)."""
+        """#211: the model's turn ends inside an MCP call: nothing runs (it used to run with no arguments).
+
+        Upstream's own answer to this death was to leave the block unanswered - one "start" event, one prompt,
+        and the web app renders "Not run" at the end.  This fork answers it instead: the model is told the call
+        stopped part-way and gets a turn to write it whole (item unread-call-recovery), because a turn that ends
+        with an unexplained dead block is the thing users report as the engine dying.  The invariant both designs
+        share - and the one that actually matters - is that the half-written call NEVER runs."""
         script = call_script("fake__echo", text="hello from the tool")
         self.start(script[:script.index("from the tool")], "</think>\n\nnever")
         code, text = self.post({"strata_mcp": True})
         self.assertEqual(code, 200, text)
         cs = self.chunks(text)
         mcp = [c["strata_mcp"] for c in cs if "strata_mcp" in c]
-        self.assertEqual([m["event"] for m in mcp], ["start"])        # the web app shows it as "Not run" at the end
-        self.assertEqual(len(self.engine.prompts), 1)
-        self.assertNotIn('"call"', Path(self.log.name).read_text())    # nothing ran
+        self.assertEqual([m["event"] for m in mcp], ["start", "result"], "answered, not left hanging")
+        res = mcp[-1]
+        self.assertTrue(res.get("cut"), "the block says the call was cut off, not that it failed")
+        self.assertFalse(res["ok"])
+        self.assertIn("was not run", res["text"], res["text"][:200])
+        self.assertEqual(len(self.engine.prompts), 2, "the note goes back and the model gets another turn")
+        self.assertNotIn('"call"', Path(self.log.name).read_text())    # nothing ran - the point of the whole item
         self.assertEqual(cs[-1]["choices"][0]["finish_reason"], "stop")
 
     def test_max_rounds_non_stream_with_existing_system(self):
