@@ -28,10 +28,22 @@
 - Edit one of your posts and resend, delete a post, or delete the model's thinking and keep the answer.
 - Copy at three sizes: the answer, plus thinking, plus everything including tool calls. Export a chat as Markdown named for the conversation.
 - Import and export llama.cpp chats (JSONL and zip), with a picker, date range and attachment handling.
+- Copying one of your own posts copies it as the model saw it — its text and the contents of the files attached to
+  it — and a file copied in the file manager can be pasted straight into the composer. A picture that cannot go in
+  text is named in the toast instead of vanishing in silence.
 - Attach images and files to a message; a picture a tool returned shows in its block and replays correctly on later turns.
 
 ## Reliability
 
+- A turn that fails no longer erases itself: its thinking, its tool calls and the answer as far as it got stay on
+  screen, the reason sits under them in its own block, and **Try again** re-asks the same message. A turn that
+  produced nothing at all is never sent back to the model, so the conversation carries on where it left off —
+  failed row left there or deleted.
+- A message the page cannot draw names itself instead of taking every message after it with it, and an unexpected
+  failure on the page says what failed instead of leaving a blank chat with the reason only in the console.
+- Submit stops hanging after the server is closed and restarted with the tab left open: a turn whose server went
+  away now ends with the reason, and the message that was waiting behind it goes. A stream that says nothing for a
+  minute is given up on the same way, and the page re-reads what the server that came back actually runs.
 - Pasted images keep working when something cleans out the temp folder the image encoder works in: the folder comes
   back and the encoder starts again inside it, instead of every later picture failing with a missing-file error.
   An image encoder that has died says so and restarts on the next request; it used to drop the connection with

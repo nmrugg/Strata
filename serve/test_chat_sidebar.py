@@ -156,7 +156,9 @@ class ChatSidebar(unittest.TestCase):
         # turnMarkdown takes the level and there is no second formatter that could drift
         self.assertIn("function turnMarkdown(m, level = 2)", self.js)
         self.assertNotIn("function turnText", self.js)
-        self.assertIn('const txt = (m.role === "user" || !level) ? (m.text || "") : turnMarkdown(m, level);', self.js)
+        self.assertIn('const txt = m.role === "user" ? userText(m) : (level ? turnMarkdown(m, level) : (m.text || ""));',
+                      self.js)   # a user post copies as the model saw it: its text plus its attached files (case 123)
+        self.assertIn("function userText(m)", self.js)
         self.assertIn("function safeFileName(t)", self.js)
         self.assertIn("a.download = name;", self.js)
         self.assertNotIn("a.download = `strata-chat-", self.js)          # the day-only name is only a fallback now
@@ -235,12 +237,19 @@ class ChatSidebar(unittest.TestCase):
         self.assertNotIn('<span class="cursor">', self.js)
         self.assertNotIn("const ph =", self.js)                          # the placeholder branch is gone
         self.assertNotIn('classList.add("cursor")', self.js)             # and the caret with it
-        self.assertIn("bubble.querySelector(\".msg-error\").textContent", self.js)   # not firstChild: it is null in a stub
+        self.assertIn('box.querySelector(".msg-error__text")', self.js)   # the reason, in an element of its own
+        self.assertIn("t.textContent = m.error", self.js)                 # written by textContent, never innerHTML
         css = (Path(__file__).parent / "web" / "app.css").read_text(encoding="utf-8")
         self.assertNotIn(".cursor::after", css)
         self.assertIn("@keyframes blink", css)                           # the Running/Writing tool badge blinks
+        # the reason a turn failed is a block under the bubble, not a replacement for it (todo
+        # #error-not-replace-chat): the row keeps its thinking, its calls and its half-written answer.  Scoped to
+        # .st-msg because the MCP server card uses .msg-error for a plain line of text.
+        self.assertIn(".st-msg .msg-error { display: flex;", css)
+        self.assertNotIn("if (m.error) {\n    bubble.innerHTML", self.js)
         upd = self.body("updateAssistant")
-        self.assertIn("const hasOutput = !!m.text || !!(m.tools && m.tools.length) || !!m.error;", upd)
+        self.assertIn("const hasOutput = !!m.text || !!(m.tools && m.tools.length);", upd)
+        self.assertIn("syncError(el, m);", upd)
         self.assertIn("bubble.hidden = !hasOutput && !m.reasoning;", upd)
         self.assertIn('el.querySelector(".st-msg__meta").hidden = false;', upd)   # stays visible during a turn so live stats show (todo #edit-posts)
         # thinking lives inside the bubble now (todo #think-per-round), so a thinking-only message keeps the element and

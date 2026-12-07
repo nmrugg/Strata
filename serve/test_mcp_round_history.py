@@ -233,6 +233,33 @@ class RoundHistory(unittest.TestCase):
         self.assertTrue(render(client).startswith(render(rebuilt)),
                         "the page's rebuild of that round continues the tokens the engine already holds")
 
+    def test_a_failed_turn_costs_the_prompt_nothing(self):
+        """item error-not-replace-chat.  A turn that died leaves a message in the chat's record - "the image could
+        not be read: the vision encoder stopped", or "the server said nothing for 60 s" - and the owner's report
+        was that the conversation stopped being resumable even after deleting it.  Reuse here is exact token-prefix
+        matching, so the question is what that leftover row does to the prompt.  Nothing: assistantMessages()
+        leaves a turn with no answer, no thinking and no call out of the array entirely, and the server already
+        dropped such a turn before rendering (#843, serve/frontend.py).  So the next request starts with exactly
+        the tokens the engine holds, failed row on screen or deleted.  Rendered through the real template, because
+        a token prefix is the only contract that matters here."""
+        hist = [{"role": "user", "content": "one"}, {"role": "assistant", "content": "A", "reasoning_content": "ra"},
+                {"role": "user", "content": "two"}]
+        failed = {"role": "assistant", "content": "", "reasoning_content": "", "tool_calls": []}
+        without = render(hist + [{"role": "user", "content": "three"}])
+        withrow = render(hist + [failed] + [{"role": "user", "content": "three"}])
+        self.assertEqual(without, withrow,
+                         "an empty failed turn changes nothing in the prompt: it is dropped before rendering")
+        # and the two ways a failed turn CAN leave content: a partial answer, and thinking with no answer.  Both
+        # are real turns the engine decoded, so they stay - which is why "delete it" is a choice, not a requirement
+        partial = render(hist + [{"role": "assistant", "content": "as far as it got"}] +
+                         [{"role": "user", "content": "three"}])
+        self.assertNotEqual(without, partial, "a turn that wrote something is part of the history")
+        thinking = render(hist + [{"role": "assistant", "content": "", "reasoning_content": "it thought"}] +
+                          [{"role": "user", "content": "three"}])
+        self.assertEqual(without, thinking,
+                         "a thinking-only turn is dropped by the server too, so the page may keep the row for the "
+                         "reader without spending a token")
+
     def test_a_cut_off_call_becomes_a_round_both_sides_rebuild_the_same(self):
         """Answering a call the model opened and never finished puts a new round into the history: the call as
         far as it got, and the note the model was told.  The page rebuilds that round from the events it was

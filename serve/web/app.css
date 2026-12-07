@@ -128,6 +128,7 @@ main { flex: 1; min-height: 0; display: flex; }
 /* while editing, the message's own read-only attachment display is replaced by the editable chips in the box,
    so the attachments appear once (with trash icons), not twice (todo #edit-posts) */
 .st-msg.editing .msg-images { display: none; }
+.st-msg.editing .msg-error { display: none; }    /* the box is editing that message; the reason waits for it */
 .st-msg--user.editing { width: 100%; align-items: stretch; }   /* a user row is content-width; give the box room */
 /* attachment viewer (todo #edit-posts): a backdrop with a panel; images enlarge, text files show in a scrollable
    box.  Chips/thumbnails that open it get cursor: pointer (set inline where they are built). */
@@ -149,6 +150,13 @@ main { flex: 1; min-height: 0; display: flex; }
 @keyframes blink { 50% { opacity: 0; } }
 .msg-error { color: var(--st-danger-text); background: var(--st-danger-tint); border-radius: var(--st-r-md); padding: 10px 14px;
              font-size: var(--st-fs-md); }
+/* The reason a turn failed is a block of its own under the bubble it belongs to, not a replacement for it: the
+   thinking, the tool calls and the half-written answer stay on screen above it, and the way out sits beside the
+   reason. (todo #error-not-replace-chat, the owner 2026-11-28.)  Scoped to a message row: the MCP server card
+   uses .msg-error too, for one line of text with no button in it. */
+.st-msg .msg-error { display: flex; align-items: center; gap: var(--st-s-3); }
+.st-msg .msg-error__text { flex: 1 1 auto; min-width: 0; }
+.st-msg .msg-error__retry { flex: none; }
 /* MCP tool calls inside an answer: one compact collapsible block per call */
 .st-bubble .tool-call { margin: var(--st-s-3) 0; }
 .tool-call > summary { min-width: 0; padding: 8px 12px; }

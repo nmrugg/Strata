@@ -270,7 +270,12 @@ async function poll() {
       if (!keyWarned) { keyWarned = true; toast("warn", "API key needed", "This server needs a key: add it under Info > Settings.", 6000); }
     } else if (r.ok) {
       const m = await r.json();
+      const wasDown = metricsFailures >= 3;            // the port answered again after refusing us
       metricsFailures = 0;
+      // A server that came back can be a DIFFERENT one: another model, another context, vision on or off.  The
+      // tab only read /health once when it opened, so without this it keeps sending the old model's name and
+      // keeps refusing a pasted picture because "health.images" says the old server had no encoder.
+      if (wasDown) loadHealth();
       // hold the live figures across the gaps between MCP rounds, where the server reports them as null
       // (shown=false when idle between rounds) - otherwise the message's context collapses to ~0 in those windows.
       if (m.live) lastLive = Object.assign({}, lastLive, Object.fromEntries(Object.entries(m.live).filter(([, v]) => v != null)));
@@ -287,9 +292,26 @@ async function poll() {
       throw new Error(`HTTP ${r.status}`);
     }
   } catch (e) {
-    if (++metricsFailures === 3) setPill("error", "Server not reachable");
+    if (++metricsFailures === 3) {
+      setPill("error", "Server not reachable");
+      // Three failed polls means nothing is listening on the port.  A turn that was talking to it cannot finish
+      // and cannot error - its reader waits on a connection nobody will write to again - so it stays in `turns`,
+      // and send() lines every later message of that chat up behind a turn that can never end: the page looks
+      // hung on Submit (the owner's report, 2026-11-28: the server was closed and restarted, the tab was never
+      // reloaded).  Stop cleared it by hand; this clears it on its own, three seconds later while a turn runs.
+      loseTurns("the server stopped answering");
+    }
   }
   schedulePoll(pollDelay(lastMetrics));
+}
+
+// End every running turn with a reason.  The turn's own catch reads turn.lost and writes it into the message,
+// instead of the AbortError meaning "the user pressed Stop" (m.stopped).
+function loseTurns(why) {
+  const n = turns.length;
+  if (!n) return;
+  for (const t of turns) { t.lost = why; t.controller.abort(); }
+  toast("error", "The server went away", `${n} turn${n > 1 ? "s" : ""} ended: ${why}. Send again once it is back.`, 6000);
 }
 // #prompt-progress: the engine reports its read as an absolute position in the prompt (PP <reached> <total>),
 // so the prefix it reused is already counted in `prompt_read`.  llama.cpp's rule is to take `cache` out again;
@@ -1802,7 +1824,11 @@ function tombstoned(id) {
 function readChat(id) {
   return new Promise((resolve) => {
     if (!db) return resolve(null);
-    const t = db.transaction("chats", "readonly"), req = t.objectStore("chats").get(id);
+    let req, t;
+    try {
+      t = db.transaction("chats", "readonly");
+      req = t.objectStore("chats").get(id);
+    } catch (e) { return resolve(null); }          // the connection is closed: nothing to read
     req.onsuccess = () => resolve(req.result || null);
     req.onerror = () => resolve(null);
     t.onabort = () => resolve(null);
@@ -1839,10 +1865,14 @@ if (chan) chan.onmessage = (e) => {
 function allChats() {
   return new Promise((resolve) => {
     // the result is on the request, not on the store: reading it at oncomplete gives nothing
-    const req = db.transaction("chats", "readonly").objectStore("chats").getAll();
+    let req;
+    try {
+      const t = db.transaction("chats", "readonly");
+      req = t.objectStore("chats").getAll();
+      req.transaction.onabort = () => resolve([]);
+    } catch (e) { return resolve([]); }            // the connection is closed: an empty list, and the page goes on
     req.onsuccess = () => resolve(req.result || []);
     req.onerror = () => resolve([]);
-    req.transaction.onabort = () => resolve([]);
   });
 }
 // a request that fails because the storage is full aborts the transaction, so it fires abort rather than error
@@ -1854,22 +1884,37 @@ function onQuota(t) {
 }
 // one record per chat: rewriting the whole list for one message is wasteful when a chat is megabytes.
 // Another tab's writes do not show up here until that page is reloaded - there is no event for them.
+// The transaction call itself is inside the try: a browser that has closed the connection (another tab deleting
+// the database, a mobile page evicted in the background) throws here, and that throw used to escape the caller -
+// startTurn's milestone write, and so a turn that was otherwise fine.  onQuota catches what IndexedDB reports;
+// this catches what it refuses outright.  Nothing is lost by it: the chat is still in memory, and warnStorage
+// says the save did not happen.
 function writeChat(c, restored) {                  // the record only; the caller renders the list once
   if (!db) return;
   if (tombstoned(c.id) && !restored) return;       // deleted in another tab: this one must not bring it back
   if (restored) tombstones.delete(c.id);           // an Undo is a deliberate act, not a stale tab writing
   c.rev = (c.rev || 0) + 1;                        // a counter another tab can compare against (item multi-tab-sync)
-  const t = db.transaction("chats", "readwrite");
-  t.objectStore("chats").put(cleanChat(c));
-  onQuota(t);
+  try {
+    const t = db.transaction("chats", "readwrite");
+    t.objectStore("chats").put(cleanChat(c));
+    onQuota(t);
+  } catch (e) {
+    warnStorage("The chat list could not be saved; the chats on the screen are still there.");
+    return;
+  }
   tell("chat", c.id, restored ? {restored: true} : null);
 }
 function dropRecord(c) {
   if (!db) return;
   tombstones.set(c.id, Date.now());
-  const t = db.transaction("chats", "readwrite");
-  t.objectStore("chats").delete(c.id);
-  onQuota(t);
+  try {
+    const t = db.transaction("chats", "readwrite");
+    t.objectStore("chats").delete(c.id);
+    onQuota(t);
+  } catch (e) {
+    warnStorage("The chat list could not be saved; the chats on the screen are still there.");
+    return;
+  }
   tell("deleted", c.id);
 }
 function putChat(c) { writeChat(c); renderSidebar(); }   // memory only: the change still has to show
@@ -2813,7 +2858,7 @@ function openEditBox(el, m, mode) {
   const close = () => {
     form.remove(); el.classList.remove("editing"); if (activeEdit && activeEdit.m === m) activeEdit = null;
     const i = messages.indexOf(m);
-    if (i >= 0) el.replaceWith(msgEl(m, i));
+    if (i >= 0) el.replaceWith(msgRow(m, i));
     else if (bubble) { bubble.hidden = false; redrawBubble(el, m, bubble); }
   };
   activeEdit = {m, el, close};
@@ -2923,6 +2968,23 @@ function confirmResend(m, index) {
   msgModal = back;
 }
 
+// msgEl, guarded: a row that cannot be built still occupies its place in the chat and keeps the index that
+// rowOf()/the click handler use, so one bad message cannot hide the ones after it.  The reason is printed in the
+// row, because a blank chat with nothing to read is what made this undebuggable the first time.
+function msgRow(m, i) {
+  try { return msgEl(m, i); } catch (e) {
+    console.error("chat: this message could not be drawn", e);
+    const el = document.createElement("div");
+    el.className = `st-msg st-msg--${(m && m.role) || "assistant"}`;
+    el.dataset.i = i;
+    el.innerHTML = `<div class="msg-error" role="status"><span class="msg-error__text"></span></div>` +
+                   `<div class="st-msg__meta"><span class="meta-text"></span></div>`;
+    el.querySelector(".msg-error__text").textContent =
+      `This message could not be drawn (${e && e.message || e}).`;
+    el.querySelector(".meta-text").textContent = m && m.role === "user" ? "You" : "Model";
+    return el;
+  }
+}
 function msgEl(m, i) {
   const el = document.createElement("div");
   el.className = `st-msg st-msg--${m.role}`;
@@ -2965,8 +3027,11 @@ function msgEl(m, i) {
     el.appendChild(meta);
   } else {
     // todo #think-per-round: the thinking blocks are parts of the bubble now, in the order the model produced them, so the
-    // template only makes the bubble and the row under it
-    el.innerHTML = `<div class="st-bubble"></div><div class="st-msg__meta"><span class="meta-text"></span>` +
+    // template only makes the bubble and the row under it.  The error block sits between the bubble and the meta
+    // line and starts hidden: a turn that fails fills it in (syncError), so a row never grows an element while it
+    // is being painted.
+    el.innerHTML = `<div class="st-bubble"></div>` + errorHtml(m) +
+      `<div class="st-msg__meta"><span class="meta-text"></span>` +
       `<span class="ctx-pct" hidden></span>` +
       `<button class="st-btn st-btn--icon" data-msg-copy aria-label="Copy the answer"` +
       ` title="Copy the answer - Shift: with the thinking, Ctrl+Shift: everything including the tool calls">${icon("copy")}</button>${editBtn(m)}${delBtn(m)}${mdBtn(m)}</div>`;
@@ -3153,6 +3218,35 @@ function flatParts(m) {
   if (text.length > lastAt) out.push({kind: "text", from: lastAt, to: text.length});
   return out;
 }
+// What a turn that failed leaves behind.  The bubble keeps whatever the model actually produced - the thinking,
+// every tool call that ran, the half-written answer - and the reason goes in its own block under it, so the
+// error is added to the turn instead of replacing it (the owner, 2026-11-28: "the error message replaces all of
+// the messages, and not only do I lose all of the message").  The block names what failed in the server's own
+// words and offers one way out: Try again, which drops this turn and asks the same question again.
+const turnFailed = (m) => !!m && !!m.error;
+// Nothing of this turn ever reached the model: no answer, no thinking, no call.  Such a message is a record of a
+// failure, not a turn in the conversation, so assistantMessages() leaves it out and the prompt is exactly what it
+// was before the attempt - which is what makes deleting the error row safe, and leaving it there free.
+const emptyTurn = (m) => !!m && m.role === "assistant" && !(m.text || "").trim() && !(m.reasoning || "").trim() &&
+                         !(m.tools || []).length;
+function errorHtml(m) {
+  return `<div class="msg-error" role="status" hidden><span class="msg-error__text"></span>` +
+         `<button class="st-btn st-btn--secondary msg-error__retry" type="button" data-msg-retry` +
+         ` title="Drop this turn and send the same message again">Try again</button></div>`;
+}
+// The error block is a child of the row, between the bubble and the meta line, and it is kept and updated in
+// place like every other part: a turn that is still streaming re-paints every frame, and making it again each
+// time would flicker and would drop the reader's focus out of its button mid-turn.  msgEl builds it hidden, so
+// syncError only has to fill it and switch it on - no element is ever inserted or removed while a turn runs.
+function syncError(el, m) {
+  const box = el.querySelector(".msg-error");
+  if (!box) return;                                   // a user post: it cannot have failed a turn
+  box.hidden = !turnFailed(m);
+  if (!box.hidden) {
+    const t = box.querySelector(".msg-error__text");
+    if (t.textContent !== m.error) t.textContent = m.error;
+  }
+}
 // the layout, final after two tries at nesting: everything is top level, in the order it happened - thinking
 // run, the text that round wrote, its calls, the next thinking run, and so on, with the answer last.  The
 // human's verdict on both nested versions: the container added a click to reach the calls and swallowed the
@@ -3286,12 +3380,10 @@ function syncThink(det, m, p, streaming) {           // det IS the details: quer
 }
 function renderBubble(el, m, streaming) {
   const bubble = el.querySelector(".st-bubble");
-  if (m.error) {
-    bubble.innerHTML = `<div class="msg-error"></div>`;
-    bubble.querySelector(".msg-error").textContent = m.error;      // not firstChild: it is the div we just wrote
-    bubble._parts = null; bubble._blocks = [];
-    return;
-  }
+  // An error no longer replaces the message. It used to: `if (m.error) { bubble.innerHTML = <the error>; return; }`
+  // took the thinking, every tool call and the half-written answer off the screen, so the turn that failed looked
+  // like the turn that never happened - and the one thing worth reading was the part still in the record. The
+  // error is its own block under the bubble (syncError), and the bubble draws whatever the turn produced.
   const plain = !msgMd(m);
   if (bubble._plain !== undefined && bubble._plain !== plain) {   // this message's md button was clicked: redraw
     bubble.innerHTML = ""; bubble._parts = null; bubble._blocks = [];
@@ -3451,6 +3543,7 @@ function noteLive() {
 }
 function updateAssistant(el, m, streaming) {
   renderBubble(el, m, streaming);
+  syncError(el, m);
   const bubble = el.querySelector(".st-bubble");
   if (streaming) el.classList.add("streaming"); else el.classList.remove("streaming");   // hides the Edit button mid-turn (CSS)
   // live meta while streaming, refreshed about once a second (not every frame - the context estimate walks the
@@ -3469,11 +3562,12 @@ function updateAssistant(el, m, streaming) {
   const mdb = el.querySelector("[data-md-toggle]");
   if (mdb) mdb.hidden = !m.text && !m.reasoning && !(m.tools && m.tools.length);   // no md control until something is shown (not while reading the prompt)
   // todo #no-placeholder: nothing that only pretends to be output.  There is no box until the model has produced something
-  // real - an answer, a tool call, an error.  Thinking now lives inside the bubble, so a thinking-only message
+  // real - an answer or a tool call.  Thinking now lives inside the bubble, so a thinking-only message
   // keeps the element (hiding it would hide the thinking with it) and drops its chrome: .thinking-only below.
   // A finished message that delivered nothing keeps its meta row, so a stopped or empty turn is still visible
-  // as one.
-  const hasOutput = !!m.text || !!(m.tools && m.tools.length) || !!m.error;
+  // as one.  An error is not output and no longer lives in the bubble, so it does not hold one open either: the
+  // error block under the bubble is what says the turn failed.
+  const hasOutput = !!m.text || !!(m.tools && m.tools.length);
   bubble.hidden = !hasOutput && !m.reasoning;
   if (!hasOutput && m.reasoning) bubble.classList.add("thinking-only"); else bubble.classList.remove("thinking-only");
   // the meta row stays visible during a streaming turn so the live stats (tokens/rate/context) show even while
@@ -3528,7 +3622,13 @@ function renderChat() {
   const sys = sysRowHtml();
   if (sys) box.insertAdjacentHTML("beforeend", sys);   // before the messages below, which is what puts it first
   $("chat-empty").hidden = messages.length > 0;
-  messages.forEach((m, i) => box.appendChild(msgEl(m, i)));
+  // One message that fails to draw must not take the rest of the chat with it.  This loop used to call msgEl()
+  // bare, and an exception anywhere inside it - in markdown(), in a part sync, in a record with a field the page
+  // does not expect - left every row after it undrawn: the chat went blank from that message on, and the same
+  // throw blanked it again on every redraw, so no amount of deleting fixed it (the owner, 2026-11-28: "the error
+  // message replaces all of the messages... the conversation is no longer resumable").  The row that failed is
+  // replaced by a line naming it, and the conversation keeps everything else it has.
+  messages.forEach((m, i) => box.appendChild(msgRow(m, i)));
   for (const q of (chat.queue || [])) box.appendChild(queuedEl(q));   // waiting behind the turn, in order
   renderSidebar();                                // the name in the list follows the first question
   updateToolDot();                                // the wrench marks a chat whose tools is not what Settings says
@@ -3686,13 +3786,24 @@ $("chat").addEventListener("click", (e) => {
   if (mc) {
     const m = messages[+mc.closest(".st-msg").dataset.i];
     // plain click = the answer (as it always was); Shift = the answer and the thinking; Ctrl/Cmd+Shift =
-    // everything, the tool calls and their results included.  A user post has only its own text.
+    // everything, the tool calls and their results included.  A user post goes as the model saw it: its text
+    // plus the contents of the files attached to it (fileBlock is what put them in the prompt), so a copy and
+    // paste of that post carries the attachment instead of quietly dropping it.  A picture cannot ride in plain
+    // text, and the toast says so rather than letting the paste come back short.
     const level = (e.ctrlKey || e.metaKey) && e.shiftKey ? 2 : (e.shiftKey ? 1 : 0);
-    const txt = (m.role === "user" || !level) ? (m.text || "") : turnMarkdown(m, level);
-    const title = m.role === "user" ? "Copied your message"
+    const txt = m.role === "user" ? userText(m) : (level ? turnMarkdown(m, level) : (m.text || ""));
+    const nimg = (m.images || []).length;
+    const title = m.role === "user"
+      ? (nimg ? `Copied your message; its ${nimg > 1 ? nimg + " pictures" : "picture"} cannot go in text` : "Copied your message")
       : ["Copy the answer", "Copied the answer and the thinking",
          `Copied everything (${fmt(txt.length)} characters, tool calls included)`][level];
     copyText(txt, mc, title);
+    return;
+  }
+  const rt = e.target.closest("[data-msg-retry]");
+  if (rt) {
+    const el = rt.closest(".st-msg"), m = messages[+el.dataset.i];
+    retryTurn(m);
     return;
   }
   const mb = e.target.closest("[data-md-toggle]");
@@ -3807,6 +3918,13 @@ function apiMessages(c = chat) {
 // An answer that used MCP tools goes back as the model wrote it: per round the text before the calls, the calls and
 // their results (as the model read them), then the rest - so the next question can build on what the tools found.
 function assistantMessages(m, keepThinking) {
+  // A turn that delivered nothing at all - no answer, no thinking, no call - is not part of the conversation. It
+  // is what a failed turn leaves behind (todo #error-not-replace-chat), and it used to go back as an empty
+  // assistant turn, which the server then dropped (serve/frontend.py, #843) - so the round trip cost a message
+  // in the browser's record for no effect on the prompt. Leaving it out here makes the history exactly what it
+  // was before the attempt, whether or not the reader deletes the error row: the conversation stays resumable,
+  // which is the half of the report that deleting the message did not fix.
+  if (emptyTurn(m)) return [];
   const ran = (m.tools || []).filter((t) => t.round != null && t.result != null && t.state !== "skipped");
   // #1392: a turn with no answer text (only reasoning, a stop before the first content token, or an error) still goes
   // back as an assistant turn, so the history keeps alternating and a reasoning model sees that it already answered.
@@ -3932,6 +4050,32 @@ function queueTake(c) {                              // the next message this ch
   writeChat(c);
   return item;
 }
+// One way out of a failed turn (the owner, 2026-11-28).  The question stays, the failed answer goes, and the same
+// request is made again - the same operation as editing a post and resending (send(editOf)) with nothing changed,
+// and one click rather than a retype, because whatever failed (the image encoder, the engine, a connection that
+// died) has usually recovered by the time the reason is on the screen.  What the failed turn had already produced
+// goes with it: a retry starts the answer over.
+function retryTurn(m) {
+  if (!m || m.role !== "assistant") return;
+  if (turns.some((t) => t.msg === m)) { toast("info", "Still answering", "Stop the answer first."); return; }
+  const c = chats.find((x) => (x.messages || []).includes(m));   // the chat that holds it, not the one on screen
+  if (!c) return;
+  const i = c.messages.indexOf(m);
+  if (!(i > 0 && c.messages[i - 1].role === "user")) {
+    // the post it was answering is gone (deleted with "below" off), so there is no question left to re-ask
+    toast("info", "Nothing to resend", "The message this turn was answering is no longer in the chat.");
+    return;
+  }
+  c.messages.splice(i, 1);
+  if (c.id === chatId) { messages = c.messages; renderChat(); }
+  writeChat(c);
+  startTurn(c, null);                                // its last message is the question, which is what gets asked
+}
+
+// How long an open stream may say nothing at all before the turn is given up on.  The server keeps a quiet
+// stream alive on purpose every QUEUE_BEAT_S/KEEPALIVE_S = 10 s (server.py), so 60 s of silence is a dead
+// connection rather than a slow model - and a turn that never ends holds its chat's queue behind it.
+const TURN_QUIET_S = 60;
 // The turn itself, for whichever chat asked - the open one or one answering in the background. Everything
 // that used to read the module-level chat/messages now reads the chat the turn belongs to.
 async function startTurn(c, item) {
@@ -3959,60 +4103,77 @@ async function startTurn(c, item) {
                            // working).  schedulePoll clears the pending timer first, so this cannot fork a
                            // second chain (the metrics-lite lesson).
 
-  const body = {model: health.model, messages: apiMessages(c), stream: true,
-                reasoning_effort: settings.thinking,
-                // which conversation this is (item turn-lock-per-conversation): the server cannot tell two
-                // requests for one chat from two for different chats, and a second request must not start
-                // while this chat's turn is mid-tool-call.  A body field, not prompt content: it costs no
-                // tokens and cannot re-read anything.
-                strata_conv: c.id};
-  if (settings.temperature > 0) {
-    Object.assign(body, {temperature: +settings.temperature, top_p: +settings.top_p, top_k: +settings.top_k});
-  } else {
-    body.temperature = 0;
-  }
-  if (settings.seed) body.seed = +settings.seed;
-  if (settings.max) body.max_tokens = +settings.max;
-  if (projectionLoaded()) body.experimental_speed_projection = !!settings.esp;
-  if (settings.mcp !== false && mcpInfo.tools > 0) {          // this server may run MCP tools for it
-    body.strata_mcp = true;
-    // Pin, then send the pin: the list this chat was built with, so a toggle in Settings does not reach it
-    // and its prompt keeps matching what the engine already holds (todo #prompt-inspector).
-    if (!chatToolNames(c)) pinChatTools(c);
-    if (chatToolNames(c)) body.strata_mcp_tools = chatToolNames(c);
-    // The list THIS chat carries, not the current default: the tools block is the first system turn, so sending
-    // whatever happens to be enabled now would change the start of its prompt and make it read its history again.
-    // It rides on the chat record, so a reload does not lose it (todo #mcp-chat-tools).
-    if (c.id === chatId)
-      renderMcp();                                 // the Monitor's status line is about THIS chat, and it just
-                                                   // changed from "will use the current tools" to "is holding the
-                                                   // list it started with" - say so now, not at the next poll
-    body.strata_mcp_args = true;               // todo #tool-args-stream: show the call's JSON as it is written, not "(being written)"
-    // #2100: the same choice assistantMessages() renders with, so the two rebuilds of a tool turn agree
-    body.strata_mcp_thinking = settings.mcpthink === true;
-  }
 
   let firstAt = null, thinkStart = null, usage = null, frame = 0;
-  // Persist at the milestones, not only at the end (todo #crash-recovers-last-turn): a browser crash, an OOM
-  // kill, or the machine sleeping used to lose the user's own message, the thinking, and every tool call that
-  // had already run.  Milestones only, with a floor between writes - a chat record is megabytes and a write per
-  // token would be ruinous (the composer draft stays in localStorage for the same reason).
   let lastSave = 0;
+  let quiet = null;
   const persist = (force = false) => {
     const now = Date.now();
     if (!force && now - lastSave < 1000) return;
     lastSave = now;
     saveChat(c);
   };
-  persist(true);                                     // the question is on disk before the answer starts
-  // the row is looked up every frame: switching chats rebuilds them, and a captured node would keep painting a
-  // detached element.  No row means another chat is on screen - the turn keeps running, it just does not paint.
-  // follow is measured BEFORE the DOM grows (LESSONS.md, "Four traps", trap 4): a big block - a tool call, a
-  // table - can add thousands of pixels in one frame, and measuring the gap after updateAssistant leaves the
-  // reader past the 120 px slack, so the follow switched itself off and never came back.  This is what the
-  // thinking body already does (nearEnd before assigning textContent).
-  const paint = () => { frame = 0; const el = rowOf(m, c); if (el) { const follow = following(); updateAssistant(el, m, true); if (follow) stickBottom(); } };
+  // Everything from writing the question to the record through the end of the stream, in one try.  A throw in the
+  // part BEFORE the fetch used to escape startTurn as an unhandled rejection with the turn still in `turns`, and
+  // send() then queued every later message of this chat behind a turn that had already stopped existing: the
+  // conversation could not be resumed, and deleting the message that showed the error changed nothing, because
+  // what was blocking it was here and not in the messages (the owner, 2026-11-28).  One real way to throw there:
+  // writeChat's db.transaction(), which throws outright when the browser has closed the connection.  The catch
+  // below already turns a failed request into a reason on the message; now it does that for a failed
+  // request-build too, and the turn always ends.
   try {
+    persist(true);                                     // the question is on disk before the answer starts
+    const body = {model: health.model, messages: apiMessages(c), stream: true,
+                  reasoning_effort: settings.thinking,
+                  // which conversation this is (item turn-lock-per-conversation): the server cannot tell two
+                  // requests for one chat from two for different chats, and a second request must not start
+                  // while this chat's turn is mid-tool-call.  A body field, not prompt content: it costs no
+                  // tokens and cannot re-read anything.
+                  strata_conv: c.id};
+    if (settings.temperature > 0) {
+      Object.assign(body, {temperature: +settings.temperature, top_p: +settings.top_p, top_k: +settings.top_k});
+    } else {
+      body.temperature = 0;
+    }
+    if (settings.seed) body.seed = +settings.seed;
+    if (settings.max) body.max_tokens = +settings.max;
+    if (projectionLoaded()) body.experimental_speed_projection = !!settings.esp;
+    if (settings.mcp !== false && mcpInfo.tools > 0) {          // this server may run MCP tools for it
+      body.strata_mcp = true;
+      // Pin, then send the pin: the list this chat was built with, so a toggle in Settings does not reach it
+      // and its prompt keeps matching what the engine already holds (todo #prompt-inspector).
+      if (!chatToolNames(c)) pinChatTools(c);
+      if (chatToolNames(c)) body.strata_mcp_tools = chatToolNames(c);
+      // The list THIS chat carries, not the current default: the tools block is the first system turn, so sending
+      // whatever happens to be enabled now would change the start of its prompt and make it read its history again.
+      // It rides on the chat record, so a reload does not lose it (todo #mcp-chat-tools).
+      if (c.id === chatId)
+        renderMcp();                                 // the Monitor's status line is about THIS chat, and it just
+                                                     // changed from "will use the current tools" to "is holding the
+                                                     // list it started with" - say so now, not at the next poll
+      body.strata_mcp_args = true;               // todo #tool-args-stream: show the call's JSON as it is written, not "(being written)"
+      // #2100: the same choice assistantMessages() renders with, so the two rebuilds of a tool turn agree
+      body.strata_mcp_thinking = settings.mcpthink === true;
+    }
+    // the row is looked up every frame: switching chats rebuilds them, and a captured node would keep painting a
+    // detached element.  No row means another chat is on screen - the turn keeps running, it just does not paint.
+    // follow is measured BEFORE the DOM grows (LESSONS.md, "Four traps", trap 4): a big block - a tool call, a
+    // table - can add thousands of pixels in one frame, and measuring the gap after updateAssistant leaves the
+    // reader past the 120 px slack, so the follow switched itself off and never came back.  This is what the
+    // thinking body already does (nearEnd before assigning textContent).
+    const paint = () => { frame = 0; const el = rowOf(m, c); if (el) { const follow = following(); updateAssistant(el, m, true); if (follow) stickBottom(); } };
+    // A stream that says NOTHING at all is a dead connection, not a slow model.  A healthy one is never quiet:
+    // the server sends a keep-alive every QUEUE_BEAT_S (10 s) while a request waits its turn, every KEEPALIVE_S
+    // (10 s) while a tool argument is held back, and tokens in between.  So TURN_QUIET_S with no byte at all
+    // means nobody will ever write again - the server was stopped mid-answer, the laptop slept on a socket that
+    // never got closed - and reader.read() would sit there forever with this chat's queue behind it.  The one
+    // silence that is normal is a tool the server is running, so the timer re-arms while one is in flight.
+    const hush = () => { clearTimeout(quiet);
+      quiet = setTimeout(() => {
+        if ((m.tools || []).some((t) => t.state === "running")) return hush();
+        turn.lost = `the server said nothing for ${TURN_QUIET_S} s`;
+        controller.abort();
+      }, TURN_QUIET_S * 1000); };
     const r = await fetch("v1/chat/completions", {method: "POST", headers: headers(true), body: JSON.stringify(body),
                                                    signal: controller.signal});
     if (!r.ok) {
@@ -4023,8 +4184,10 @@ async function startTurn(c, item) {
     }
     const reader = r.body.getReader(), dec = new TextDecoder();
     let buf = "";
+    hush();                                                // from here the stream has to keep talking
     for (;;) {
       const {value, done} = await reader.read();
+      if (value) hush();                                   // any byte is proof the connection is still alive
       if (done) break;
       buf += dec.decode(value, {stream: true});
       let nl;
@@ -4076,8 +4239,11 @@ async function startTurn(c, item) {
       }
     }
   } catch (e) {
-    if (e.name === "AbortError") m.stopped = true;
+    if (turn.lost) m.error = turn.lost;                    // the server went away or went quiet - not a Stop
+    else if (e.name === "AbortError") m.stopped = true;
     else { m.error = e.message || String(e); toast("error", "The request failed", m.error, 6000); }
+  } finally {
+    clearTimeout(quiet);                                   // the turn is over: nothing left to time out
   }
   if (thinkStart && m.thinkSecs == null) m.thinkSecs = (performance.now() - thinkStart) / 1000;
   if (usage) m.usage = usage;                         // todo #context-percent: kept on the message (and in the record) so the fill survives a reload
@@ -4277,9 +4443,14 @@ for (const id of ["chat", "composer"]) {
 }
 $("file").onchange = () => { addFiles($("file").files); $("file").value = ""; };
 $("input").addEventListener("paste", (e) => {
-  if (!health.images) return;
-  const files = [...(e.clipboardData || {}).files || []].filter((f) => f.type.startsWith("image/"));
-  if (files.length) { e.preventDefault(); addFiles(files); }
+  // Anything on the clipboard that IS a file becomes an attachment: a picture copied from a browser or a
+  // screenshot tool, and a file copied from the file manager.  It used to take images only, and only while
+  // health.images happened to be true - which a tab that outlived a server restart does not know - so a paste
+  // could do nothing at all, with no word about why.  addFiles says why it refused one.
+  const files = [...(e.clipboardData || {}).files || []];
+  if (!files.length) return;                       // plain text: the browser pastes it, as always
+  e.preventDefault();
+  addFiles(files);
 });
 
 // ------------------------------------------------------------------ the sampling drawer
@@ -4420,6 +4591,29 @@ $("scrim").onclick = closeDrawer;
 document.addEventListener("keydown", (e) => { if (e.key === "Escape" && $("drawer").dataset.open === "true") closeDrawer(); });
 
 // ------------------------------------------------------------------ start
+// A page that fails quietly is undebuggable.  Reported here 2026-11-28: "the error message replaces all of the
+// messages", and the whole chat went blank - and nothing on that path throws a name anyone could read, so the
+// report could not be reproduced from the code.  An uncaught error or a rejected promise used to reach only the
+// browser's console, which nobody looks at while a chat is missing.  So: say what failed, where, in the toast the
+// reader is already looking at, and keep the line in the console for the full stack.  This is an instrument, not
+// a fix - it cannot see a failure that never throws, and it does not claim the chat is safe.
+const pageErrors = [];                       // deduplicated: one broken page says so once, not on every poll
+function reportPageError(where, err) {
+  const reason = err && (err.reason !== undefined ? err.reason : err);
+  const m = String((reason && reason.message) || reason || "unknown");
+  // an ErrorEvent carries the place on its own (filename/lineno); a rejected promise only has a stack, whose
+  // first line is the message, so the second is the frame worth naming.
+  const frame = String((reason && reason.stack) || "").split("\n")[1] || "";
+  const at = err && err.filename ? `${err.filename}:${err.lineno || 0}` : frame.trim().slice(0, 120);
+  console.error(where + ":", err);
+  const line = m + "|" + at;
+  if (pageErrors.includes(line)) return;     // the same failure again adds nothing the reader can act on
+  if (pageErrors.length >= 3) return;        // and a page that keeps failing is one report, not an endless one
+  pageErrors.push(line);
+  toast("error", where, at ? `${m} (${at})` : m, 10000);
+}
+window.addEventListener("error", (e) => reportPageError("Something on the page failed", e));
+window.addEventListener("unhandledrejection", (e) => reportPageError("Something on the page failed", e));
 setBusy(false);
 // a narrow screen starts with the list closed so the chat has room
 setSidebar(store.get("sidebar", true) && !matchMedia("(max-width: 760px)").matches, false);

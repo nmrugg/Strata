@@ -192,6 +192,10 @@ function makeIdb(hooks, seed) {
     },
   };
   const transaction = () => {
+    // a browser whose connection has been closed (another tab deleted the database, the page was evicted) throws
+    // from transaction() itself rather than reporting through the request - the shape that let one failed save
+    // escape startTurn and leave its turn in `turns` forever (todo #error-not-replace-chat)
+    if (hooks.deadDb) throw new Error("The database connection is closed");
     const t = {error: null, oncomplete: null, onerror: null, onabort: null, objectStore: () => store};
     current = t;
     store.transaction = t;
@@ -261,6 +265,12 @@ function run(hooks, stored, seed, shared) {
                                return hooks.workerFails ? Promise.reject(new Error("404"))
                                                         : Promise.resolve({scope: "./"}); }}}),
     URL: {createObjectURL: () => "blob:stub", revokeObjectURL: () => {}},   // the image open-in-tab path builds a blob: URL
+    // FileReader, so the attach paths can be driven at all: readAs* fills `result` from the file the stub was
+    // given and fires onload on a later tick, which is the order the page depends on.
+    FileReader: class {
+      readAsText(f) { this.result = f.text || ""; queueMicrotask(() => this.onload && this.onload()); }
+      readAsDataURL(f) { this.result = f.url || "data:image/png;base64,stub"; queueMicrotask(() => this.onload && this.onload()); }
+    },
     BroadcastChannel: TestBroadcastChannel,        // the other tabs (todo #multi-tab-sync)
     innerWidth: hooks.innerWidth || 1200, innerHeight: 800, window: win, queueMicrotask,
   };
@@ -268,9 +278,10 @@ function run(hooks, stored, seed, shared) {
   const source = fs.readFileSync(path.join(__dirname, "web", "app.js"), "utf8") +
     "\nreturn {get chats() { return chats; }, get chat() { return chat; }, " +
     "get messages() { return messages; }, get db() { return db; }, get attachments() { return attachments; }, chatTitle, groupName, startChat, openChat, markdown, markdownBlocks, inline, highlight, esc, codeBlock, HL, HL_LANG, HL_MAX, hlSplit, hlRun, hlToks, tokHtml, codeSrc, placePopover, " +
-    "deleteChat, renameChat, cloneChat, exportChatMd, saveChat, writeChat, renderSidebar, setBusy, send, queuePush, poll, noteLive, deleteAttachmentsOnly, addFiles, msgEl, updateAssistant, renderBubble, toolHtml, toolBodyHtml, " +
+    "deleteChat, renameChat, cloneChat, exportChatMd, saveChat, writeChat, renderSidebar, setBusy, send, queuePush, poll, noteLive, deleteAttachmentsOnly, addFiles, msgEl, msgRow, updateAssistant, renderBubble, toolHtml, toolBodyHtml, renderChat, retryTurn, emptyTurn, turnFailed, syncError, " +
     "bubbleParts, toolSync, toolOpen, onTool, render, apiMessages, assistantMessages, turnMarkdown, safeFileName, " +
     "pollUrl, pollDelay, renderPill, renderLite, hoverTab, prefetchFull, " +
+    "get TURN_QUIET_S() { return TURN_QUIET_S; }, " +
     "loadHealth, healthPill, get health() { return health; }, " +
     "runInspector, renderInspect, renderSysCard, openMcpPicker, closePopover, writeChat, tombstoned, " +
     "getLastHoverFetch: () => lastHoverFetch, setLastHoverFetch: (t) => { lastHoverFetch = t; }, " +
@@ -914,12 +925,18 @@ const qlabel = (t) => { const d = new Date(t); return `${d.getFullYear()} Q${Mat
   assert.strictEqual(eoel.querySelector(".st-bubble").hidden, true, "no empty box for it");
   assert.strictEqual(eoel.querySelector(".st-msg__meta").hidden, false, "but the row stays");
   assert.strictEqual(eoel.querySelector(".meta-text").textContent, "Stopped", "and says what happened");
-  // an error is output: the bubble shows it
+  // an error is not output: the bubble stays closed and the reason sits in its own block under it (the owner,
+  // 2026-11-28 - the error used to replace the message and everything in it)
   const em = {role: "assistant", text: "", error: "the request failed", time: Date.now()};
-  const ebul = cz.s.msgEl(em, 0).querySelector(".st-bubble");
-  assert.strictEqual(ebul.hidden, false, "an error is shown");
-  assert.strictEqual(ebul.querySelector(".msg-error").textContent, "the request failed", "as its own element");
-  done.push("no fake output: no Writing, no caret, no bubble until text, a tool call or an error");
+  const emel = cz.s.msgEl(em, 0);
+  assert.strictEqual(emel.querySelector(".st-bubble").hidden, true, "no empty box for it");
+  const ebox = emel.querySelector(".msg-error");
+  assert.strictEqual(ebox.hidden, false, "the reason is shown");
+  assert.strictEqual(ebox.querySelector(".msg-error__text").textContent, "the request failed", "in its own element");
+  // the stub does not parse markup inside an inserted element, so the button is checked in the row's own markup
+  assert.ok(/data-msg-retry[^>]*>Try again</.test(emel._html || ""), "with the way out beside it");
+  assert.strictEqual(emel.querySelector(".st-msg__meta").hidden, false, "and the row stays");
+  done.push("no fake output: no Writing, no caret, no bubble until text or a tool call; an error is its own block, not output");
 
   // 29. the settings drawer warns before it throws away changes (todo #drawer-discard-warn).  Only Apply writes, so closing on
   // the X, the scrim or Escape used to discard whatever the switches had been moved to, silently.
@@ -2051,13 +2068,15 @@ const qlabel = (t) => { const d = new Date(t); return `${d.getFullYear()} Q${Mat
   pe.timers.length = 0;                              // drop any timer the page armed at start-up
   pe.s.el("input").value = "go";
   pe.s.send();                                       // the real path, not setBusy(true)
-  assert.strictEqual(pe.timers.filter((t) => t.f && t.ms === 0).length, 1,
+  // the turn's own quiet-stream timer (TURN_QUIET_S) is not part of the poll chain; this case counts the chain
+  const chain = () => pe.timers.filter((t) => t.f && t.ms !== pe.s.TURN_QUIET_S * 1000);
+  assert.strictEqual(chain().filter((t) => t.ms === 0).length, 1,
                      "send() arms exactly one poll at 0 ms - the pill updates now, not up to 15 s away");
   pe.s.openChat("pb"); await wait();
   pe.s.el("input").value = "in another chat";
   pe.s.send();                                       // a second turn, in another chat (todo #queue-other-chats)
   assert.strictEqual(pe.s.turns.length, 2, "two chats can have a turn running at once");
-  assert.strictEqual(pe.timers.filter((t) => t.f).length, 1,
+  assert.strictEqual(chain().length, 1,
                      "the scheduler cancels the pending poll, it does not stack - one chain per page");
   if (peRelease) peRelease();
   await wait(); await wait();
@@ -4611,6 +4630,131 @@ const qlabel = (t) => { const d = new Date(t); return `${d.getFullYear()} Q${Mat
     done.push("stop-current-chat: Stop aborts the open chat's turn and holds the posts waiting behind it, leaves another chat's turn and queue alone, and shows when there is a queue to stop even with nothing running");
   }
 
+  // 120. a turn whose server went away ends instead of hanging that chat forever (the owner's report,
+  //      2026-11-28: the server was closed, the server restarted, the tab was never reloaded, and Submit did
+  //      nothing).  The dead turn stayed in `turns` - its reader waits on a connection nobody will write to
+  //      again - so send() queued every later post behind a turn that could not end.  Three failed polls now
+  //      end it and the queue moves up; when the port answers again the tab re-reads /health, because the
+  //      server that came back can be a different model, a different context, or vision on/off.
+  {
+    let down = false, healthReads = 0;
+    const pend = [];                                  // the reads this stub has left unanswered
+    const abortErr = () => Object.assign(new Error("The operation was aborted."), {name: "AbortError"});
+    const dd = run({fetch: async (u) => {
+        if (u.startsWith("metrics")) {
+          if (down) throw new TypeError("Failed to fetch");
+          return {ok: true, json: async () => ({lite: true, live: {state: "generating", queued: 0}})};
+        }
+        if (u === "health") { healthReads++; return {ok: true, json: async () => ({model: "m", max_context: 4096, loaded: true, images: true})}; }
+        if (u === "v1/chat/completions")
+          return {ok: true, body: {getReader: () => ({read: () => new Promise((res, rej) => { pend.push({res, rej}); })})}};
+        return {ok: true, json: async () => ({})};
+      }}, {"strata.chatId": JSON.stringify("qa")},
+      {qa: {id: "qa", title: "A", time: Date.now(), messages: [{id: "a1", role: "user", text: "hi", time: Date.now()}]}});
+    await wait();
+    const A = () => dd.s.chats.find((c) => c.id === "qa");
+    dd.s.el("input").value = "one"; dd.s.send(); await wait(); await wait();
+    dd.s.el("input").value = "two"; dd.s.send(); await wait();
+    assert.strictEqual(dd.s.turns.length, 1, "one turn running");
+    assert.strictEqual(A().queue.length, 1, "the second post waits behind it");
+    const t1 = dd.s.turns[0];
+    down = true;
+    for (let i = 0; i < 3; i++) { await dd.s.poll(); await wait(); }        // the polls notice the port is gone
+    assert.ok(/the server stopped answering/.test(t1.lost || ""), "the polls gave the dead turn up with a reason");
+    assert.ok(t1.controller.signal.aborted, "and aborted its fetch");
+    pend.shift().rej(abortErr());                     // what a browser does to a read pending on an aborted fetch
+    for (let i = 0; i < 4; i++) await wait();
+    const asst = A().messages.filter((m) => m.role === "assistant");
+    assert.ok(/the server stopped answering/.test(asst[0].error || ""), "the turn ends in the chat with that reason");
+    assert.ok(!asst[0].stopped, "it is not marked stopped - the user never pressed Stop");
+    assert.strictEqual(A().queue.length, 0, "the post that was queued behind it went");
+    assert.strictEqual(dd.s.turns.length, 1, "and it is now the running turn - the chat is not stuck");
+    if (pend[0]) pend[0].res({value: undefined, done: true});
+    for (let i = 0; i < 4; i++) await wait();
+    down = false;
+    const before = healthReads;
+    await dd.s.poll(); for (let i = 0; i < 3; i++) await wait();
+    assert.ok(healthReads > before, "the tab re-read /health once the server answered again");
+    done.push("server-went-away: three failed polls end the turns that were talking to the dead server and move the queue up, and the tab re-reads /health when the port answers again");
+  }
+
+  // 121. a stream that goes completely silent ends the turn.  A healthy stream is never quiet - the server
+  //      sends a keep-alive every QUEUE_BEAT_S/KEEPALIVE_S = 10 s while a request waits its turn and while a
+  //      tool argument is held back, and tokens in between - so TURN_QUIET_S with no byte at all is a dead
+  //      connection, and reader.read() would otherwise wait forever with the chat's queue behind it.  A tool
+  //      the server is running is the one silence that is normal, so the timer re-arms instead of giving up.
+  {
+    const pend = [];
+    const q = run({fetch: async (u) => (u === "v1/chat/completions"
+        ? {ok: true, body: {getReader: () => ({read: () => new Promise((res, rej) => { pend.push({res, rej}); })})}}
+        : {ok: true, json: async () => ({lite: true, live: {}})})}, {});
+    await wait();
+    q.s.el("input").value = "go"; q.s.send(); await wait(); await wait();
+    const armed = () => q.timers.filter((t) => t.f && t.ms === q.s.TURN_QUIET_S * 1000);
+    assert.strictEqual(armed().length, 1, "the open stream armed one quiet timer");
+    const t = q.s.turns[0];
+    t.msg.tools = [{name: "a tool", state: "running"}];
+    armed()[0].f();                                   // quiet, but the server is running a tool
+    assert.ok(!t.controller.signal.aborted, "a tool the server is running is not a dead connection");
+    assert.strictEqual(armed().length, 1, "the timer was re-armed rather than left to fire");
+    t.msg.tools = [{name: "a tool", state: "done"}];
+    armed()[0].f();                                   // quiet now, with nothing in flight
+    assert.ok(/said nothing/.test(t.lost || ""), "so the silence gives the turn up, with a reason");
+    assert.ok(t.controller.signal.aborted, "and aborts its fetch");
+    pend.shift().rej(Object.assign(new Error("The operation was aborted."), {name: "AbortError"}));
+    for (let i = 0; i < 4; i++) await wait();
+    assert.strictEqual(q.s.turns.length, 0, "the turn is over, not waiting forever");
+    const last = q.s.messages[q.s.messages.length - 1];
+    assert.ok(/said nothing/.test(last.error || ""), "and the chat can see what happened");
+    assert.ok(!last.stopped, "not marked stopped - the user never pressed Stop");
+    done.push("quiet-stream: 60 s of total silence ends the turn with a reason instead of hanging the chat's queue; a tool the server is running only re-arms the timer");
+  }
+
+  // 122. anything the clipboard carries as a FILE becomes an attachment (the owner: copy/paste loses
+  //      attachments).  The paste handler took image/* only, and only while health.images happened to be true
+  //      - so a text file copied from the file manager did nothing at all, and a picture did nothing at all in
+  //      a tab whose health had gone stale, with no word about either.
+  {
+    const pv = run({fetch: async (u) => (u === "health"
+        ? {ok: true, json: async () => ({model: "m", max_context: 4096, loaded: true, images: false})}
+        : {ok: true, json: async () => ({})})}, {});
+    await wait();
+    let prevented = 0;
+    const ev = (files) => ({clipboardData: {files}, preventDefault: () => { prevented++; }});
+    pv.s.el("input")._l.paste(ev([{name: "notes.txt", type: "text/plain", size: 12, text: "the file body"}]));
+    await wait();
+    assert.strictEqual(pv.s.attachments.length, 1, "a text file pasted from the file manager attaches");
+    assert.strictEqual(pv.s.attachments[0].kind, "file", "as a file");
+    assert.strictEqual(pv.s.attachments[0].text, "the file body", "with its contents");
+    assert.strictEqual(prevented, 1, "and it is an attachment, not pasted text");
+    pv.s.el("input")._l.paste(ev([{name: "shot.png", type: "image/png", size: 40}]));
+    const titles = pv.s.el("toasts").children.map((x) => (x.querySelector(".st-toast__title").textContent || ""));
+    assert.ok(titles.some((x) => x.includes("Pictures are off")),
+              "a picture this model cannot take says so instead of vanishing silently");
+    done.push("paste-attachments: every clipboard file goes through addFiles (text files attach; a refused picture says why)");
+  }
+
+  // 123. copying a user post copies what the model saw: its text AND the contents of the files attached to it
+  //      (fileBlock is what put them in the prompt), so a copy and a paste of that post carries the attachment.
+  //      A picture cannot ride in plain text, and the toast says that instead of letting the paste come back short.
+  {
+    const cp = run({}, {});
+    await wait();
+    const um = {id: "u123", role: "user", text: "look at this", time: Date.now(),
+                images: [{name: "shot.png", url: "data:image/png;base64,AAA"}],
+                files: [{name: "notes.txt", text: "the file body"}]};
+    cp.s.messages.push(um);
+    const el = cp.s.msgEl(um, 0); cp.s.el("chat").appendChild(el);
+    const btn = el.querySelector("[data-msg-copy]");
+    cp.s.el("chat")._l["click"]({target: {closest: (s) => s === "[data-msg-copy]" ? btn : (s === ".st-msg" ? el : null)}});
+    await wait();
+    assert.ok(cp.copied.some((x) => x.includes("look at this") && x.includes("File: notes.txt") && x.includes("the file body")),
+              "the clipboard gets the post's text and its attached file");
+    const tt = cp.s.el("toasts").children.map((x) => (x.querySelector(".st-toast__title").textContent || ""));
+    assert.ok(tt.some((x) => x.includes("picture") && x.includes("cannot go in text")), "and says the picture is not in it");
+    done.push("copy-user-post: a user post copies as the model saw it (text + attached files), naming the picture it cannot carry");
+  }
+
   // 124. the tool-name aliases (todo #mcp-tool-alias): the box is filled from the config, a pair that points at
   //      nothing reads as broken, and Save writes the whole list once - not as you type.  A pair the reader has
   //      typed must survive the 10 s poll of /mcp, which is the trap every other text field in this page has hit.
@@ -4721,6 +4865,171 @@ const qlabel = (t) => { const d = new Date(t); return `${d.getFullYear()} Q${Mat
               "name in its tooltip, and leaves a call that routed byte-identical");
   }
 
+
+  // 126. a failed turn keeps what it produced, and the conversation stays resumable (the owner, 2026-11-28:
+  //      "the error message replaces all of the messages... now the conversation is no longer resumable, even
+  //      if I delete the error message").  Four things, all driven through one real stream that dies:
+  //      the thinking, the tool call and the half-written answer stay on screen; the reason is its own block
+  //      under the bubble with one way out; a turn that delivered nothing at all never goes back to the model,
+  //      so the prompt is exactly what it was before the attempt; and one message that cannot be drawn does
+  //      not blank the rest of the chat.
+  {
+    const ev = (o) => "data: " + JSON.stringify(o) + "\n\n";
+    const dying = new TextEncoder().encode(
+      ev({choices: [{delta: {reasoning_content: "let me open the picture"}}]}) +
+      ev({strata_mcp: {event: "call", id: "c1", name: "files__read", tool: "read", server: "files",
+                       arguments: {path: "shot.png"}, round: 1}}) +
+      ev({strata_mcp: {event: "result", id: "c1", ok: true, text: "a result", chars: 8, truncated: false, ms: 12}}) +
+      ev({choices: [{delta: {content: "Here is what I see so far"}}]}) +
+      ev({error: {message: "the image could not be read: the vision encoder stopped"}}));
+    let sent = [];
+    const dead = run({fetch: async (u, o) => {
+        if (u === "v1/chat/completions") {
+          sent.push(JSON.parse(o.body).messages);
+          return {ok: true, body: {getReader: () => ({read: async () => ({value: dying, done: false})})}};
+        }
+        if (u === "health") return {ok: true, json: async () => ({model: "m", max_context: 4096, loaded: true, images: true})};
+        return {ok: true, json: async () => ({lite: true, live: {}})};
+      }}, {});
+    await wait(); await wait();
+    dead.s.messages.push({id: "u0", role: "user", text: "an earlier question", time: 1});
+    dead.s.messages.push({id: "a0", role: "assistant", text: "an earlier answer", time: 2});
+    dead.s.el("input").value = "look at this picture";
+    dead.s.send();
+    for (let i = 0; i < 8; i++) await wait();
+
+    const row = dead.s.el("chat").children[dead.s.messages.length - 1];
+    const m = dead.s.messages[dead.s.messages.length - 1];
+    assert.strictEqual(dead.s.messages.length, 4, "the failed turn is one more row in the chat, not a replacement for it");
+    assert.ok(/the vision encoder stopped/.test(m.error || ""), "the reason is recorded");
+    assert.strictEqual(m.text, "Here is what I see so far", "the half-written answer is still in the message");
+    // the bubble still holds the turn's parts; the error is a block of its own under it
+    const bubble = row.querySelector(".st-bubble");
+    assert.deepStrictEqual(bubble.children.map((k) => k.className.trim()),
+                           ["st-collapse think", "st-collapse tool-call", ""],
+                           "the thinking block and the tool call survive the error, with the text after them");
+    assert.strictEqual(bubble.children[2]._html, "<p>Here is what I see so far</p>", "and the answer is in it");
+    assert.ok(!/msg-error/.test(bubble._html || ""), "and the bubble is not rebuilt as the error");
+    const box = row.querySelector(".msg-error");
+    assert.strictEqual(box.hidden, false, "the reason is shown in the row");
+    assert.strictEqual(box.querySelector(".msg-error__text").textContent,
+                       "the image could not be read: the vision encoder stopped", "in the server's own words");
+    // the turn that delivered nothing is not sent back: the prompt is what it was before the attempt, with the
+    // new question on the end - so the conversation resumes whether or not the reader deletes the error row
+    const first = sent[0];
+    dead.s.el("input").value = "and now?"; dead.s.send();
+    for (let i = 0; i < 4; i++) await wait();
+    const asked = sent[sent.length - 1];
+    assert.deepStrictEqual(asked.slice(0, first.length), first,
+                           "the retry sends the history back exactly as it was before the failure - the failed " +
+                           "turn added nothing the engine would have to re-read");
+    assert.strictEqual(asked[asked.length - 1].content, "and now?", "and the new question is on the end");
+    assert.ok(!asked.some((x) => x.role === "assistant" && !x.content && !x.tool_calls),
+              "the failed turn adds no empty assistant message: what it produced replays, what it did not is gone");
+    // Try again: the failed answer goes, the question stays, and the same request is made once more
+    const s2 = run({fetch: async (u, o) => {
+        if (u === "v1/chat/completions") {
+          sent.push(JSON.parse(o.body).messages);
+          return {ok: true, body: {getReader: () => ({read: async () => ({value: new TextEncoder().encode(
+            ev({error: {message: "the engine stopped"}})) + "data: [DONE]\n\n", done: true})})}};
+        }
+        return {ok: true, json: async () => ({lite: true, live: {}})};
+      }}, {});
+    await wait(); await wait();
+    s2.s.messages.push({id: "u9", role: "user", text: "the question", time: 1});
+    s2.s.messages.push({id: "a9", role: "assistant", text: "", error: "the engine stopped", time: 2});
+    const el9 = s2.s.msgEl(s2.s.messages[1], 1);
+    s2.s.el("chat").appendChild(el9);
+    const retry = el9.querySelector(".msg-error") && el9._html.includes("data-msg-retry");
+    assert.ok(retry, "the failed row offers Try again");
+    // the click, not the function: a control nobody wired up is not a way out (LESSONS.md, run the negative control)
+    const btn9 = {closest: (sel) => (sel === ".st-msg" ? el9 : null)};
+    s2.s.el("chat")._l["click"]({target: {closest: (sel) => (sel === "[data-msg-retry]" ? btn9 : null)}});
+    for (let i = 0; i < 6; i++) await wait();
+    assert.ok(!s2.s.messages.some((x) => x.id === "a9"),
+              "the click on Try again removed the failed answer - by id, so this fails when the control is not wired");
+    assert.strictEqual(s2.s.messages.length, 2, "the question, plus the new turn's message");
+    assert.strictEqual(s2.s.messages[0].text, "the question", "the question is the same one");
+    // a turn that produced nothing at all is invisible to the model: keeping the row and deleting it give the
+    // same prompt, which is the half of the report that deleting the error message did not fix
+    const withRow = JSON.stringify(s2.s.apiMessages());
+    s2.s.messages.push({id: "a8", role: "assistant", text: "", reasoning: "", error: "the engine stopped", time: 3});
+    assert.strictEqual(JSON.stringify(s2.s.apiMessages()), withRow,
+                       "an empty failed turn is not sent back at all - the prompt is exactly what it was");
+    assert.strictEqual(s2.s.turns.length, 0, "the retry's turn ended - the chat is not stuck behind it");
+    // One message that cannot be drawn must not take the rest of the chat with it: renderChat used to call
+    // msgEl() bare, so a throw anywhere inside it left every later row undrawn - a chat that went blank from
+    // that message on and blanked again on every redraw.
+    const s3 = run({}, {});
+    await wait(); await wait();
+    const bad = {id: "ab", role: "assistant", text: "the answer you should still see", time: 2,
+                 get md() { throw new Error("a record this page cannot read"); }};
+    s3.s.messages.push({id: "ug", role: "user", text: "good one", time: 1});
+    s3.s.messages.push(bad);
+    s3.s.messages.push({id: "ug2", role: "user", text: "the one after it", time: 3});
+    s3.s.renderChat();
+    const rows3 = s3.s.el("chat").children;
+    assert.strictEqual(rows3.length, 3, "every row is there: the bad one is a row, not a hole");
+    const shown = (r) => { const b = r.querySelector(".st-bubble"); return (b.textContent || "") + (b._html || ""); };
+    assert.ok(/good one/.test(shown(rows3[0])), "the one before it");
+    assert.ok(/the one after it/.test(shown(rows3[2])), "and the one after it, which used to vanish");
+    assert.strictEqual(rows3[1].dataset.i, 1, "the failed row keeps its index, so a click still means the right message");
+    assert.ok(/could not be drawn/.test((rows3[1].querySelector(".msg-error__text").textContent || "")),
+              "and says what happened instead of vanishing");
+    // the same guard on the in-place repaint: a turn whose parts throw cannot leave the chat half-drawn
+    assert.strictEqual(dead.s.emptyTurn({role: "assistant", text: "", reasoning: "", tools: []}), true,
+                       "a turn that produced nothing is recognised as one");
+    assert.strictEqual(dead.s.emptyTurn({role: "assistant", text: "x", reasoning: "", tools: []}), false,
+                       "one that wrote something is not");
+    done.push("error-not-replace-chat: a failed turn keeps its thinking, calls and half-written answer, names the " +
+              "reason in its own block with Try again, sends nothing back to the model for a turn that produced " +
+              "nothing (so the conversation resumes with or without the row), and a message that cannot be drawn " +
+              "does not blank the chat");
+  }
+
+  // 127. a save the browser refuses cannot strand a chat.  writeChat used to call db.transaction() bare, and a
+  //      closed connection (another tab deleted the database, the page was evicted in the background) throws from
+  //      that call rather than reporting through the request.  It happened inside startTurn's milestone write,
+  //      before the fetch, so the throw escaped startTurn as an unhandled rejection with the turn left in `turns`
+  //      - and send() queued every later message of that chat behind a turn that had already stopped existing.
+  //      Deleting the message that showed the problem fixed nothing, because what blocked the chat was the stuck
+  //      turn, not the message (the owner, 2026-11-28: "the conversation is no longer resumable").
+  {
+    const hooks = {deadDb: false};
+    const ok = new TextEncoder().encode("data: " + JSON.stringify({choices: [{delta: {content: "an answer"}}]}) +
+                                        "\n\ndata: [DONE]\n\n");
+    let reads = 0;
+    const stream = () => ({getReader: () => ({read: async () =>
+      (reads++ ? {value: undefined, done: true} : {value: ok, done: false})})});
+    const d = run({deadDb: true, fetch: async (u) => (u === "v1/chat/completions"
+        ? {ok: true, body: stream()}
+        : {ok: true, json: async () => ({lite: true, live: {}})})}, {});
+    await wait(); await wait();
+    d.s.el("input").value = "go"; d.s.send();
+    for (let i = 0; i < 8; i++) await wait();
+    assert.strictEqual(d.s.turns.length, 0, "the turn ended even though the save threw");
+    const last = d.s.messages[d.s.messages.length - 1];
+    assert.strictEqual(last.text, "an answer", "and the answer arrived");
+    const tt = d.s.el("toasts").children.map((x) => ((x.querySelector(".st-toast__title").textContent || "") + " " +
+                                                 (x.querySelector(".t-text").textContent || "")));
+    assert.ok(tt.some((x) => /chat list not saved/i.test(x)), "the reader is told the chat was not written: " + tt);
+    d.s.el("input").value = "again"; d.s.send();
+    for (let i = 0; i < 8; i++) await wait();
+    assert.strictEqual(d.s.messages.filter((m) => m.role === "user").length, 2,
+                       "the chat still takes a second message - it is not stuck behind the first");
+    // and the instrument: a page that fails quietly is undebuggable.  The owner's report said the whole chat went
+    // blank, and nothing on that path throws a name anyone can read - so an uncaught error now reaches the
+    // reader, once, instead of only the console.
+    d.win._l["error"].forEach((f) => f({message: "the chat could not be read", filename: "app.js:1234"}));
+    d.win._l["error"].forEach((f) => f({message: "the chat could not be read", filename: "app.js:1234"}));
+    const names = d.s.el("toasts").children.map((x) => ((x.querySelector(".st-toast__title").textContent || "") +
+                                                        " " + (x.querySelector(".t-text").textContent || "")));
+    assert.ok(names.some((x) => /Something on the page failed/.test(x) && /the chat could not be read/.test(x) &&
+                              /app\.js:1234/.test(x)), "the failure is named, with where: " + names);
+    assert.strictEqual(names.filter((x) => /Something on the page failed/.test(x)).length, 1,
+                       "and the same failure is reported once, not on every redraw");
+    done.push("dead-store: a chat record the browser refuses to write ends the turn normally and leaves the chat usable");
+  }
 
   console.log(done.map((d) => "ok - " + d).join("\n"));
 })();
