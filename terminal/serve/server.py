@@ -8620,8 +8620,10 @@ def make_handler(svc: Service):
                 return
             if path == "/mcp":
                 # the MCP servers, their state and tools (the web app's switch and Monitor card)
+                # plus what the run config says about them: a server the config turns off is not in the hub at
+                # all, so without that second half the page could not show it, or switch it back on
                 if self._authorized():
-                    self._json(200, svc.mcp.status() if svc.mcp else {"servers": [], "tools": 0})
+                    self._json(200, mcp_answer(svc))
                 return
             if path == "/sw.js":
                 # the web app's service worker: it has to be served from the root, because a worker's scope is
@@ -10188,6 +10190,27 @@ def _autocorrect_shape_config(cfg: dict) -> None:
             cfg["arch"] = inkling_kind.ARCH
         if generic_exe:
             cfg["exe"] = inkling_kind.REFERENCE
+
+
+def mcp_answer(svc: Service) -> dict:
+    """GET /mcp's answer: the hub's live state, plus "configured" - what the run config says about every MCP
+    server, including the ones it turns off.  The hub holds only the enabled ones (serve/mcp.py, servers_from),
+    so a server switched off would otherwise vanish from the page and could never be switched back on from it."""
+    out = svc.mcp.status() if svc.mcp else {"servers": [], "tools": 0, "aliases": []}
+    out["configured"], out["entries"], out["configured_aliases"] = {}, {}, {}
+    if svc.config_path:
+        try:
+            cfg = runconfig.load(svc.config_path)
+            out["configured"] = runconfig.mcp_state(cfg)
+            # what the form must show before it writes: the command line that would run here, and the NAMES of
+            # any env / header entries, never their values (todo #mcp-server-add)
+            out["entries"] = runconfig.mcp_entries(cfg)
+            # the aliases as the FILE has them (todo #mcp-tool-alias): without a hub there is no live view to
+            # read them from, and the page could not show or edit a pair that was set by hand
+            out["configured_aliases"] = runconfig.mcp_aliases(cfg)
+        except (OSError, ValueError):
+            pass                                    # an unreadable config: the live state is still worth showing
+    return out
 
 
 def start_beep(cfg: dict) -> str:
