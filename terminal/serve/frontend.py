@@ -2164,6 +2164,10 @@ class OutputParser:
         parity of the paragraph.  Returns the text."""
         # Most token fragments stay on the current line. Fence and line
         # bookkeeping happens only when a newline completes that line.
+        if self._fenced and self.fence:      # keep what follows a swallowed opener, so the log can name it:
+                                             # streamed, the function tag arrives AFTER the fence rule decided
+                                             # to hold the opener back, and a truncated raw names nothing
+            self._fenced[-1] = (self._fenced[-1] + text)[:240]
         if "\n" not in text:
             if text:
                 self._line_parts.append(text)
