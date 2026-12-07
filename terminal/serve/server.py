@@ -7578,9 +7578,15 @@ def run_with_mcp(svc: Service, hub, messages, tools, kw, ids, thinking, max_new,
         if cancel.is_set() or len(results) < len(calls):
             done = {**done, "finish": "cancel"}
             break
-        messages.append({"role": "assistant", "content": "".join(text).strip(),
-                         **({"reasoning_content": "".join(reasoning).strip()} if reasoning else {}),
-                         "tool_calls": [{"function": {"name": c.name, "arguments": c.arguments}} for c in calls]})
+        # An MCP round's thinking: kept only when the request asks (#2100).  Keeping it preserves the reasoning
+        # AND the prefix reuse, and costs context; dropping it is the default because an agent turn runs thirty
+        # rounds and their combined thinking is what fills the window.  The page rebuilds the same turn itself, so
+        # the value it sends and the value it renders with must be the same one.
+        round_msg = {"role": "assistant", "content": "".join(text).strip(),
+                     "tool_calls": [{"function": {"name": c.name, "arguments": c.arguments}} for c in calls]}
+        if keep_thinking and reasoning:
+            round_msg["reasoning_content"] = "".join(reasoning).strip()
+        messages.append(round_msg)
         messages += [{"role": "tool", "content": r} for r in results]
         # The cap counts a STREAK, not the request.  A round that ran a real tool breaks it; the prepared ones do
         # not count, so a cut-off call to a real tool cannot reset the counter that exists to stop cut-off calls.

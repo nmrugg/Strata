@@ -38,13 +38,19 @@ class FakeSvc:
         self.round, self.prepared = 0, []
         self.call_name = call_name          # an unknown name exercises the answered-error round
         self.events = events                # a scripted round, for a round with more than one call
+        self.vision = True                  # a picture-capable model by default; a test turns it off to pin the plain-text path
         # run_with_mcp reports the call it is running through these (todo #waiting-state), so the stand-in has to carry
         # what a real Service carries - and the unknown-call notice counts into totals, so that too
         self.status_lock = threading.Lock()
         self.mcp_running = {}
         self.totals = {}
 
-    def run(self, ids, thinking, tools, max_new, sampling, cancel, conv=None):
+    def has_vision(self) -> bool:
+        # the loop hands the picture back as parts only when there is an encoder; both sides of every
+        # comparison here must agree on it, so it is a knob rather than a constant (item ai-image-visible)
+        return self.vision
+
+    def run(self, ids, thinking, tools, max_new, sampling, cancel, conv=None, declared_only=False):
         # this double mirrors Service.run, keywords included - conv names the conversation (item
         # turn-lock-per-conversation), and a double that ignores a real parameter hides signature drift
         self.round += 1
