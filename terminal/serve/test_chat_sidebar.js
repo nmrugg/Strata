@@ -3452,8 +3452,9 @@ const qlabel = (t) => { const d = new Date(t); return `${d.getFullYear()} Q${Mat
   const shot = {role: "assistant", text: "", reasoning: "", tools: [], time: Date.now()};
   s97.s.onTool(shot, {event: "start", id: "c1", name: "easy__shot"});
   s97.s.onTool(shot, {event: "call", id: "c1", name: "easy__shot", server: "easy", tool: "shot", arguments: {}, round: 1});
+  const MEDIA97 = "tool-media/" + "a".repeat(64) + ".png";
   s97.s.onTool(shot, {event: "result", id: "c1", ok: true, text: "a screenshot", chars: 12, truncated: false, ms: 5,
-                      images: 1, image_parts: [{type: "image", source: "data:image/png;base64,AAAA"}]});
+                      images: [{name: "shot.png", url: MEDIA97}], vision: true});
   assert.strictEqual((shot.tools[0].images || []).length, 1, "the page keeps the picture with the call");
   const body97 = s97.s.toolBodyHtml(shot.tools[0]);
   assert.ok(/class="tool-call__img" data-tool-img/.test(body97), "the block renders it: " + body97.slice(0, 200));
@@ -3461,9 +3462,9 @@ const qlabel = (t) => { const d = new Date(t); return `${d.getFullYear()} Q${Mat
   assert.ok(/data-tool-name="easy__shot"/.test(body97), "and the viewer header names the tool, not the obvious");
   const toolMsg97 = s97.s.assistantMessages({...shot, text: "here"}, false).find((x) => x.role === "tool");
   assert.deepStrictEqual(toolMsg97.content, [{type: "text", text: "a screenshot"},
-                                             {type: "image_url", image_url: {url: "data:image/png;base64,AAAA"}}],
-                         "replayed in the shape a client sends (image_url); the server converts it to the same " +
-                         "internal part the loop built - the internal shape back is a 400");
+                                             {type: "image_url", image_url: {url: "strata-tool-media:" + "a".repeat(64) + ".png"}}],
+                         "replayed by REFERENCE, the way the loop built it: serve resolves strata-tool-media:<file> " +
+                         "back to the bytes, so the round's prompt matches what the engine already read");
   // the default path, untouched: a round with no picture is still a plain string
   const plain = {role: "assistant", text: "", reasoning: "", tools: [], time: Date.now()};
   s97.s.onTool(plain, {event: "call", id: "c2", name: "easy__noop", server: "easy", tool: "noop", arguments: {}, round: 1});

@@ -1928,7 +1928,7 @@ const chatSize = (c) => (c.messages || []).reduce((s, m) => s
   + (m.images || []).reduce((a, i) => a + (i.url || "").length, 0)
   + (m.files || []).reduce((a, f) => a + (f.text || "").length, 0)
   + (m.tools || []).reduce((a, t) => a + (t.result || "").length
-      + (t.images || []).reduce((b, p) => b + (p.source || "").length, 0), 0), 0);
+      + (t.images || []).reduce((b, p) => b + (p.url || "").length, 0), 0), 0);
 const chatAttCount = (c) => (c.messages || []).reduce((s, m) => s + (m.images || []).length + (m.files || []).length, 0);
 function downloadBlob(name, blob) {
   const a = document.createElement("a");
@@ -3081,10 +3081,39 @@ const toolMs = (t) => (t.ms != null && t.state !== "skipped" ? `${fmt(t.ms / 100
 const toolResultLabel = (t) => (t.result == null ? "" : `${t.ok ? "Result" : "Error"}` +
                                `${t.chars ? ` · ${fmt(t.chars)} characters` : ""}${t.truncated ? ", cut for the model" : ""}`);
 function toolImagesHtml(t) {
-  return (t.images || []).map((p) => `<img class="tool-call__img" data-tool-img alt="Image returned by the tool" ` +
-                                     `data-tool-name="${esc(t.name || t.tool || "")}" title="Enlarge" ` +
-                                     `src="${esc(p.source)}">`).join("");
+  return (t.images || []).filter((p) => safeToolMedia(p.url)).map((p) => `<img class="tool-call__img" data-tool-img ` +
+                                     `data-tool-name="${esc(t.name || t.tool || "")}" data-tool-src="${esc(p.url)}" ` +
+                                     `alt="Image returned by the tool" title="Enlarge" loading="lazy">`).join("");
 }
+// Raster tool results are same-origin cached files that serve/mcp.py writes and /tool-media/ serves; the
+// credentials stay in request headers, so the picture is fetched as a blob and shown from an object URL.
+// The blob is cached per url: a chat that paints the same picture in ten frames fetches it once, and the saved
+// record keeps a short url instead of a megabyte of base64 (item ai-image-visible).
+const mediaBlobs = new Map();
+let mediaEpoch = 0;
+function clearToolMedia() {
+  mediaEpoch++;
+  for (const pending of mediaBlobs.values()) pending.then((url) => URL.revokeObjectURL(url), () => {});
+  mediaBlobs.clear();
+}
+window.addEventListener("pagehide", clearToolMedia);
+window.addEventListener("pageshow", (event) => { if (event.persisted) hydrateToolImages(document); });
+const safeToolMedia = (url) => typeof url === "string" && /^tool-media\/[0-9a-f]{64}\.(png|jpg|webp)$/.test(url);
+function hydrateToolImages(root) {
+  root.querySelectorAll("[data-tool-src]").forEach((img) => {
+    const url = img.getAttribute("data-tool-src"), epoch = mediaEpoch;
+    if (!safeToolMedia(url) || img.src) return;
+    if (!mediaBlobs.has(url)) mediaBlobs.set(url, fetch(url, {headers: headers()}).then((r) => {
+      if (!r.ok) throw new Error("Image unavailable");
+      return r.blob();
+    }).then((b) => URL.createObjectURL(b)).catch((e) => { if (epoch === mediaEpoch) mediaBlobs.delete(url); throw e; }));
+    mediaBlobs.get(url).then((blob) => {
+      if (epoch !== mediaEpoch || !img.isConnected) return;
+      img.src = blob;                                   // the enlarge handler reads src, so this is all it needs
+    }).catch(() => { img.alt = "Image unavailable; try refreshing"; });
+  });
+}
+
 // no caption: an image inside a tool's result needs no announcement (AGENTS.md - never tell the reader what
 // they can already see).  The title only says what a click does, which is not visible.
 const toolImagesBlock = (t) => `<div class="tool-call__images">${toolImagesHtml(t)}</div>`;
@@ -3095,7 +3124,7 @@ function toolBodyHtml(t) {
     body += `<div class="tool-call__label tool-call__label-result">${esc(toolResultLabel(t))}</div>` +
             `<pre class="tool-call__pre tool-call__pre-result">${esc(t.result)}</pre>`;
   }
-  if ((t.images || []).length) body += toolImagesBlock(t);
+  if ((t.images || []).some((p) => safeToolMedia(p.url))) body += toolImagesBlock(t);
   return body;
 }
 // The block's own name is the tool that ANSWERED; its tooltip is the name the model wrote, so an alias that
@@ -3120,8 +3149,8 @@ function toolHtml(t, k, m, streaming) {
 // the body of an open tool block: built once, then its text is replaced.  Re-parsing a 20,000-character result
 // every frame is what made an open block the most expensive part of a paint.
 function syncToolBody(box, t) {
-  if (!box._built) { box.innerHTML = toolBodyHtml(t); box._built = true; box._hasResult = t.result != null;
-                     box._hasImages = (t.images || []).length > 0; return; }
+  if (!box._built) { box.innerHTML = toolBodyHtml(t); hydrateToolImages(box); box._built = true; box._hasResult = t.result != null;
+                     box._hasImages = (t.images || []).some((p) => safeToolMedia(p.url)); return; }
   const args = box.querySelector(".tool-call__pre-args");
   const wantArgs = toolArgs(t);
   // a call being written streams its JSON: follow it the way the thinking follows, only if the reader is at the
@@ -3143,7 +3172,7 @@ function syncToolBody(box, t) {
   if (lab.textContent !== toolResultLabel(t)) lab.textContent = toolResultLabel(t);
   if (pre.textContent !== t.result) pre.textContent = t.result;
   if ((t.images || []).length && !box._hasImages) {       // the picture arrives with the result, after the open
-    box.insertAdjacentHTML("beforeend", toolImagesBlock(t));
+    box.insertAdjacentHTML("beforeend", toolImagesBlock(t)); hydrateToolImages(box);
     box._hasImages = true;
   }
 }
@@ -3482,8 +3511,11 @@ function onTool(m, x) {
     Object.assign(t, {result: x.text, ok: x.ok, chars: x.chars, truncated: x.truncated, ms: x.ms,
                       state: x.skipped ? "skipped" : x.ok ? "done" : "error"});
     // what the tool saw.  Shown in the block, kept with the conversation, and sent back on every later request
-    // exactly as the loop put it into the prompt (item ai-image-visible).
-    if (x.image_parts) t.images = x.image_parts;
+    // exactly as the loop put it into the prompt (item ai-image-visible).  serve caches the picture to disk and
+    // hands the page a same-origin url: the bytes are fetched lazily for display, and the saved record keeps the
+    // short url instead of the base64, so a screenshot costs the record a few dozen characters.
+    if (Array.isArray(x.images)) t.images = x.images;
+    t.vision = !!x.vision;                   // the gate that decided whether the model saw it at all
   }
 }
 // the context fill for a finished turn (todo #context-percent): the stream's usage chunk (prompt + completion)
@@ -3630,6 +3662,7 @@ function renderChat() {
   // replaced by a line naming it, and the conversation keeps everything else it has.
   messages.forEach((m, i) => box.appendChild(msgRow(m, i)));
   for (const q of (chat.queue || [])) box.appendChild(queuedEl(q));   // waiting behind the turn, in order
+  hydrateToolImages(box);                             // tool pictures are fetched lazily, once per url
   renderSidebar();                                // the name in the list follows the first question
   updateToolDot();                                // the wrench marks a chat whose tools is not what Settings says
   // A chat that starts with a system prompt should look exactly as it did without one: the prompt is above the
@@ -3963,10 +3996,15 @@ function assistantMessages(m, keepThinking) {
     // the text makes the next request stop matching the tokens the engine already holds at this message, so the
     // chat re-reads everything after it and the model forgets what it saw (item ai-image-visible).
     for (const t of calls) {
+      // replayed by REFERENCE, the way the loop built it: serve resolves strata-tool-media:<file> back to the
+      // bytes, so the round's prompt is the same one the engine already read and the prefix keeps matching.
+      // Gated on t.vision because that is what decided whether the picture went to the model at all.
+      const pics = t.vision ? (t.images || []).filter((p) => safeToolMedia(p.url)) : [];
       out.push({role: "tool", tool_call_id: t.id,
-                content: (t.images || []).length
+                content: pics.length
                          ? [{type: "text", text: t.result},
-                            ...t.images.map((p) => ({type: "image_url", image_url: {url: p.source}}))]
+                            ...pics.map((p) => ({type: "image_url",
+                                                 image_url: {url: "strata-tool-media:" + p.url.split("/").pop()}}))]
                          : t.result});
     }
     pos = at;
