@@ -2110,8 +2110,29 @@ class Vision:
         if not lazy:
             self._start()
 
+    def dir_gone(self) -> bool:
+        """Has something outside Strata deleted the encoder's directory?  It normally lives in /tmp, and a temp sweep
+        (or a hand `rm -rf`) takes the whole directory: with it go the cached `.sve` files, the `.img` about to be
+        written, and the cwd the running encoder resolves its relative `ENC <image> <out>` names against.  Nothing
+        says so until an image is sent, and the request then died with FileNotFoundError - here, two days into a
+        server run, the encoder's cwd read "/tmp/strata-vision-4lclchfe (deleted)" in /proc."""
+        return not self.dir.is_dir()
+
+    def restore_dir(self) -> None:
+        """Put the directory back and drop the cache whose files went with it.  The same name when it can be made
+        again - a request in flight has paths built on it already - a fresh one when it cannot.  This leaves the
+        running encoder alone: its cwd is the deleted directory, so whoever needs it to answer calls restart()."""
+        if self.dir.is_dir():
+            return
+        try:
+            self.dir.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            self.dir = self.work_dir()                 # /tmp will not take that name back: a new directory
+        self.cache.clear()
+
     def _start(self):
         args, log, env = self.spawn
+        self.restore_dir()                          # it can be swept away while the server runs
         # cwd is the encoder's directory: the ENC lines name the files relative to it (#480: no space in the line)
         self.proc = popen("the image encoder", args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           stderr=log or subprocess.DEVNULL, text=True, encoding="utf-8", bufsize=1, env=env,
@@ -2275,11 +2296,27 @@ class Vision:
         data = self.normalize(source if isinstance(source, bytes) else self.load(source))
         key = hashlib.sha256(data).hexdigest()[:32]
         with self.lock:
-            if key in self.cache:
+            if self.dir_gone():                                      # swept away between two requests
+                self.restore_dir()
+                if self.alive():
+                    self.restart()                          # its cwd is the deleted directory: it cannot open names
+            hit = self.cache.get(key)
+            if hit is not None and hit[0].is_file():
                 self.cache[key] = self.cache.pop(key)                  # most recently used last
-                return self.cache[key]
+                return hit
+            self.cache.pop(key, None)                                  # its file went with the directory
             img, out = self.dir / f"{key}.img", self.dir / f"{key}.sve"
-            img.write_bytes(data)
+            if self.proc is None:
+                # unload() or an encoder that died leaves no process at all.  The AttributeError used to reach the
+                # handler's `except (TypeError, KeyError, AttributeError, ...)` branch, which answered 400 "the
+                # request is malformed" - a message that blames the client for a server-side state (LESSONS.md,
+                # "a new parser event kind ... and a 400 can be our bug").
+                self.stopped = True
+                raise ValueError("the image could not be read: the vision encoder is not running")
+            try:
+                img.write_bytes(data)
+            except OSError as e:                      # the directory went away, or the disk/tmpfs is full
+                raise ValueError(f"the image could not be written for encoding ({e}): {self.dir}") from None
             try:
                 self.proc.stdin.write(f"ENC {img.name} {out.name}\n")      # relative to the encoder's cwd (#480)
                 self.proc.stdin.flush()
@@ -2288,8 +2325,18 @@ class Vision:
                 except RuntimeError as e:                 # silent for VISION_ENCODE_S: the encoder was ended (#1317)
                     self.stopped = True                   # alive() is False, so the next request starts it again
                     raise ValueError(str(e)) from None
+            except (BrokenPipeError, OSError) as e:
+                # The encoder's stdin is gone - it died between the alive() check and this write.  An OSError here
+                # used to leave the request thread, and the handler's `except OSError: raise` dropped the connection
+                # with no answer at all: the page saw a stream that said nothing, and the server's window got a
+                # traceback instead of a reason.  Same for a directory swept out from under it (#480/#1445).
+                self.stopped = True                       # alive() is False, so the next request starts it again
+                raise ValueError(f"the image could not be read: the vision encoder stopped ({e})") from None
             finally:                                                   # #352: also when the encoder's pipe is gone
-                img.unlink(missing_ok=True)
+                try:
+                    img.unlink(missing_ok=True)
+                except OSError:
+                    pass                                   # the directory is gone; that is already the reason
             if not line.startswith("OK"):
                 raise ValueError("the image could not be read: " + (line[4:] if line.startswith("ERR") else
                                                                      "the vision encoder stopped"))

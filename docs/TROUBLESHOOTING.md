@@ -134,6 +134,9 @@ setup warns when it finds 13.2.0 or 13.2.1 for such a card, and takes an older 1
 "this server was started without the vision encoder": the model was set up for text only - run setup again with
 `--vision gpu` (or `--vision cpu`). Pictures that take several seconds (about 3 s at 300 image tokens on 8 cores, more with more tokens) are read by the encoder on the CPU; `--vision gpu`
 (NVIDIA, ~1.4 GB of VRAM) makes it 0.1-0.5 s.
+"the image could not be read: the vision encoder stopped": the encoder process is gone (it crashed, or something
+cleaned out the temp folder it works in). The next request starts a new one, so asking again usually works;
+**Try again** on the failed message does it in one click. The server's window names which of the two it was.
 
 ## AMD cards
 

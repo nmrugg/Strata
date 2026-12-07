@@ -32,6 +32,10 @@
 
 ## Reliability
 
+- Pasted images keep working when something cleans out the temp folder the image encoder works in: the folder comes
+  back and the encoder starts again inside it, instead of every later picture failing with a missing-file error.
+  An image encoder that has died says so and restarts on the next request; it used to drop the connection with
+  nothing said, or blame the request with "the request is malformed".
 - A crash, an OOM kill or the machine sleeping no longer loses the last exchange — the record is written when you send, at the first token, when thinking ends, and at every tool call.
 - Two tabs open in the same browser no longer overwrite each other's chats.
 - Send in one chat while another answers; a message sent mid-turn waits on the record and fires when its turn is next.

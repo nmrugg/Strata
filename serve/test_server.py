@@ -500,6 +500,45 @@ class VisionTempFiles(unittest.TestCase):
         finally:
             shutil_rmtree(v.dir)
 
+    def test_an_encoder_directory_swept_away_while_the_server_runs_is_put_back(self):
+        """A temp sweep deletes /tmp/strata-vision-*: the cached .sve files, the .img about to be written and the
+        encoder's own cwd go with it.  The next picture used to die with FileNotFoundError; now the directory goes
+        back, the encoder starts again inside it, and the cache - whose files are gone - is not believed."""
+        from serve.server import Vision
+
+        class Pipe:
+            def __init__(self):
+                self.lines = []
+
+            def write(self, s):
+                self.lines.append(s)
+
+            def flush(self):
+                pass
+
+        v = Vision.__new__(Vision)
+        v.dir, v.lock, v.cache = Path(tempfile.mkdtemp(prefix="strata-vision-test-")), threading.Lock(), {}
+        v.spawn, v.stopped = ([], None, None), False
+        pipe = Pipe()
+        proc0 = mock.Mock(stdin=pipe, stdout=mock.Mock(readline=lambda: "OK 7 1 1 1\n"), poll=lambda: None)
+        v.proc = proc0
+        started = []
+        try:
+            with mock.patch.object(Vision, "load", return_value=b""), \
+                    mock.patch.object(Vision, "normalize", return_value=b"png"), \
+                    mock.patch.object(Vision, "_start", lambda self: (setattr(self, "proc", proc0),
+                                                                      started.append(str(self.dir)))[0]):
+                out, n = v.encode("x")                          # the first picture: as before
+                shutil_rmtree(v.dir)                            # the sweep, between requests
+                out, n = v.encode("x")                          # the next one repairs instead of failing
+            self.assertTrue(v.dir.is_dir())
+            self.assertEqual(started, [str(v.dir)], "the encoder was started in the directory again")
+            self.assertEqual(n, 7)
+            self.assertEqual(len(pipe.lines), 2, "the picture was encoded again, not read from a dead cache")
+            self.assertEqual(out.parent, v.dir, "and its embeddings belong to the directory that came back")
+        finally:
+            shutil_rmtree(v.dir)
+
     def test_combined_file_is_written_whole_and_removable(self):
         from serve.server import combined_embeddings_path, write_temporary
         with tempfile.TemporaryDirectory() as d:
@@ -1414,7 +1453,10 @@ class ClientShapes(unittest.TestCase):
                     self.assertIn("get_weather", self.prompt_text())
 
     def test_vision_temp_image_removed_when_the_pipe_fails(self):
-        # #352: the temporary image goes even when the encoder's pipe raises
+        # #352: the temporary image goes even when the encoder's pipe raises.  And the raise is now a ValueError:
+        # a BrokenPipeError here reached the handler's `except OSError: raise`, which dropped the connection with
+        # no answer at all - the page saw a stream that said nothing, and the server's window got a traceback
+        # instead of a reason.  A dead encoder is also marked stopped, so the next request starts a new one.
         from serve.server import Vision
 
         class Gone:
@@ -1424,12 +1466,51 @@ class ClientShapes(unittest.TestCase):
         v = Vision.__new__(Vision)
         v.dir, v.lock, v.cache = Path(tempfile.mkdtemp(prefix="strata-vision-test-")), threading.Lock(), {}
         v.proc = mock.Mock(stdin=Gone())
+        v.stopped = False
         with mock.patch.object(Vision, "load", return_value=b""), mock.patch.object(Vision, "normalize",
                                                                                    return_value=b"png"):
-            with self.assertRaises(BrokenPipeError):
+            with self.assertRaises(ValueError) as cm:
                 v.encode("x")
+        self.assertIn("the vision encoder stopped", str(cm.exception))
+        self.assertIn("the encoder is gone", str(cm.exception))       # the OS's own reason, not just ours
+        self.assertFalse(v.alive(), "a dead encoder must not stay marked alive")
         self.assertEqual(list(v.dir.iterdir()), [])
         v.dir.rmdir()
+
+    def test_vision_encode_with_no_process_says_so(self):
+        # unload() leaves no process.  The AttributeError used to reach the handler's
+        # `except (TypeError, KeyError, AttributeError, ...)` branch, which answered 400 "the request is
+        # malformed" - a message that blames the client for a server-side state (LESSONS.md, "a 400 can be our bug").
+        from serve.server import Vision
+        v = Vision.__new__(Vision)
+        v.dir, v.lock, v.cache = Path(tempfile.mkdtemp(prefix="strata-vision-test-")), threading.Lock(), {}
+        v.proc, v.stopped = None, False
+        with mock.patch.object(Vision, "load", return_value=b""), mock.patch.object(Vision, "normalize",
+                                                                                   return_value=b"png"):
+            with self.assertRaises(ValueError) as cm:
+                v.encode("x")
+        self.assertIn("the vision encoder is not running", str(cm.exception))
+        self.assertTrue(v.stopped, "and it reports itself stopped, so the next request restarts it")
+
+    def test_vision_encode_when_the_work_dir_is_gone_says_where(self):
+        # The sweep this box actually hit (2026-11-28): the directory is deleted under a running server, and the
+        # traceback never said the directory was gone - it said FileNotFoundError on a .img path.
+        import shutil
+        from serve.server import Vision
+        v = Vision.__new__(Vision)
+        v.dir, v.lock, v.cache = Path(tempfile.mkdtemp(prefix="strata-vision-test-")), threading.Lock(), {}
+        gone = v.dir
+        v.proc = mock.Mock(stdin=io.StringIO())
+        v.stopped = True                             # alive() is False, so encode() does not restart it here
+        with mock.patch.object(Vision, "load", return_value=b""), mock.patch.object(Vision, "normalize",
+                                                                                   return_value=b"png"), \
+                mock.patch.object(Vision, "dir_gone", lambda self: True), \
+                mock.patch.object(Vision, "restore_dir", lambda self: None):     # leave it gone, as a sweep would
+            shutil.rmtree(gone, ignore_errors=True)
+            with self.assertRaises(ValueError) as cm:
+                v.encode("x")
+        self.assertIn("the image could not be written", str(cm.exception))
+        self.assertIn(str(gone), str(cm.exception))                   # the path is in the message, not just in a traceback
 
     def test_leading_system_unchanged(self):
         from serve.frontend import anthropic_to_messages, openai_to_messages
