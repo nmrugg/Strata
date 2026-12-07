@@ -2928,8 +2928,12 @@ class OutputParser:
                 snap = self._snap()
                 self._track(self.buf[:i])
                 in_code = self._in_code()
+                # in_fence is read here and passed in, not read inside: _restore puts the tracking state back to
+                # what it was before the opener, and the fence that opened this quote is in the text BEFORE it
+                in_fence = bool(self.fence)
                 self._restore(snap)
                 if in_code:
+                    self._swallowed(self.buf[i:], in_fence)        # a fence here may never close
                     out.append(Event("content", self._track(self.buf[:i + len(CALL_START)])))
                     self.buf = self.buf[i + len(CALL_START):]
                     continue
