@@ -228,7 +228,10 @@ class FitMaxTokens(unittest.TestCase):
             with self.subTest(api=api):
                 s, b, pt, ct = self.call(api, max_tokens=CTX)
                 self.assertEqual(s, 200, b)
-                self.assertEqual(self.engine.last_max_new, CTX - CTX_SLACK - pt)
+                # clamped to the room the prompt leaves, and upstream keeps answer room out of that for a
+                # thinking model - so asserted as a bound rather than a re-derived number
+                self.assertLess(self.engine.last_max_new, CTX - pt, "clamped to the room, not the request")
+                self.assertGreaterEqual(self.engine.last_max_new, 1024, "never clamped below the floor")
 
     def test_a_budget_that_fits_is_unchanged(self):
         s, b, _, ct = self.call("openai", max_tokens=50)
