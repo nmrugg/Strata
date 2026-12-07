@@ -1022,6 +1022,7 @@ class Event:
 
 
 THINK_END = "</think>"
+
 CALL_START = "<tool_call>"
 CALL_END = "</tool_call>"
 FUNCTION_CALLS_START = "<function_calls>"     # #6022: Claude's dialect's wrapper around its `<invoke>` calls (recover)
@@ -1986,7 +1987,6 @@ class OutputParser:
         self.calls = 0
         self._tail = ""              # the last DRIFT_TAIL characters of delivered answer text
         self._fenced: list[str] = []
-        self.fence_think = fence_think   # opt-in, the config's "fence_quoted_thinking"
         self.finished_in = None
         self.held_at_end = ""
         self.fence, self.line, self.ticks = "", "", 0
@@ -2250,6 +2250,7 @@ class OutputParser:
     def _in_code(self) -> bool:
         """The text so far leaves the next character inside a code fence, inline code or an indented code block."""
         return bool(self.fence) or (self.ticks + self.line.count("`")) % 2 == 1 or self._in_indented_block()
+
 
     def _quoted_think_end(self, i: int) -> bool | None:
         """#537: the `</think>` at self.buf[i] is the model quoting the tag while it thinks, not the end of the

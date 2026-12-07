@@ -4733,7 +4733,6 @@ class Service:
                                                    # "undeclared_tool_calls": "call" in its run config.
         self.mcp_keep_round_thinking = False           # #2100: keep an MCP round's thinking in the next round's prompt
         self.tool_call_recovery = True                    # default on (0.2.8): tool calls in forms next to the template's; config "tool_call_recovery": false turns it off
-        self.fence_quoted_thinking = False                # opt-in: a closing think tag inside a code fence is the tag quoted
         self.conv_locks: dict[str, list] = {}             # conversation token -> [lock, waiters]
         self.conv_guard = threading.Lock()
         self.conv_wait_s = 300.0                          # how long a second request waits for the first of them
@@ -6613,8 +6612,7 @@ class Service:
                 budget = max(1, max_new - reserve)
         parser = self.parser_cls(thinking=thinking, tools=with_history_tools(tools, sampling), stream_tools=True,
                                  recover=self.tool_call_recovery, declared_only=declared_only,
-                                 deferred=deferred or self.undeclared_tool_calls == "call",
-                                 fence_think=self.fence_quoted_thinking)   # #4622: opt-in, as for a deferred tool
+                                 deferred=deferred or self.undeclared_tool_calls == "call")   # #4622: opt-in, as for a deferred tool
         inkling_special_ids = None
         if self.inkling and hasattr(parser, "feed_token"):
             types = getattr(self.tok, "token_types", None)
@@ -11040,7 +11038,6 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
         raise SystemExit(f"[strata] config anthropic_thinking must be \"model\" or \"on_request\", not {mode!r}")
     svc.anthropic_think_unasked = mode == "model"
     svc.tool_call_recovery = tool_call_recovery_setting(cfg)
-    svc.fence_quoted_thinking = cfg.get("fence_quoted_thinking") is True
     svc.undeclared_tool_calls = undeclared_tool_calls_setting(cfg)
     svc.mcp_keep_round_thinking = cfg.get("mcp_keep_round_thinking") is True   # #2100: the MCP round-thinking default
     retry = cfg.get("tool_markup_retry", True)         # (a): false (or STRATA_TOOL_MARKUP_RETRY=0) sends the markup as text
