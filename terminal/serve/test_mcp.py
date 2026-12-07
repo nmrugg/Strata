@@ -1260,5 +1260,240 @@ class NoServers(unittest.TestCase):
             httpd.server_close()
 
 
+
+class HttpSessionRestart(unittest.TestCase):
+    """#6014: an HTTP server restarted under a running engine (UE5's editor) forgets the session.  The next call starts
+    a new session (initialize + initialized) and runs once, whether the server says so with a 404 or with a JSON-RPC
+    "-32600 Unknown session id ...; client should reinitialize" in a 400 or a 200.  Nothing runs twice."""
+
+    def setUp(self):
+        self.log = tempfile.NamedTemporaryFile(delete=False, suffix=".jsonl")
+        self.log.close()
+        self.old_log = os.environ.get("FAKE_MCP_LOG")
+        os.environ["FAKE_MCP_LOG"] = self.log.name
+
+    def tearDown(self):
+        if self.old_log is None:
+            os.environ.pop("FAKE_MCP_LOG", None)
+        else:
+            os.environ["FAKE_MCP_LOG"] = self.old_log
+        os.unlink(self.log.name)
+
+    def events(self):
+        return [json.loads(line) for line in Path(self.log.name).read_text().splitlines()]
+
+    def hub_for(self, mode, timeout_s=5.0):
+        httpd = fake.http_server(0, unknown_session=mode)
+        hub = McpHub({"web": {"url": f"http://127.0.0.1:{httpd.server_address[1]}/mcp"}}, {"timeout_s": timeout_s})
+        hub.start(wait=True)
+        self.addCleanup(httpd.server_close)
+        self.addCleanup(httpd.shutdown)
+        self.addCleanup(hub.close)
+        hub.routes()
+        return httpd, hub
+
+    def test_a_restarted_server_gets_a_new_session_and_the_call_runs_once(self):
+        for mode in ("404", "jsonrpc-400", "jsonrpc-200"):
+            with self.subTest(mode=mode):
+                httpd, hub = self.hub_for(mode)
+                self.assertEqual(hub.call("web__echo", {"text": "before"})["text"], "before")
+                first = hub.servers["web"].transport.session
+                httpd.restart()
+                open(self.log.name, "w").close()
+                r = hub.call("web__echo", {"text": "after"})
+                self.assertTrue(r["ok"], r["text"])
+                self.assertEqual(r["text"], "after")
+                self.assertNotEqual(hub.servers["web"].transport.session, first)
+                self.assertEqual(hub.servers["web"].status, "ready")
+                seen = self.events()
+                self.assertEqual(sum(1 for e in seen if e.get("call") == "echo"), 1, seen)
+                self.assertEqual(sum(1 for e in seen if "initialize" in e), 1, seen)
+
+    def test_two_callers_at_once_start_one_session(self):
+        httpd, hub = self.hub_for("jsonrpc-200")
+        httpd.restart()
+        open(self.log.name, "w").close()
+        out = {}
+        threads = [threading.Thread(target=lambda k=k: out.__setitem__(k, hub.call("web__echo", {"text": k})))
+                   for k in ("a", "b")]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(20)
+        self.assertEqual({k: v["text"] for k, v in out.items()}, {"a": "a", "b": "b"})
+        seen = self.events()
+        self.assertEqual(sum(1 for e in seen if "initialize" in e), 1, seen)
+        self.assertEqual(sum(1 for e in seen if e.get("call") == "echo"), 2, seen)
+
+    def test_a_server_that_keeps_forgetting_is_not_retried_for_ever(self):
+        httpd, hub = self.hub_for("jsonrpc-200")
+        httpd.restart()
+        httpd.forget_sessions = True
+        open(self.log.name, "w").close()
+        r = hub.call("web__echo", {"text": "x"})
+        self.assertFalse(r["ok"])
+        seen = self.events()
+        self.assertEqual(sum(1 for e in seen if e.get("call") == "echo"), 0, seen)
+        self.assertLessEqual(sum(1 for e in seen if "initialize" in e), 1, seen)
+
+    def test_other_errors_do_not_start_a_new_session_or_run_again(self):
+        httpd, hub = self.hub_for("jsonrpc-200", timeout_s=1.0)
+        first = hub.servers["web"].transport.session
+        open(self.log.name, "w").close()
+        self.assertEqual(hub.call("web__fail", {})["text"], "error: it failed on purpose")
+        self.assertIn("timed out", hub.call("web__sleep", {"seconds": 2})["text"])     # an answer lost after the work
+        time.sleep(1.2)                                                                # let the slow call finish
+        seen = self.events()
+        self.assertEqual([e.get("call") for e in seen if "call" in e], ["fail", "sleep"], seen)
+        self.assertFalse(any("initialize" in e for e in seen), seen)
+        self.assertEqual(hub.servers["web"].transport.session, first)
+
+    def setUp(self):
+        self.log = tempfile.NamedTemporaryFile(delete=False, suffix=".jsonl")
+        self.log.close()
+        os.environ["FAKE_MCP_LOG"] = self.log.name
+        self.hub = McpHub({"fake": stdio(), "broken": stdio("--crash-at-start")},
+                          {"timeout_s": 10, "max_result_chars": 500, "max_rounds": 2})
+        self.hub.start(wait=True)
+        self.httpd = None
+
+    def tearDown(self):
+        if self.httpd:
+            self.httpd.shutdown()
+            self.httpd.server_close()
+        self.hub.close()
+        del os.environ["FAKE_MCP_LOG"]
+        os.unlink(self.log.name)
+
+
+class UpstreamToolLoopRounds(unittest.TestCase):
+    def setUp(self):
+        self.log = tempfile.NamedTemporaryFile(delete=False, suffix=".jsonl")
+        self.log.close()
+        os.environ["FAKE_MCP_LOG"] = self.log.name
+        self.hub = McpHub({"fake": stdio(), "broken": stdio("--crash-at-start")},
+                          {"timeout_s": 10, "max_result_chars": 500, "max_rounds": 2})
+        self.hub.start(wait=True)
+        self.httpd = None
+
+    def tearDown(self):
+        if self.httpd:
+            self.httpd.shutdown()
+            self.httpd.server_close()
+        self.hub.close()
+        del os.environ["FAKE_MCP_LOG"]
+        os.unlink(self.log.name)
+
+    def start(self, *scripts, delay_s=0.0):
+        tok = ByteTokenizer()
+        self.engine = ScriptedEngine(tok, list(scripts), delay_s=delay_s)
+        self.svc = Service(self.engine, tok, ChatTemplate(ROOT / "serve/chat_template.jinja"))
+        self.svc.mcp = self.hub
+        self.httpd = serve(self.svc, port=0)
+        self.base = f"http://127.0.0.1:{self.httpd.server_address[1]}"
+
+    def post(self, body, headers=None, stream=True):
+        body = {"model": "m", "messages": [{"role": "user", "content": "check it"}], "stream": stream, **body}
+        req = urllib.request.Request(self.base + "/v1/chat/completions", data=json.dumps(body).encode(),
+                                     headers={"Content-Type": "application/json", **(headers or {})})
+        try:
+            with urllib.request.urlopen(req, timeout=30) as r:
+                text = r.read().decode()
+                return r.status, text
+        except urllib.error.HTTPError as e:
+            with e:
+                return e.code, e.read().decode()
+
+    @staticmethod
+
+    def chunks(text):
+        return [json.loads(line[6:]) for line in text.splitlines() if line.startswith("data: {")]
+
+    def test_a_call_the_output_ends_inside_is_not_run(self):
+        """#211: the model's turn ends inside an MCP call: nothing runs (it used to run with no arguments)."""
+        script = call_script("fake__echo", text="hello from the tool")
+        self.start(script[:script.index("from the tool")], "</think>\n\nnever")
+        code, text = self.post({"strata_mcp": True})
+        self.assertEqual(code, 200, text)
+        cs = self.chunks(text)
+        mcp = [c["strata_mcp"] for c in cs if "strata_mcp" in c]
+        self.assertEqual([m["event"] for m in mcp], ["start"])        # the web app shows it as "Not run" at the end
+        self.assertEqual(len(self.engine.prompts), 1)
+        self.assertNotIn('"call"', Path(self.log.name).read_text())    # nothing ran
+        self.assertEqual(cs[-1]["choices"][0]["finish_reason"], "stop")
+
+    def test_max_rounds_non_stream_with_existing_system(self):
+        self.hub.settings["max_rounds"] = 1
+        self.start(call_script("fake__add", a=2, b=3), "</think>\n\nThe result is 5.")
+        code, text = self.post({"strata_mcp": True, "messages": [
+            {"role": "system", "content": "Keep answers concise."},
+            {"role": "developer", "content": "Use the provided evidence."},
+            {"role": "user", "content": "Add 2 and 3."}]}, stream=False)
+        self.assertEqual(code, 200, text)
+        response = json.loads(text)
+        self.assertIn("The result is 5.", response["choices"][0]["message"]["content"])
+        final_prompt = self.engine.prompt_text(1)
+        self.assertIn("Keep answers concise.", final_prompt)
+        self.assertIn("Use the provided evidence.", final_prompt)
+        self.assertIn("<tool_response>\n5\n</tool_response>", final_prompt)
+        self.assertNotIn("<tools>", final_prompt)
+
+    def test_max_rounds_counts_rounds_with_multiple_calls(self):
+        self.hub.settings["max_rounds"] = 1
+        self.start(call_script("fake__echo", text="source A") + "\n" +
+                   call_script("fake__echo", text="source B"), "</think>\n\nBoth sources agree.")
+        code, text = self.post({"strata_mcp": True})
+        self.assertEqual(code, 200, text)
+        chunks = self.chunks(text)
+        mcp = [chunk["strata_mcp"] for chunk in chunks if "strata_mcp" in chunk]
+        calls = [event for event in mcp if event["event"] == "call"]
+        self.assertEqual([event["round"] for event in calls], [1, 1])
+        self.assertEqual(len(self.engine.prompts), 2)
+        self.assertIn("<tool_response>\nsource A\n</tool_response>", self.engine.prompt_text(1))
+        self.assertIn("<tool_response>\nsource B\n</tool_response>", self.engine.prompt_text(1))
+        self.assertIn("Both sources agree.", "".join(chunk["choices"][0]["delta"].get("content", "")
+                                                  for chunk in chunks))
+
+    def test_sixteen_rounds_then_final_answer(self):
+        self.hub.settings["max_rounds"] = 16
+        scripts = [call_script("fake__echo", text=f"source {index}") for index in range(16)]
+        self.start(*scripts, "</think>\n\nSummary after sixteen rounds.")
+        code, text = self.post({"strata_mcp": True})
+        self.assertEqual(code, 200, text)
+        chunks = self.chunks(text)
+        mcp = [chunk["strata_mcp"] for chunk in chunks if "strata_mcp" in chunk]
+        self.assertEqual(sum(event["event"] == "call" for event in mcp), 16)
+        self.assertIn({"event": "limit", "max_rounds": 16}, mcp)
+        self.assertEqual(len(self.engine.prompts), 17)
+        final_prompt = self.engine.prompt_text(16)
+        self.assertIn("<tool_response>\nsource 0\n</tool_response>", final_prompt)
+        self.assertIn("<tool_response>\nsource 15\n</tool_response>", final_prompt)
+        self.assertNotIn("<tools>", final_prompt)
+        self.assertIn("Summary after sixteen rounds.", "".join(chunk["choices"][0]["delta"].get("content", "")
+                                                              for chunk in chunks))
+
+    def test_max_rounds_preserves_errors_and_disables_client_tools(self):
+        self.hub.settings["max_rounds"] = 1
+        own = [{"type": "function", "function": {"name": "lookup", "parameters": {"type": "object"}}}]
+        self.start(call_script("fake__fail"), "</think>\n\nThe source failed; here is what is known.")
+        code, text = self.post({"strata_mcp": True, "tools": own})
+        self.assertEqual(code, 200, text)
+        chunks = self.chunks(text)
+        self.assertFalse(any(chunk["choices"][0]["delta"].get("tool_calls") for chunk in chunks))
+        self.assertIn("error: it failed on purpose", self.engine.prompt_text(1))
+        self.assertNotIn("<tools>", self.engine.prompt_text(1))
+        self.assertIn("here is what is known", "".join(chunk["choices"][0]["delta"].get("content", "")
+                                                     for chunk in chunks))
+
+    def test_max_rounds_does_not_execute_more_calls(self):
+        self.hub.settings["max_rounds"] = 1
+        self.start(call_script("fake__echo", text="known"), call_script("fake__echo", text="must not run"))
+        code, text = self.post({"strata_mcp": True})
+        self.assertEqual(code, 200, text)
+        self.assertEqual(len(self.engine.prompts), 2)
+        mcp = [chunk["strata_mcp"] for chunk in self.chunks(text) if "strata_mcp" in chunk]
+        self.assertEqual(sum(event["event"] == "call" for event in mcp), 1)
+        self.assertNotIn("must not run", Path(self.log.name).read_text())
+
 if __name__ == "__main__":
     unittest.main()
