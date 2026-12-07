@@ -10060,6 +10060,27 @@ def _autocorrect_shape_config(cfg: dict) -> None:
             cfg["exe"] = inkling_kind.REFERENCE
 
 
+def tool_media_dir(a, cfg: dict) -> Path:
+    """Where cached tool pictures live (serve/mcp.py writes them, /tool-media/ serves them).
+
+    Pinned to the run config's DIRECTORY, not its stem: a chat record keeps a reference into this folder
+    (strata-tool-media:<file>) instead of the bytes, so deriving the folder from the config's name meant that
+    renaming a profile - or saving it under a new one - silently orphaned every picture an older conversation
+    still points at.  The cost of losing the folder is bounded (each part becomes "[image omitted: ...]", so the
+    server and the page converge on the same prompt), but it is a re-read of everything past the first tool
+    round, which is the hazard this item measured at 36,281 tokens.
+
+    Names are content hashes, so one shared folder is safe and dedupes across profiles.  Config key
+    "tool_media" or --tool-media DIR overrides; both are honoured as given."""
+    if a.tool_media:
+        return Path(a.tool_media)
+    from_cfg = cfg.get("tool_media") if isinstance(cfg, dict) else None
+    if from_cfg:
+        return Path(str(from_cfg))
+    base = Path(a.config).resolve().parent if a.config else Path.cwd()
+    return base / "tool-media"
+
+
 def _ensure_shape_tokenizer(cfg: dict, tpath: Path) -> bool:
     """Auto-generate missing `vocab.json` on the fly locally for Hy4-Flash or Inkling-2-Mini (`.strata`/`.gguf`) models
     before failing with 'the model's tokenizer is missing'. Local-only (zero network calls on the start path)."""
@@ -10185,6 +10206,12 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
     ap.add_argument("--engine", choices=["mock", "strata"], default="mock")
     ap.add_argument("--config", help="strata engine config (JSON: exe, args, cwd, tokenizer, model_name), "
                                      "written by setup.py")
+    ap.add_argument("--tool-media", default=None,
+                    help="where cached tool pictures live.  The default is ONE tool-media folder in the run "
+                         "config's own directory, shared by every config beside it: the files are named by their "
+                         "SHA-256, so they cannot collide and one picture is stored once however many profiles "
+                         "return it.  Chat history keeps a reference into this folder rather than the bytes, so a "
+                         "path that outlives the config's NAME is what keeps old pictures readable after a rename")
     ap.add_argument("--host", default=None,
                     help="the address to listen on: 127.0.0.1 = this PC only (the default), 0.0.0.0 = also other devices "
                          "on your network, :: = all IPv6 interfaces (set an API key); also \"host\" in the config")
@@ -10797,7 +10824,17 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
         # #2343: tool images reach a model that reads pictures unless the config says "image_results": false
         hub.settings["image_results"] = resolve_image_results(hub.settings, svc.has_vision())
         if hub.settings["image_results"]:
-            hub.media_dir = Path(a.config).with_suffix(".tool-media") if a.config else Path.cwd() / ".tool-media"
+            hub.media_dir = tool_media_dir(a, cfg)
+            try:
+                hub.media_dir.mkdir(parents=True, exist_ok=True)
+            except OSError as e:
+                # better to say so once at the start than to let every tool picture fail, one request at a time
+                print(f"[strata] tool images: the cache folder {hub.media_dir} cannot be used ({e}) - a tool's "
+                      "picture is named in the text instead of shown to the model", flush=True)
+                hub.settings["image_results"] = False
+                hub.media_dir = None
+            else:
+                print(f"[strata] tool images are cached in {hub.media_dir}", flush=True)
         print(f"[strata] starting {len(hub.servers)} MCP server{'s' * (len(hub.servers) != 1)} for the web app's "
               f"chat: {', '.join(hub.servers)}", flush=True)
         hub.start()

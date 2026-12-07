@@ -9,7 +9,7 @@ from pathlib import Path
 from unittest.mock import patch
 from serve.mcp import cache_images, hub_from_config
 from serve.frontend import ChatTemplate, images_of
-from serve.server import ByteTokenizer, Service, serve
+from serve.server import ByteTokenizer, Service, serve, tool_media_dir
 from serve.test_mcp import ScriptedEngine, call_script
 from serve import test_mcp as fixtures
 PNG = base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jB0kAAAAASUVORK5CYII=')
@@ -288,3 +288,38 @@ class ImageLoop(unittest.TestCase):
             self.assertEqual(events[-1]['images'], im)
             answer = ''.join((c['choices'][0]['delta'].get('content', '') for c in self.chunks(text)))
             self.assertIn('Image received.', answer)
+class MediaLocation(unittest.TestCase):
+    """Where the tool-picture cache lives.  A chat record keeps a reference into this folder
+    (strata-tool-media:<file>) rather than the bytes, so the folder's path has to outlive the run
+    config's NAME: deriving it from the stem meant that renaming a profile - or saving the same
+    model under a new one - silently orphaned every picture an older conversation still points at.
+    Losing the folder is survivable (each part becomes "[image omitted: ...]"), but it re-reads
+    everything past the first tool round, which is the hazard measured at 36,281 tokens."""
+
+    class Args:
+        def __init__(self, config=None, tool_media=None):
+            self.config, self.tool_media = config, tool_media
+
+    def test_renaming_the_config_keeps_the_same_cache(self):
+        with tempfile.TemporaryDirectory() as d:
+            before = tool_media_dir(self.Args(config=str(Path(d) / "strata-model-a.json")), {})
+            after = tool_media_dir(self.Args(config=str(Path(d) / "strata-model-b.json")), {})
+            self.assertEqual(before, after, "the folder follows the directory, not the config's name")
+            self.assertEqual(before.name, "tool-media")
+
+    def test_one_folder_is_shared_by_every_config_beside_it(self):
+        with tempfile.TemporaryDirectory() as d:
+            got = {tool_media_dir(self.Args(config=str(Path(d) / f"strata-{n}.json")), {})
+                   for n in ("a", "b", "c")}
+            self.assertEqual(len(got), 1, "names are content hashes, so sharing is safe and dedupes")
+
+    def test_the_config_key_and_the_flag_are_honoured_as_given(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.assertEqual(tool_media_dir(self.Args(config=str(Path(d) / "x.json")), {"tool_media": "/srv/pics"}),
+                             Path("/srv/pics"))
+            self.assertEqual(tool_media_dir(self.Args(config=str(Path(d) / "x.json"), tool_media="/srv/other"), {}),
+                             Path("/srv/other"))
+
+    def test_no_config_falls_back_to_the_working_directory(self):
+        self.assertEqual(tool_media_dir(self.Args(), {}).name, "tool-media")
+
