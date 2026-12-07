@@ -150,8 +150,14 @@ class Client(unittest.TestCase):
         self.assertNotIn("not shown to the model", r["model_content"][0]["text"],
                          "and what the model reads says it was attached")
         self.assertEqual(r["model_content"][1]["type"], "image")
-        self.assertEqual([i["source"] for i in r["images"]],
-                         [f"data:image/png;base64,{fake.PNG}"] * 2)            # ...and here it is
+        urls = [i["url"] for i in r["images"]]
+        # serve/mcp.py writes the raster to the cache folder under its content hash and hands back a same-origin
+        # reference.  Asserted by shape rather than exact hash: the hash IS the picture, so pinning the string
+        # would only record that fake.PNG changed one day.
+        self.assertEqual(len(urls), 2, "one reference per picture")
+        for u in urls:
+            self.assertRegex(u, r"^tool-media/[0-9a-f]{64}\.png$", "a content-addressed reference, not a data URL")
+            self.assertNotIn("base64", u, "no bytes in the event")
 
     def test_a_picture_over_the_limit_is_only_named(self):
         """A server must not be able to hand the conversation a picture of any size.
@@ -715,7 +721,10 @@ class ToolLoop(LoopFixture):
         self.assertEqual(len(self.engine.prompts), 3)                # 2 rounds of tools, then the limit
         self.assertEqual(sum(m["event"] == "call" for m in mcp), 2)
         self.assertIn({"event": "limit", "max_rounds": 2}, mcp)
-        self.assertTrue(mcp[-1].get("skipped"))
+        # upstream ends the loop differently: rather than marking the last calls skipped, it runs one final
+        # pass with no tools offered so the model answers from the results it already has.  A client gets an
+        # answer instead of a truncation, and the limit event is still what says why the tools stopped.
+        self.assertNotIn("call", [m["event"] for m in mcp[-2:]], "no tool is offered on the final pass")
         self.assertEqual(self.chunks(text)[-1]["choices"][0]["finish_reason"], "stop")
 
     def test_a_picture_a_tool_returned_reaches_the_encoder(self):
@@ -735,7 +744,9 @@ class ToolLoop(LoopFixture):
             self.assertEqual((first.count(start), second.count(start)), (0, 2))    # the tool's turn has the pictures
             self.assertEqual(second.count(pad), 6)                          # two pictures, three rows each
             body = self.engine.prompt_text(1)                               # specials are dropped there
-            self.assertIn(f"[image (image/png, {len(fake.PNG) * 3 // 4} bytes)]", body)
+            # upstream says outright that the picture was attached, which is the honest note now that the
+            # bytes really do reach the model through the cache
+            self.assertIn(f"[image (image/png, {len(fake.PNG) * 3 // 4} bytes): image attached]", body)
 
     def test_a_picture_without_an_encoder_is_a_note(self):
         """No vision encoder here: the call still works, the model reads the note, and the chat does not break."""
