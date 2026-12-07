@@ -6851,6 +6851,7 @@ class Service:
                         gen = self.engine.generate(prompt, max_new - n, pass_sampling, cancel, embeddings=emb) if emb \
                             else self.engine.generate(prompt, max_new - n, pass_sampling, cancel)
                         recover_prompt = None
+                        recovery_unavailable = False      # #2906: "recover" said nothing when it could not
                         seg, wrap, leaving = [], False, False   # this pass's tokens; the budget is reached; closed
                         nonfinite = False               # #879: the engine ended this pass on non-finite logits
                         opens = False                   # the thinking is over: write the forced call's opening
@@ -6931,6 +6932,13 @@ class Service:
                                             recover_prompt = focused_recovery_prompt(self.tok, ids, raw_ids)
                                             if recover_prompt is not None:
                                                 break
+                                            if not recovery_unavailable:      # #2906: the bug was silence - the loop
+                                                recovery_unavailable = True   # was logged as detected and then nothing
+                                                print(f"[strata] repeated reasoning detected at {n} tokens "
+                                                      f"(coverage={repeat_coverage:.3f}): the recovery cannot lower "
+                                                      "this request's effort (its prompt already carries the lowest "
+                                                      "sentence it can splice), so \"recover\" has nothing to do and "
+                                                      "the thinking continues", flush=True)
                                 if budget and (parser.state == "reasoning" or getattr(parser, "reasoning_now", False)):
                                     thought += 1
                                     # at a clean point: no tag held back, no character split across tokens
