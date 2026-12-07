@@ -1835,12 +1835,51 @@ def unwrap_arguments(args: dict, props: dict) -> bool:
 RCALL_MAX = 32768        # the most of a `<tool_call>` inside the reasoning that is held while waiting for its end (#804)
 
 
+TAG_OPEN = FUNC_START[:1]
+DRIFT_TAIL = 400        # only the END of a reply is looked at: a quoted example in the middle of an answer is
+                        # not the death this is for, markup the reply stops on is
+DRIFT_MARKS = ((FUNC_START, "a function opener"),
+               (TAG_OPEN + "function ", "a function opener with a space where = should be"),
+               (TAG_OPEN + "invoke name=", "the invoke dialect"),
+               (TAG_OPEN + "parameter name=", "a named parameter"),
+               (TAG_OPEN + "arguments>", "an arguments block"))
+
+
+def marks_outside_code(text: str) -> list[str]:
+    """The DRIFT_MARKS that appear in `text` outside a code fence or inline code.  A model showing the format is
+    writing about a call, not making one - the answer's own fence rules already treat that as text - so a tail
+    scan that ignored code would count every quoted example as a lost call.  Line-based and approximate: the tail
+    is a suffix, so its first line may be cut mid-shape.  A call swallowed by a fence that never closes is not
+    found here either, and that is deliberate: _swallowed and unread already own that shape, and counting it twice
+    would make the two numbers impossible to read."""
+    out, fence, ticks = [], "", 0
+    for line in text.split("\n"):
+        s = line.lstrip()
+        if fence:
+            if s.startswith(fence * 3):
+                fence = ""
+            continue
+        if s[:3] in ("```", "~~~"):
+            fence = s[0]
+            continue
+        if not s:
+            ticks = 0
+        else:
+            ticks += line.count("`")
+        if ticks % 2 == 0:
+            for mark, kind in DRIFT_MARKS:
+                if mark in line and kind not in out:
+                    out.append(kind)
+    return out
+
+
 class OutputParser:
     """Incremental parser of the model's text. Feed deltas; get events. A tag split across deltas is held back
     until it is complete, so clients never see `<tool_` or `</thi`."""
 
     def __init__(self, thinking: bool = True, tools: list[dict] | None = None, stream_tools: bool = False,
-                 recover: bool = False, declared_only: bool = False, deferred: bool = False):
+                 recover: bool = False, declared_only: bool = False, deferred: bool = False,
+                 fence_think: bool = False):
         self.state = "reasoning" if thinking else "content"
         self.buf = ""
         self.lead = False
@@ -1916,6 +1955,19 @@ class OutputParser:
         self.after_think = False     # #4077: the reasoning ended at a bare `</think>` (a second one in the answer is a stray)
         self.stray_think = 0         # ... and the strays of that kind dropped from the answer
         self.refused = 0             # declared calls kept as reasoning text (quoted, or the turn was cut)
+        self.sparam = None             # the parameter the scanner is inside: what a cut-off call stopped in
+        self.abandoned = 0           # a call the model opened and never finished, dropped at the end of the turn
+        self.drift = 0               # rounds that ended with call markup the parser never read (todo #unread-call-recovery)
+        self.drift_kinds: list[str] = []
+        self.empty_args = 0          # a call that fired with no arguments although the tool declares properties
+        self.empty_args_names: list[str] = []
+        self.delivered = False       # the client got something it can use: answer text, or a completed call
+        self.calls = 0
+        self._tail = ""              # the last DRIFT_TAIL characters of delivered answer text
+        self._fenced: list[str] = []
+        self.fence_think = fence_think   # opt-in, the config's "fence_quoted_thinking"
+        self.finished_in = None
+        self.held_at_end = ""
         self.fence, self.line, self.ticks = "", "", 0
         self._prev_blank = self._indented = False   # #4703: the line before was blank / this is inside an indented (4-space) code block
         # recover (on in the server since 0.2.8, off for a bare OutputParser; the config's "tool_call_recovery": false turns it off): a declared tool's call written next to the template's
@@ -2423,6 +2475,7 @@ class OutputParser:
                             self.sheld[pname] = v
                             self.sset.add(pname)
                         continue
+                    self.sparam = pname          # what a call cut off inside this parameter stopped in
                     if pname is not None and self.sdeclared.get(pname) == "string":
                         self.sset.add(pname)
                         args(("" if self.sfirst else ",") + json.dumps(pname, ensure_ascii=False) + ':"')
@@ -2603,13 +2656,52 @@ class OutputParser:
                 found.append(tname)
         return found[0] if len(found) == 1 else None
 
+    def _unread(self, raw: str) -> None:
+        """Count a whole call envelope that came back as text instead of a call (todo #unread-call-instrument).
+        Only the forms that read as an act are counted: an envelope whose follower is the function opener, or a
+        JSON object in the wrapper.  A tag the model wrote to talk about the format - in a code fence, in inline
+        code, or with prose after it - is deliberately text and stays uncounted, or the number would be noise."""
+        self.unread += 1
+        name = call_name(raw)[:64]
+        if name and name not in self.unread_names:
+            self.unread_names.append(name)
+
+    def note_delivered(self, evs: list[Event]) -> None:
+        """Remember that the client was given something it can use.  Answer text, or a
+        call that actually completed - a call only announced (tool_start) is not, since it may never finish.
+        Every delivered event passes through here, so the drift counters live here too
+        (todo #unread-call-recovery)."""
+        for ev in evs:
+            if ev.kind == "tool_call":
+                self.delivered = True
+                self.calls += 1
+                self._check_empty_args(ev.call)
+            elif ev.text:
+                self._tail = (self._tail + ev.text)[-DRIFT_TAIL:]     # marks_outside_code decides what counts
+                if ev.kind == "content":
+                    self.delivered = True
+        return
+
+    def _check_empty_args(self, call) -> None:
+        """A call that fired with no arguments although the tool declares properties.  Measured on this tree: a
+        parameter written as a named parameter tag, or as an XML element, parses to {} - the tool runs, answers,
+        and nothing says the arguments were lost.  A tool whose properties are all optional can legitimately send
+        none, so this counts and names rather than refusing; refusing is the port's job (upstream #6032 R5)."""
+        props = ((self.schemas.get(call.name) or {}).get("parameters") or {}).get("properties") or {}
+        if props and not call.arguments:
+            self.empty_args += 1
+            if call.name not in self.empty_args_names:
+                self.empty_args_names.append(call.name)
+
     def feed(self, delta: str) -> list[Event]:
         if self._held:
             delta, self._held = self._held + delta, ""
         self.buf += delta
         if self.schemas and delta:
             self._held = self._prefixed(len(delta))
-        return self._feed()
+        out = self._feed()
+        self.note_delivered(out)      # todo #unread-call-recovery: the counters live here
+        return out
 
     def _feed(self) -> list[Event]:
         out: list[Event] = []
@@ -3021,6 +3113,20 @@ class OutputParser:
         how the turn ended: calls waiting from the reasoning become real calls only on a natural stop (None = stop);
         a turn cut by max tokens (or cancelled, or failed) keeps them as reasoning text (#1058)."""
         out = []
+        self.finished_in, self.held_at_end = self.state, self.buf[:120]
+        if self._fenced and self.fence:       # the fence never closed: those openers were acts, not examples
+            for raw in self._fenced:          # todo #unread-call-instrument
+                self._unread(raw)
+        self._fenced = []
+        if self.schemas and not self.calls:   # tools declared, no call delivered: look at how the reply ends
+            kinds = marks_outside_code(self._tail)     # todo #unread-call-recovery
+            if kinds:
+                self.drift += 1                        # one round that ended this way, however many shapes
+                for kind in kinds:
+                    if kind not in self.drift_kinds:
+                        self.drift_kinds.append(kind)
+        if self.state == "rcall":
+            self.abandoned += 1      # a call opened INSIDE the reasoning and never closed: nothing is delivered
         self._restore_scan_body()               # #4686: the call body moved out while it streamed comes back first
         if self._held:
             self.buf, self._held = self.buf + self._held, ""
@@ -3069,7 +3175,13 @@ class OutputParser:
                 if call is not None:
                     out.append(Event("tool_call", call=call))
             elif self.ss == "function_done":
-                out.append(Event("content", self._track(CALL_START + self.buf)))
+                # announced (so the client saw a tool start) and never finished: nothing is delivered for it (#211),
+                # which from the chat looks like the engine died.  Counted, so the server can say so instead.
+                self.abandoned += 1
+                # Handed to the tool loop whole: the name and the parameters that did close, plus the parameter it
+                # stopped inside.  A half-written call must never be RUN - that is how a truncated command would
+                # execute - so the loop answers it with the note instead (item unread-call-recovery).
+                out.append(Event("tool_cut", text=self.sparam or "", call=self.scall))
             self.buf = ""
             self._reset_scan()
             return out
@@ -3079,7 +3191,9 @@ class OutputParser:
             # an unfinished call inside the reasoning (#804) is reasoning text, never a call
             kind = {"reasoning": "reasoning", "rcall": "reasoning", "content": "content"}.get(self.state, "content")
             text = CALL_START + self.buf if self.state in ("call", "json", "invoke") and not self.bare else self.buf
-            out.append(Event(kind, text))
+            if self.state in ("call", "json", "invoke") and not self.bare:
+                self.abandoned += 1             # the same unfinished call, counted the same way whatever
+            out.append(Event(kind, text))       # stream_tools says (that flag decides only whether it was announced)
             self.buf = ""
         return out
 
