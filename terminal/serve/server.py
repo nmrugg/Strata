@@ -898,6 +898,7 @@ class StrataEngine:
         ctx_flag = "--max-context" if "--max-context" in args else "--max-ctx" if "--max-ctx" in args else "--context"
         self.max_context = int(args[args.index(ctx_flag) + 1]) if ctx_flag in args else 4096
         self.tail_role_token = inkling_dialect.tail_role_token_of(args)   # the engine's --tail-role-token (-1: none): where its prompt checkpoint sits (_slot_prefix)
+        self.started_once = False        # has this engine ever reported READY
         self.can_stop = False           # the engine honours a STOP line mid-request (READY <ctx> stop)
         self.can_hold = False            # the engine takes GEN hold=N:ID (READY <ctx> ... hold)
         self.can_hold_batch = False      # ... and its --batch slots end at the hold too, BDONE hold (READY ... holdb)
@@ -1063,6 +1064,7 @@ class StrataEngine:
                 tail += "\n  (those are the launcher's own lines: the engine itself wrote nothing)"
             raise EngineDied(why + (f" (see {log})" if log else "") + note +
                              start_failure_hint(log, log_start) + tail)
+        self.started_once = True                            # from here, "loading it again" is the honest phrase
         self.known_ctx = self.max_context   # survives a failed restart: requests keep their limit and restart it
         # (from PR #41, midhatn) a locally built engine can sit next to another release's BUILD.json: engines that
         # report their own version (INFO engine=, 0.1.8+) win, the manifest stays the fallback for older ones
@@ -3774,9 +3776,11 @@ class Vision:
             if self._ensure_dir() and self.alive():
                 self.restart()              # #5755: that reader's cwd is the removed folder, so the file written below is
                                             # invisible to it and every picture would fail until the server is restarted
-            if key in self.cache:
+            hit = self.cache.get(key)
+            if hit is not None and hit[0].is_file():
                 self.cache[key] = self.cache.pop(key)                  # most recently used last
-                return self.cache[key]
+                return hit
+            self.cache.pop(key, None)                                  # its file went with the directory
             if self.proc is None or self.proc.stdin is None:           # an elastic encoder not started yet, or one that was unloaded
                 raise ValueError("the picture reader is not running")
             img, out = self.dir / f"{key}.img", self.dir / f"{key}.sve"
@@ -3849,6 +3853,35 @@ class Vision:
         /tmp that is RAM) goes with it instead of piling up with every start.  unload() keeps it for the restart."""
         self.close()
         shutil.rmtree(self.dir, ignore_errors=True)
+
+
+def conv_token(req: dict) -> str | None:
+    """The conversation a request belongs to, when the client says so (item turn-lock-per-conversation).  The
+    server has no conversation identity of its own - reuse is exact token-prefix matching with no session id -
+    so the client that knows which conversation it is in supplies the key.  Absent: no per-conversation lock,
+    exactly the behaviour before.  It is not a secret and grants nothing; it only serialises requests."""
+    v = req.get("strata_conv")
+    if v is None:
+        return None
+    if not isinstance(v, str) or not v.strip() or len(v) > 128:
+        raise ValueError("strata_conv: a short string naming this conversation, like the page's chat id")
+    return v.strip()
+
+
+def mcp_only(req: dict) -> list[str] | None:
+    """The tool list one conversation already carries in its prompt (todo #mcp-live-toggles).  The web app sends
+    it so that a toggle made after that chat started does not change the START of its prompt - the tools block is
+    the first system turn (serve/chat_template.jinja), and reuse is exact token-prefix matching, so anything
+    different there costs the chat a full re-read of its history.  Names are the ones the model sees, "server__tool".
+    None: offer whatever is enabled right now.  A list is a request from a client that owns its own prefix; it can
+    only name tools that exist, and it never grants a tool from a server that has been stopped."""
+    v = req.get("strata_mcp_tools")
+    if v is None:
+        return None
+    if not isinstance(v, list) or len(v) > 512 or not all(isinstance(x, str) and x.strip() for x in v):
+        raise ValueError('strata_mcp_tools: a list of tool names the model sees, like ["files__read_file"]')
+    return [str(x).strip() for x in v]
+
 
 
 def effort_end_args(cfg: dict, exe: str, tok) -> list[str] | None:
@@ -4671,6 +4704,7 @@ class Service:
         self.mcp = None                                  # serve/mcp.py's McpHub when MCP servers are configured
         self.offline = False                             # no image URL fetch or MCP subprocess in strict local mode
         self.telemetry_key = ""                         # optional read-only key, valid only on /v1/telemetry
+        self.tool_sig = None                             # the MCP tool names the last request rendered
         # sharing the GPU with other programs (all off by default): unload the engine after this many idle seconds,
         # only start it again when this much VRAM is free, and run this command first (e.g. to unload another
         # server's model); the next request after an unload starts the engine again
@@ -4694,6 +4728,10 @@ class Service:
         self.anthropic_think_unasked = True               # #278: "anthropic_thinking": "on_request" -> False
         self.undeclared_tool_calls = "text"               # #4622: config "undeclared_tool_calls": "call" hands a call of an undeclared name to the client
         self.tool_call_recovery = True                    # default on (0.2.8): tool calls in forms next to the template's; config "tool_call_recovery": false turns it off
+        self.fence_quoted_thinking = False                # opt-in: a closing think tag inside a code fence is the tag quoted
+        self.conv_locks: dict[str, list] = {}             # conversation token -> [lock, waiters]
+        self.conv_guard = threading.Lock()
+        self.conv_wait_s = 300.0                          # how long a second request waits for the first of them
         # (a): a reply to a request with tools that ends in tool-call markup that is no call is written again once (default
         # on; STRATA_TOOL_MARKUP_RETRY=0 is the way back to sending it as text)
         self.tool_markup_retry = os.environ.get("STRATA_TOOL_MARKUP_RETRY", "1").strip().lower() not in ("0", "off", "false", "no")
@@ -5970,6 +6008,45 @@ class Service:
         return self.tok.encode(prompt, parse_special=True, plain=plain) if plain else \
             self.tok.encode(prompt, parse_special=True)
 
+
+    @contextlib.contextmanager
+    def conversation(self, token: str | None):
+        """One turn at a time for one conversation (item turn-lock-per-conversation).
+
+        The engine's FIFO already serialises everything, but it is released between the rounds of an MCP turn -
+        on purpose, so a 90-second tool call is not dead time for everyone else.  That gap is exactly where a
+        second request for the SAME conversation does damage: its prompt is missing the tool round that has not
+        been fed back, and the running turn's next pass no longer matches the prefix the engine holds.
+
+        No token: no lock, exactly the behaviour before.  A client that cannot get its conversation in time is
+        refused rather than held forever - a queued follow-up is the client's job (the page knows the order,
+        the cancellation and the chat it belongs to); the lock here is the guard, not the queue."""
+        if not token:
+            yield
+            return
+        with self.conv_guard:
+            entry = self.conv_locks.get(token)
+            if entry is None:
+                entry = self.conv_locks[token] = [threading.Lock(), 0]
+            entry[1] += 1
+        lock = entry[0]
+        got = lock.acquire(timeout=self.conv_wait_s)
+        if not got:
+            with self.conv_guard:
+                entry[1] -= 1
+                if entry[1] <= 0:
+                    self.conv_locks.pop(token, None)
+            raise ModelBusy(f"this conversation already has a turn running; it has not finished after "
+                            f"{self.conv_wait_s:g} s (strata_conv {token!r})")
+        try:
+            yield
+        finally:
+            lock.release()
+            with self.conv_guard:
+                entry[1] -= 1
+                if entry[1] <= 0:
+                    self.conv_locks.pop(token, None)
+
     @contextlib.contextmanager
     def _turn(self, cancel=None):
         """The engine's single turn (self.fifo) for an image encode.  #1999: a client that leaves while this request
@@ -6392,7 +6469,7 @@ class Service:
                   f"{el:.0f} s", flush=True)
         return now
 
-    def run(self, ids, thinking, tools, max_new, sampling, cancel, force=None,
+    def run(self, ids, thinking, tools, max_new, sampling, cancel, force=None, conv=None,
             declared_only=False, deferred=False) -> Iterator[tuple[str, object]]:
         """The request's events (see _run); with "prevent_sleep" in the config, the PC stays awake while it runs or waits."""
         ka = self.keep_awake
@@ -6409,7 +6486,7 @@ class Service:
                 gate.acquire(getattr(cancel, "_strata_key", None), cancel=cancel,
                              deadline=None if self.queue_timeout_s is None else time.monotonic() + self.queue_timeout_s)
                 counted = True
-            yield from self._run(ids, thinking, tools, max_new, sampling, cancel, force, declared_only, deferred)
+            yield from self._run(ids, thinking, tools, max_new, sampling, cancel, force, conv, declared_only, deferred)
         finally:
             if counted:
                 gate.release(getattr(cancel, "_strata_key", None))
@@ -6434,7 +6511,7 @@ class Service:
                 raise ValueError(
                     f"loop_passes: engine was started without --loop-adapter (only 1 is valid, got {lp})")
 
-    def _run(self, ids, thinking, tools, max_new, sampling, cancel, force=None,
+    def _run(self, ids, thinking, tools, max_new, sampling, cancel, force=None, conv=None,
              declared_only=False, deferred=False) -> Iterator[tuple[str, object]]:
         """Yields ("event", Event) as text arrives, then ("done", {"finish": .., "completion_tokens": ..}).
         `force` (forced_call): the opening of the call the reply must make - see prepare()."""
@@ -6490,7 +6567,8 @@ class Service:
                 budget = max(1, max_new - reserve)
         parser = self.parser_cls(thinking=thinking, tools=with_history_tools(tools, sampling), stream_tools=True,
                                  recover=self.tool_call_recovery, declared_only=declared_only,
-                                 deferred=deferred or self.undeclared_tool_calls == "call")   # #4622: opt-in, as for a deferred tool
+                                 deferred=deferred or self.undeclared_tool_calls == "call",
+                                 fence_think=self.fence_quoted_thinking)   # #4622: opt-in, as for a deferred tool
         inkling_special_ids = None
         if self.inkling and hasattr(parser, "feed_token"):
             types = getattr(self.tok, "token_types", None)
@@ -6652,7 +6730,7 @@ class Service:
                             self._terminal_event_locked(request_id, "admitted")
                         st.update(busy=True, phase="reading the prompt", prompt_tokens=len(ids),
                                   generated=0, started=time.time(), first_token=None, tool=None, tail="",
-                                  max_tokens=max_new, reasoning_recoveries=0, thinking_budget=budget)
+                                  max_tokens=max_new, reasoning_recoveries=0, thinking_budget=budget, conv=conv)
                         if par:
                             self.live_reqs[id(st)] = (st, rate)
                             self.status.update(st)
@@ -7409,7 +7487,7 @@ def openai_chunks(svc: Service, req: dict, ids, thinking, tools, max_new, cancel
     finished = set()                               # ... and the ones whose final tool_call came (#211)
     answered_done = False                          # the run's own end (its "done" event) arrived
     born = getattr(svc.engine, "gen", None)        # the engine process this request is on (read again with every event: a start inside the run is its own)
-    for kind, x in run if run is not None else svc.run(ids, thinking, tools, max_new, req, cancel, force=force, declared_only=True):
+    for kind, x in run if run is not None else svc.run(ids, thinking, tools, max_new, req, cancel, force=force, declared_only=True, conv=conv_token(req)):
         born = getattr(svc.engine, "gen", born)
         if kind == "ping":
             # a PP line: the prompt is being read and there is nothing to say yet.  It used to be only the SSE comment;
@@ -7543,7 +7621,7 @@ def anthropic_events(svc: Service, req: dict, ids, thinking, tools, max_new, can
 
     streamed, finished = set(), set()              # calls sent piece by piece; those whose final tool_call came (#211)
     for kind, x in svc.run(ids, thinking, tools, max_new, req, cancel, force=force, declared_only=True,
-                           deferred=deferred):
+                           deferred=deferred, conv=conv_token(req)):
         if kind == "ping":
             yield None
             continue
@@ -8463,7 +8541,8 @@ def make_handler(svc: Service):
                 if path in ("/completion", "/v1/chat/completions", "/v1/messages", "/v1/responses"):
                     self.record = svc.begin_request(path, req)
                 if path == "/v1/responses":
-                    self._responses(req)
+                    with svc.conversation(conv_token(req)):
+                        self._responses(req)
                 elif path.startswith("/slots/"):
                     query = parse_qs(self.path.partition("?")[2])
                     try:
@@ -8476,9 +8555,11 @@ def make_handler(svc: Service):
                 elif path == "/completion":
                     self._hy4_flash_completion(req)
                 elif path == "/v1/chat/completions":
-                    self._openai(req)
+                    with svc.conversation(conv_token(req)):
+                        self._openai(req)
                 elif path == "/v1/messages":
-                    self._anthropic(req)
+                    with svc.conversation(conv_token(req)):
+                        self._anthropic(req)
                 elif path == "/v1/messages/count_tokens":
                     self._count_tokens(req)
                 elif path == "/v1/images/generations":
@@ -10397,6 +10478,7 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
         raise SystemExit(f"[strata] config anthropic_thinking must be \"model\" or \"on_request\", not {mode!r}")
     svc.anthropic_think_unasked = mode == "model"
     svc.tool_call_recovery = tool_call_recovery_setting(cfg)
+    svc.fence_quoted_thinking = cfg.get("fence_quoted_thinking") is True
     svc.undeclared_tool_calls = undeclared_tool_calls_setting(cfg)
     retry = cfg.get("tool_markup_retry", True)         # (a): false (or STRATA_TOOL_MARKUP_RETRY=0) sends the markup as text
     if not isinstance(retry, bool):
