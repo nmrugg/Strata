@@ -1332,7 +1332,10 @@ def opener_at(s: str, names=None, final: bool = False):
     if names:
         m = _NAMED_OPENER.match(s)
         if m:                                # #5969: `<parameter name="NAME">` inside a `<function=` call
-            return (m.group(1), m.end(), None) if m.group(1) in names else None
+            # the regex allows an unquoted name, so a single-quoted one (name='cmd') arrives with its quotes
+            # still attached; strip either kind rather than widening the pattern and shifting its groups
+            name = m.group(1).strip("\"'")
+            return (name, m.end(), None) if name in names else None
         if not final and any(f'<parameter name="{n}">'.startswith(s) or f"<parameter name={n}>".startswith(s)
                              for n in names):
             return "pending"
