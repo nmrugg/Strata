@@ -7319,6 +7319,22 @@ class Service:
                 if near:
                     entry["closest_declared"] = near
                 rejected.append(entry)
+        if parser.drift:
+            # markup that is call-shaped but not the template's envelope never reaches the envelope logic, so
+            # `unread` cannot see it either.  Measured on this tree: a function opener with a space where =
+            # should be - it ends the turn with the call as text and every other counter at zero.  The death,
+            # finally named.  (The invoke dialect is recovered by #5969 now, so it no longer lands here.)
+            self.totals["drift_tool_markup"] = self.totals.get("drift_tool_markup", 0) + parser.drift
+            print(f"[strata] {parser.drift} reply ended on tool-call markup that is not the template's form "
+                  f"({', '.join(parser.drift_kinds)}): there was no envelope for the parser to read, so the turn "
+                  "ended with the call as text and no call ran", flush=True)
+        if parser.empty_args:
+            # the silent one: the tool RAN, with nothing (or a mangled value), and answered.  Worse than a death,
+            # because the conversation goes on as if it worked.
+            self.totals["calls_with_empty_args"] = self.totals.get("calls_with_empty_args", 0) + parser.empty_args
+            print(f"[strata] {parser.empty_args} call(s) ran with no arguments although the tool declares some: "
+                  f"{', '.join(parser.empty_args_names)} - a parameter written in a form the parser does not "
+                  "read; nothing else says it happened", flush=True)
         if stops is not None and stops.hit is None and stops.held:
             # the held tail was not a stop string after all
             for ev in hold.push([Event("content", stops.flush())]):
