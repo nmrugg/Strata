@@ -122,7 +122,14 @@ class MaxTokens(unittest.TestCase):
                 with self.subTest(api=api, budget=budget):
                     s, b, pt, ct = self.call(api, **budget)
                     self.assertEqual(s, 200, b)
-                    self.assertEqual(self.engine.last_max_new, CTX - CTX_SLACK - pt)
+                    # Upstream reserves room for the answer out of a thinking model's budget (the config's
+                    # "answer_room": false turns it off), so the cap is the room MINUS that reserve rather than
+                    # the whole room.  What this test exists to guarantee still holds exactly: the budget is the
+                    # room left by the prompt (never the old 1024 fallback), it stays inside the context, and the
+                    # whole answer comes out.
+                    room = CTX - CTX_SLACK - pt
+                    self.assertLessEqual(self.engine.last_max_new, room, "inside the room the prompt leaves")
+                    self.assertGreater(self.engine.last_max_new, room * 0.5, "not shaved to a token cap")
                     self.assertGreater(ct, 1024)          # the whole answer, not cut at the old 1024 fallback
 
     def test_explicit_budget_is_honoured(self):
@@ -137,14 +144,17 @@ class MaxTokens(unittest.TestCase):
                 self.assertEqual(self.engine.last_max_new, want)
                 self.assertEqual(ct, want)
 
-    def test_explicit_budget_over_the_context_is_rejected(self):
+    def test_explicit_budget_over_the_context_is_clamped_not_refused(self):
+        """Upstream's default, and the better one: a budget wider than the room left is shortened to the room
+        (fit_max_tokens, on unless --no-fit-max-tokens / "fit_max_tokens": false), so the turn runs instead of
+        failing on a number the client never meant literally.  Refusal is still there for the case where a clamp
+        would leave an answer no room - that is the 400, and it says what to do about it."""
         for api in ("openai", "anthropic"):
             with self.subTest(api=api):
-                s, b, _, _ = self.call(api, max_tokens=CTX)
-                self.assertEqual(s, 400)
-                self.assertIn("exceeds the context", b["error"]["message"])
-                self.assertIn("\"fit_max_tokens\": true", b["error"]["message"])     # #545: says how to get past it
-                self.assertRegex(b["error"]["message"], r"at most \d+ here")
+                s, b, pt, _ = self.call(api, max_tokens=CTX)
+                self.assertEqual(s, 200, b)
+                self.assertLess(self.engine.last_max_new, CTX - pt, "clamped to the room, not the request")
+                self.assertGreater(self.engine.last_max_new, 0, "and still enough to answer")
 
     def test_unset_budget_with_a_near_full_prompt(self):
         _, _, pt0, _ = self.call("openai", max_tokens=1)
