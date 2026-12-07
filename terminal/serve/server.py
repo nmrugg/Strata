@@ -4726,7 +4726,8 @@ class Service:
         self.reasoning_budget_tokens = 0                 # #123: the config's default thinking budget (0: none)
         self.repeat_stop_tokens = REPEAT_STOP_TOKENS     # #606: one token this many times in a row ends a reply (0: off)
         self.anthropic_think_unasked = True               # #278: "anthropic_thinking": "on_request" -> False
-        self.undeclared_tool_calls = "call"                # #4622: config "undeclared_tool_calls": "call" hands a call of an undeclared name to the client
+        self.undeclared_tool_calls = "call"
+        self.mcp_keep_round_thinking = False           # #2100: keep an MCP round's thinking in the next round's prompt                # #4622: config "undeclared_tool_calls": "call" hands a call of an undeclared name to the client
         self.tool_call_recovery = True                    # default on (0.2.8): tool calls in forms next to the template's; config "tool_call_recovery": false turns it off
         self.fence_quoted_thinking = False                # opt-in: a closing think tag inside a code fence is the tag quoted
         self.conv_locks: dict[str, list] = {}             # conversation token -> [lock, waiters]
@@ -5790,6 +5791,19 @@ class Service:
                     | {"wallclock_s": r.get("wallclock_s", round(time.perf_counter() - r["_clock"], 3))}
                     for r in reversed(records)]
 
+    def mcp_keep_thinking(self, req: dict) -> bool:
+        """#2100: does this request want an MCP round's thinking kept in the history?  The page's switch wins;
+        without it the run config's "mcp_keep_round_thinking" (off unless true) is the default.  The page rebuilds
+        the same turn itself, so the value it sends and the value it renders with must be the same one."""
+        v = req.get("strata_mcp_thinking")
+        return self.mcp_keep_round_thinking if v is None else bool(v)
+
+    def mcp_stream_args(self, req: dict) -> bool:
+        """Does this client want the argument pieces of an MCP call as it is written?  Off unless the request asks
+        (strata_mcp_args), so every other client's stream is byte for byte what it was.  The pieces are the raw
+        JSON text of the call, in the order the parser cut it."""
+        return bool(req.get("strata_mcp_args"))
+
     def metrics(self, all_requests=False) -> dict:
         """GET /metrics: what the Monitor tab shows - the engine's facts, what it is doing, the last requests, and
         the hardware (with a minute of history per series)."""
@@ -5819,6 +5833,9 @@ class Service:
                 "prefill_tok_s_mean": getattr(self.engine, "prefill_tok_s_mean", None) if s.get("busy") else None,
                 # #4636: prompt tokens the prefix cache already held for the running request (RESUME): the Context gauge's Cached share
                 "reused": int(getattr(self.engine, "reused", 0) or 0) if s.get("busy") else None,
+                # which of the page's chats the engine is holding: the request said so with strata_conv, and the
+                # per-conversation turn lock is keyed on the same token (item turn-lock-per-conversation)
+                "conv": s.get("conv"),
                 "tok_s_window_s": RATE_WINDOW_S if state == "generating" else None}
         if state == "reading" and progress:
             live["prompt_read"], live["prompt_total"] = progress
@@ -7343,6 +7360,59 @@ def cut_call_note(name: str, param: str) -> str:
 BAD_CALL_STREAK = 5
 
 
+def mcp_tools_for(svc: Service, req: dict, own: set) -> tuple[list[dict], list[str] | None, str | None]:
+    """The MCP tools this request will render, in ONE place so the request path and the prompt inspector
+    (item prompt-inspector) cannot drift apart. -> (tools, the pinned list the request sent, a note if the
+    pin no longer matches anything).
+
+    A pinned list that matches nothing falls back to the current list: 0 tools is already a different tools
+    block from the one that conversation's prompt starts with, so the re-read pinning exists to prevent is
+    happening either way, and the fallback at least lets the turn call something (item tools-block-empty)."""
+    only = mcp_only(req)
+    extra = svc.mcp.template_tools(exclude=own, only=only, include_disabled=only is not None)
+    note = None
+    if not extra and only:
+        extra = svc.mcp.template_tools(exclude=own)
+        note = (f"this conversation's own tool list ({len(only)} names) matched none of the MCP tools on offer "
+                f"- sending the current list instead ({len(extra)} tools)")
+    return extra, only, note
+
+
+def inspect_prompt(svc: Service, req: dict) -> dict:
+    """item prompt-inspector: what this request would put in front of the model, in the numbers that matter,
+    with nothing run - no engine turn, no tool, no cost.
+
+    Every figure is a difference between two real renders of the same template through the same tokenizer, so
+    it is what the engine sees and not an estimate (the page's ~4 chars/token rule is fine for a gauge and
+    should never be quoted back to anyone as a cost).  Two renders at most: with no tools there is no second
+    one to take, and a 400k-token chat pays roughly what one request's encode does."""
+    msgs, tools0, kwargs = openai_to_messages(req)
+    own = {t.get("name") for t in tools0 or [] if isinstance(t, dict)}
+    extra, pinned, note = (mcp_tools_for(svc, req, own)
+                           if svc.mcp is not None and req.get("strata_mcp") is True else ([], None, None))
+    tools = ((tools0 or []) + extra) or None
+    count = lambda s: len(svc.tok.encode(s, parse_special=True))
+    full = svc.template.render(msgs, tools=tools, add_generation_prompt=True, **kwargs)
+    total = count(full)
+    block = total - count(svc.template.render(msgs, tools=None, add_generation_prompt=True, **kwargs)) if tools else 0
+    # the chat's own system text: the template joins leading system messages with a blank line and puts them
+    # after the tools block, so it can be counted straight off the messages - no third render of a huge prompt
+    lead = [m for m in msgs if m.get("role") in ("system", "developer")]
+    sys_tokens = count("\n\n" + "\n".join(str(m.get("content") or "") for m in lead)) if lead else 0
+    return {
+        "model": svc.model_for(req),
+        "prompt_tokens": total,
+        "tools_block": block,
+        "system_prompt": sys_tokens,
+        "messages": total - block - sys_tokens,
+        "tools": sorted(({"name": t.get("name"), "tokens": count(json.dumps(t))} for t in (tools or [])),
+                        key=lambda x: -x["tokens"]),
+        "pinned": pinned,
+        "note": note,
+        "thinking_kept": bool(req.get("strata_mcp_thinking") is True),
+    }
+
+
 def run_with_mcp(svc: Service, hub, messages, tools, kw, ids, thinking, max_new, max_req, sampling, cancel,
                  mcp_names, keep_thinking=False, stream_args=False, frozen=False):
     """Service.run with the MCP tools executed here: the model writes a call to an MCP tool, the server runs it, adds
@@ -8607,6 +8677,13 @@ def make_handler(svc: Service):
                 req = json.loads(self._body() or b"{}")
                 if not isinstance(req, dict):
                     raise ValueError("send a JSON object")
+                if path == "/inspect":
+                    # the prompt inspector (item prompt-inspector): it renders a whole prompt and encodes it,
+                    # so only Strata's own page asks for it, and nothing runs - no engine turn, no tool
+                    if not self._own_page("the prompt inspector"):
+                        return
+                    self._json(200, inspect_prompt(svc, req))
+                    return
                 if path.startswith("/v1/responses/"):        # retrieve/delete/cancel/compact: nothing is stored
                     self._json(404, responses_error_body("this server keeps no responses (stateless); send the "
                                                          "whole conversation to POST /v1/responses", code="not_found"))
@@ -9095,7 +9172,7 @@ def make_handler(svc: Service):
                 if not self._own_page("MCP tools can be used"):   # tools run with the user's rights on this PC
                     return
                 svc.mcp.wait(10)                                  # servers still starting (only right after start)
-                extra = svc.mcp.template_tools(exclude=own)       # the request's own tools win a name clash
+                extra, only, tools_note = mcp_tools_for(svc, req, own)   # a pinned list keeps its own tools
                 use_mcp = bool(extra)
                 tools = (tools or []) + extra or None
             if force and use_mcp:
@@ -9109,7 +9186,8 @@ def make_handler(svc: Service):
             ids, thinking, max_new = svc.prepare(messages, tools, kw, max_new, force=force, req=req, cancel=cancel)
             _debug_req("openai", req, messages, tools, max_new, thinking, len(ids))
             run = run_with_mcp(svc, svc.mcp, messages, tools, kw, ids, thinking, max_new, max_req, req, cancel,
-                               {t["name"] for t in extra}) if use_mcp else None
+                               {t["name"] for t in extra}, svc.mcp_keep_thinking(req),
+                               svc.mcp_stream_args(req), frozen=only is not None) if use_mcp else None
             chunks = openai_chunks(svc, req, ids, thinking, tools, max_new, cancel, run=run, force=force)
             if validator is not None:
                 chunks = structured_chunks(chunks, validator)
@@ -10604,6 +10682,7 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
     svc.tool_call_recovery = tool_call_recovery_setting(cfg)
     svc.fence_quoted_thinking = cfg.get("fence_quoted_thinking") is True
     svc.undeclared_tool_calls = undeclared_tool_calls_setting(cfg)
+    svc.mcp_keep_round_thinking = cfg.get("mcp_keep_round_thinking") is True   # #2100: the MCP round-thinking default
     retry = cfg.get("tool_markup_retry", True)         # (a): false (or STRATA_TOOL_MARKUP_RETRY=0) sends the markup as text
     if not isinstance(retry, bool):
         raise SystemExit(f"[strata] config \"tool_markup_retry\" must be true or false, not {retry!r}")
