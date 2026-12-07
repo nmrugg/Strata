@@ -3056,7 +3056,9 @@ class OutputParser:
                 call = json_tool_call(self.buf[:i].strip(), self.schemas)
                 lead_nl, self._json_lead = getattr(self, "_json_lead", ""), ""
                 if call is None:
-                    self.unread += 1
+                    # _unread, not a bare += 1: the number says something was lost, the names say what the model
+                    # was trying to call, which is the half that makes the log answer "which tool?" (todo #unread-call-instrument)
+                    self._unread(CALL_START + self.buf[:i + len(CALL_END)])
                     out.append(Event("content", self._track(lead_nl + CALL_START + self.buf[:i + len(CALL_END)])))
                 else:
                     out.append(Event("tool_call", call=call))
