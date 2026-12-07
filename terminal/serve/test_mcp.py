@@ -417,10 +417,16 @@ class LoopFixture(unittest.TestCase):
         del os.environ["FAKE_MCP_LOG"]
         os.unlink(self.log.name)
 
+    #: whether a well-formed call for a name the request did not declare is a call at all (#4622).
+    #: Upstream's default is "text"; the fork's unknown-call recovery needs "call", so the class that tests
+    #: that feature says so rather than the default being changed for every client.
+    undeclared = "text"
+
     def start(self, *scripts, delay_s=0.0):
         tok = ByteTokenizer()
         self.engine = ScriptedEngine(tok, list(scripts), delay_s=delay_s)
         self.svc = Service(self.engine, tok, ChatTemplate(ROOT / "serve/chat_template.jinja"))
+        self.svc.undeclared_tool_calls = self.undeclared
         self.svc.mcp = self.hub
         self.httpd = serve(self.svc, port=0)
         self.base = f"http://127.0.0.1:{self.httpd.server_address[1]}"
@@ -446,6 +452,9 @@ class AliasLoop(LoopFixture):
     """todo #mcp-tool-alias, in a live chat turn: the model writes the wrong name and the loop runs the right
     tool.  It has to count as a real tool round, not as an unknown call, or the BAD_CALL_STREAK cap the
     unknown-name answer relies on would stop a working turn (serve/server.py, run_with_mcp)."""
+    # an alias is consulted for a name that routes to nothing, and the parser only hands such a name to the
+    # loop when undeclared_tool_calls is "call" (#4622) - so this class asks for it rather than moving the default
+    undeclared = "call"
 
     def test_a_misspelled_call_runs_and_is_not_counted_as_an_unknown_name(self):
         self.hub.aliases = {"fake__nothere": "fake__echo"}
@@ -852,6 +861,11 @@ class ToolLoop(LoopFixture):
 
 
 class UnknownCall(LoopFixture):
+    """The fork answers a call for a name nobody declared (item unread-call-recovery).  Upstream's default leaves it
+    as text and rewrites the reply's end instead; that is what "undeclared_tool_calls" switches, so this class turns
+    the switch on rather than changing the default for every other test and every plain API client."""
+
+    undeclared = "call"
     """A call naming a tool that neither the request declared nor the hub offers.  Reproduced from a live death
     on this box: the turn returned 200 with finish_reason tool_calls, no MCP activity at all and an empty answer,
     while every parser counter stayed at zero - because a call WAS delivered, so the turn is not "empty", and it

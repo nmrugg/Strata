@@ -4728,8 +4728,10 @@ class Service:
         self.reasoning_budget_tokens = 0                 # #123: the config's default thinking budget (0: none)
         self.repeat_stop_tokens = REPEAT_STOP_TOKENS     # #606: one token this many times in a row ends a reply (0: off)
         self.anthropic_think_unasked = True               # #278: "anthropic_thinking": "on_request" -> False
-        self.undeclared_tool_calls = "call"
-        self.mcp_keep_round_thinking = False           # #2100: keep an MCP round's thinking in the next round's prompt                # #4622: config "undeclared_tool_calls": "call" hands a call of an undeclared name to the client
+        self.undeclared_tool_calls = "text"               # #4622: upstream's default. An agent profile that wants a made-up
+                                                   # tool name answered by the hub rather than left as text sets
+                                                   # "undeclared_tool_calls": "call" in its run config.
+        self.mcp_keep_round_thinking = False           # #2100: keep an MCP round's thinking in the next round's prompt
         self.tool_call_recovery = True                    # default on (0.2.8): tool calls in forms next to the template's; config "tool_call_recovery": false turns it off
         self.fence_quoted_thinking = False                # opt-in: a closing think tag inside a code fence is the tag quoted
         self.conv_locks: dict[str, list] = {}             # conversation token -> [lock, waiters]
