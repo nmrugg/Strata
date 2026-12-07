@@ -6,6 +6,11 @@ the stdio transport, newline-delimited JSON-RPC 2.0 on its stdin/stdout) or an a
 Streamable HTTP transport, JSON-RPC POSTed, answered as JSON or as an event stream).  Both are implemented here with
 the standard library only; no MCP SDK is needed.
 
+The run config can also name `"mcp_aliases"`: pairs of tool names, `"what the model wrote": "what it meant"`.  A
+misspelling is ordinary work for these models - `easyMCP__fs_run_cmd` for `easyCMP__run_cmd`, `run_cmd` for
+`easyCMP__run_cmd` - and an alias is cheaper than watching the model rediscover the right name.  An alias is tried
+ONLY for a name that routes to nothing (see `McpHub.resolve`), so a real tool is never shadowed by one.
+
 `McpHub` owns every configured server: it starts them in the background when the server starts, offers their tools to
 the model as OpenAI function tools named `<server>__<tool>` (two servers may both have a `search`), and routes a call
 back to the server that has it.  A server that does not start is left out with one log line; the chat works without
@@ -516,11 +521,16 @@ def _clean(name: str) -> str:
 class McpHub:
     """Every configured server, and the merged, namespaced tool list the model sees."""
 
-    def __init__(self, servers: dict[str, dict], settings: dict | None = None):
+    def __init__(self, servers: dict[str, dict], settings: dict | None = None, aliases: dict | None = None):
         self.settings = {**DEFAULTS, **(settings or {})}
         self.servers = {name: McpServer(name, cfg, self.settings) for name, cfg in servers.items()}
         self.threads: list[threading.Thread] = []
         self._routes: dict[str, tuple[McpServer, str]] = {}
+        # todo #mcp-tool-alias: {"what the model wrote": "what it meant"}, as the run config's "mcp_aliases".
+        # Both sides are names the MODEL sees ("server__tool"); an alias alone may name one, so a bare
+        # "run_cmd" can point at "easyCMP__run_cmd".  Never consulted for a name that routes (resolve), so a
+        # real tool cannot be shadowed by one.
+        self.aliases = {str(a): str(t) for a, t in (aliases or {}).items()}
 
     def start(self, wait: bool = False):
         """Start every server on its own thread (npx may download a package first: that must not delay the chat)."""
@@ -562,6 +572,40 @@ class McpHub:
             self._routes = out
         return out
 
+    def refresh_aliases(self, block):
+        """Take the alias pairs from a config change that just happened (todo #mcp-tool-alias), so the running
+        hub answers with them and no restart is needed - the same no-restart rule as the server and tool
+        switches (todo #mcp-live-toggles).  Kept on the hub rather than read off the file per call because the
+        aliases of a --mcp-config file are not written from the page, and the hub is what knows both places.
+        `block` is already checked: runconfig.set_mcp_aliases raises before anything is written."""
+        self.aliases = clean_aliases(block)
+
+    def alias_routes(self, include_disabled: bool = False) -> dict[str, str]:
+        """alias -> (server, tool), for the aliases that lead somewhere RIGHT NOW.  This is the hub's own answer
+        to "will my pairs fire", which is what `python -m serve.mcp config.json` prints; the Settings page
+        derives the same fact from the tool list it already has, so a pair you have typed but not saved yet is
+        judged before it can mislead you (todo #mcp-tool-alias)."""
+        routes = self.routes(include_disabled=include_disabled)
+        return {a: routes[t] for a, t in self.aliases.items() if t in routes}
+
+    def resolve(self, name: str, include_disabled: bool = False) -> tuple[McpServer | None, str, str]:
+        """One name the model wrote -> (the server that answers it, the tool's own name, the alias that led
+        there or "").  The name is tried exactly first, ALWAYS: an alias only applies to a call that would
+        otherwise fail, which is the whole point of it and what keeps a real tool from being shadowed.  Nothing
+        is offered to the model under an alias name (template_tools stays as it was), so the alias is a repair,
+        not a second name for the same tool."""
+        routes = self.routes(include_disabled=include_disabled) if include_disabled else (
+            self._routes or self.routes())
+        hit = routes.get(name)
+        if hit is not None:
+            return hit[0], hit[1], ""
+        target = self.aliases.get(name)
+        if target is not None:
+            hit = routes.get(target)
+            if hit is not None:
+                return hit[0], hit[1], name
+        return None, name, ""
+
     def template_tools(self, exclude=(), only=None, include_disabled: bool = False) -> list[dict]:
         """The tools in the chat template's form ({name, description, parameters}); `exclude`: names the request
         brought itself (those win).  `only`: the names one conversation already has in its prompt - the list is
@@ -587,10 +631,10 @@ class McpHub:
         `include_disabled` matches the request's template_tools call: a conversation that already carries a
         turned-off tool in its prompt can still run it (todo #mcp-live-toggles)."""
         t0 = time.monotonic()
-        routes = self.routes(include_disabled=include_disabled) if include_disabled else (
-            self._routes or self.routes())
-        server, tool = routes.get(name, (None, name))
+        server, tool, alias = self.resolve(name, include_disabled)
         out = {"server": server.name if server else None, "tool": tool}
+        if alias:
+            out["alias"] = alias          # todo #mcp-tool-alias: the name the model wrote, when an alias moved it
         images: list[dict] = []
         if server is None:
             text, ok = f"error: there is no tool named {name!r}", False
@@ -630,7 +674,16 @@ class McpHub:
                                       "tool": t["name"],
                                       "enabled": t["name"] not in s.disabled_tools,
                                       "description": str(t.get("description") or "")[:300]} for t in s.tools]})
-        return {"servers": servers, "tools": len(routes),
+        # todo #mcp-tool-alias: the alias pairs as the hub holds them, each with where it leads.  This is what
+        # `python -m serve.mcp config.json` prints, so a pair that points at nothing is visible from the command
+        # line as well as in the page (which works out the same fact from the tool list it already has).
+        live = self.alias_routes()
+        aliases = []
+        for a, t in sorted(self.aliases.items()):
+            hit = live.get(a)
+            aliases.append({"alias": a, "target": t, "ok": hit is not None,
+                            "name": f"{_clean(hit[0].name)}__{_clean(hit[1])}"[:64] if hit else None})
+        return {"servers": servers, "tools": len(routes), "aliases": aliases,
                 "settings": {k: self.settings[k] for k in ("timeout_s", "max_result_chars", "max_rounds")}}
 
     def set_tool_disabled(self, server: str, tool: str, off: bool) -> bool:
@@ -764,6 +817,53 @@ def servers_from(block, where: str) -> dict[str, dict]:
             if not (isinstance(c, dict) and c.get("disabled") is True)}
 
 
+def clean_aliases(block) -> dict[str, str]:
+    """A "mcp_aliases" block as {alias: target}, trimmed (todo #mcp-tool-alias).  alias_problem has already
+    rejected anything malformed at the start, so a bad pair never reaches a hub; here a bad pair would be a
+    silent no-op, which is worse than a line in the log."""
+    out = {}
+    for alias, target in (block if isinstance(block, dict) else {}).items():
+        if isinstance(alias, str) and isinstance(target, str) and alias.strip() and target.strip():
+            out[alias.strip()] = target.strip()
+    return out
+
+
+def alias_map(cfg: dict) -> dict[str, str]:
+    """The run config's optional `"mcp_aliases"` block."""
+    return clean_aliases(cfg.get("mcp_aliases"))
+
+
+def alias_problem(block) -> str | None:
+    """What is wrong with a whole `"mcp_aliases"` block, or None when it is usable.  The names are the ones the
+    MODEL sees ("server__tool") on both sides; the left may name one alone ("run_cmd"), which is the common
+    slip.  A pair whose target is not a real tool is NOT a problem here - a server may be down right now, and
+    the page shows the pair as broken rather than refusing to save it."""
+    if block is None:
+        return None
+    if not isinstance(block, dict):
+        return 'the MCP aliases must be an object {"the name the model writes": "the tool it means"}'
+    for alias, target in block.items():
+        for what, v in (("alias", alias), ("target", target)):
+            # a non-str alias is JSON's doing ({"7": "x"}), not the user's, but it still cannot name a tool
+            if not isinstance(v, str) or not v.strip():
+                return f"every {what} must be a tool name with text in it"
+            if len(v.strip()) > 64:
+                return f"an {what} must be 64 characters or fewer ({v.strip()[:70]!r} is longer)"
+            if any(c.isspace() for c in v):
+                return f"an {what} cannot have a space in it ({v!r})"
+        if str(alias).strip() == str(target).strip():
+            return f"alias {str(alias).strip()!r} points at itself"
+    return None
+
+
+def check_aliases(block, where: str = "config") -> dict:
+    """The same check, as a ValueError a request thread can answer 400 with (see check_server)."""
+    problem = alias_problem(block)
+    if problem:
+        raise ValueError(f"{where}: MCP aliases {problem}")
+    return block if isinstance(block, dict) else {}
+
+
 def settings_from(cfg: dict) -> dict:
     """The run config's optional `"mcp"` block: timeout_s, max_result_chars, max_rounds, start_timeout_s."""
     out = {}
@@ -800,7 +900,16 @@ def hub_from_config(cfg: dict, mcp_config_path: str | None = None) -> McpHub | N
         servers.update(servers_from(block, f"--mcp-config {mcp_config_path}"))
     if not servers:
         return None
-    return McpHub(servers, settings_from(cfg))
+    problem = alias_problem(cfg.get("mcp_aliases"))
+    if problem:
+        raise SystemExit(f"[strata] config mcp_aliases: {problem}")
+    aliases = alias_map(cfg)
+    if aliases:
+        # one line, so a slip that does NOT get repaired is checkable: the pair is in the file, and whether the
+        # hub could route its target is in the page (todo #mcp-tool-alias)
+        print(f"[strata] MCP tool aliases: " +
+              ", ".join(f"{a} -> {t}" for a, t in sorted(aliases.items())), flush=True)
+    return McpHub(servers, settings_from(cfg), aliases)
 
 
 if __name__ == "__main__":                               # python -m serve.mcp config.json: list what a config offers

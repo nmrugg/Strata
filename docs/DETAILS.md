@@ -1396,6 +1396,35 @@ with an `mcpServers` block; add it to the `serve/server.py` line of your run scr
   before and keep their own tools; a request to `/v1/chat/completions` opts in with `"strata_mcp": true` (it then
   gets `strata_mcp` tool events in the stream).
 
+**Tool name aliases.** These models write a tool name wrong often enough to be worth fixing by hand:
+`files__read_files` for `files__read_file`, or a bare `read_file` with the server's name left off. Add the pairs
+under `"mcp_aliases"` in the run config - the left side is what the model writes, the right side the tool it
+means, both as the model sees them (`server__tool`):
+
+```json
+"mcp_aliases": {
+  "files__read_files": "files__read_file",
+  "read_file": "files__read_file"
+}
+```
+
+Settings > MCP servers has the same list as a text box, one pair per line, saved without a restart. Two rules
+make this safe:
+
+- **An alias is tried only for a name that routes to nothing.** A real tool is matched first, always, so an
+  alias can never hide one, and pointing an alias at a name that already exists does nothing.
+- **No alias is ever named to the model.** The tools block is the first system turn and reuse is exact
+  token-prefix matching, so adding a second name for a tool would cost every conversation a re-read. An alias
+  is a repair at call time, not a second spelling: changing the list costs no conversation anything, and a call
+  it rescues is recorded in the history under the name the model wrote (so the two rebuilds of that round - the
+  server's and the page's - still tokenize identically).
+
+The tool's block on screen is labelled with the tool that answered, and its tooltip names what the model wrote.
+A pair whose target is not a tool the hub can reach right now is shown struck through rather than saved in
+silence. `serve/test_mcp.py` (classes `Aliases`, `AliasLoop`) and `serve/test_runconfig.py` (`McpAliasApply`,
+`McpHttp`) pin both rules, including that an aliased round resets the bad-call streak rather than counting
+toward it.
+
 **Security.** MCP tools run on your PC with your user's rights, and **the model decides when to call them** - also
 because of what it reads (a web page or a file can contain instructions). Give a filesystem server only the folders
 it needs, prefer read-only tools, and don't add servers you don't trust. The tools can only be used from the chat

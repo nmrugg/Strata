@@ -73,6 +73,13 @@ class FakeHub:
     def routes(self):
         return {TOOL: (None, "noop")}
 
+    def resolve(self, name, include_disabled=False):
+        # the same shape as McpHub.resolve (serve/mcp.py, todo #mcp-tool-alias): (server, the tool's own name,
+        # the alias that led here or "").  The loop asks it for every call it announces, so a double without it
+        # fails the whole round - which is how this file caught the drift the first time.
+        hit = self.routes().get(name)
+        return (hit[0], hit[1], "") if hit else (None, name, "")
+
     def call(self, name, arguments, cancel, include_disabled=False):
         # the same signature as McpHub.call (serve/mcp.py): a request that carries its own tool list asks for
         # include_disabled (todo #mcp-live-toggles), and a double that drifts from the real one hides that.

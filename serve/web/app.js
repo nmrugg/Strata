@@ -623,18 +623,22 @@ async function mcpUndo() {
   await mcpPostAll(back, "Reverted");
   mcpBaseline = null;
 }
-// one write path for both views: the config and the running hub change together, no restart
-async function mcpPostAll(changes, label) {
+// one write path for every MCP change, whichever control sent it: the config and the running hub change
+// together, no restart.  The body is {mcp: [...]} for the switches and/or {mcp_aliases: {...}} for the pairs.
+async function mcpWrite(body, label) {
   try {
-    const r = await fetch("mcp", {method: "POST", headers: headers(true), body: JSON.stringify({mcp: changes})});
+    const r = await fetch("mcp", {method: "POST", headers: headers(true), body: JSON.stringify(body)});
     const b = await r.json();
     if (!r.ok) throw new Error((b.error || {}).message || `HTTP ${r.status}`);
     if ((b.changed || []).length) toast("success", label || "Applied", (b.changed || []).join(", "));
     await loadMcp();
+    return b;
   } catch (err) {
     toast("error", "Not changed", String(err.message || err), 6000);
+    return null;
   }
 }
+async function mcpPostAll(changes, label) { await mcpWrite({mcp: changes}, label); }
 const mcpPost = (change) => mcpPostAll([change]);
 // ------------------------------------------------------------------ the tools a conversation is built with
 // (todo #prompt-inspector, the owner's design 2026-11-22): a chat pins the tools that were loaded when it
@@ -746,6 +750,65 @@ function renderMcp() {
   $("mcp-row-sub").textContent = mcpInfo.tools ? `${fmt(mcpInfo.tools)} tools from ${ready.map((s) => s.name).join(", ")}; the model calls them when it decides to`
                                                : "no server is connected yet (see Settings)";
   $("mcp-set-list").innerHTML = list.map((s) => mcpCardHtml(s)).join("") + mcpUndoRow();
+  renderMcpAliases();
+}
+// ------------------------------------------------------------------ tool name aliases (GET/POST /mcp, todo #mcp-tool-alias)
+// The model writes a tool name wrong often enough to be worth fixing by hand: easyMCP__fs_run_cmd for
+// easyCMP__run_cmd, or a bare run_cmd with the server's name left off.  A pair is "the name = the tool it
+// means", and it is consulted ONLY for a call that routes to nothing (serve/mcp.py, McpHub.resolve), so it can
+// never hide a real tool.  That is also why changing one costs a conversation nothing: no alias is ever named
+// to the model, so no tools block changes and nothing re-reads.
+// The pairs are read back out of the textarea rather than from the server, because what is on screen may be
+// half-typed; the server's copy fills the box only when nobody is editing it.
+const ALIAS_LINE = /^([^=]+)=(.*)$/;
+function aliasPairs(text) {
+  const out = {};
+  for (const line of String(text || "").split("\n")) {
+    const m = ALIAS_LINE.exec(line);
+    if (!m) continue;
+    const a = m[1].trim(), t = m[2].trim();
+    if (a && t) out[a] = t;
+  }
+  return out;
+}
+const aliasText = (map) => Object.entries(map || {}).sort().map(([a, t]) => `${a} = ${t}`).join("\n");
+// what the hub can route to right now: exactly the names resolve() can land on, so a pair pointing outside it
+// is one that would never fire (todo #mcp-tool-alias)
+function renderMcpAliases() {
+  const box = $("mcp-alias-box");
+  const saved = aliasText(mcpInfo.configured_aliases || {});
+  // the file's pairs fill the box only while nobody is typing in it, so a poll cannot eat a half-written line
+  if (!box._edited && box.value !== saved) box.value = saved;
+  // the last thing known to be saved.  Seeded from the FILE, not from the box: a box that already holds a
+  // half-typed line when this view first paints must still offer Save, not read as "already saved".
+  if (box._was === undefined) box._was = saved;
+  const pairs = aliasPairs(box.value);
+  const names = Object.keys(pairs);
+  // A pair is dead when the name on the right is not a tool the model can call - saved or not, because saving
+  // it would create a pair that never fires.  Judging the box rather than the file is what stops a retargeted
+  // pair reading as broken until you press Save.  A good pair gets no tooltip: it already reads
+  // `the name -> the tool`, and its server is the card it sits under (AGENTS.md).
+  const on = new Set(liveToolNames());
+  const dead = names.filter((a) => !on.has(pairs[a]));
+  $("mcp-alias-sum").textContent = names.length
+    ? `${fmt(names.length)} pair${names.length === 1 ? "" : "s"}` +
+      `${dead.length ? ` · ${fmt(dead.length)} with no tool behind it` : ""}`
+    : "none";
+  $("mcp-alias-list").innerHTML = names.map((a) => {
+    const bad = dead.includes(a);
+    return `<span class="mcp-alias__row${bad ? " dead" : ""}"` +
+           `${bad ? ` title="there is no tool named ${esc(pairs[a])} to reach"` : ""}>` +
+           `${esc(a)} → ${esc(pairs[a])}</span>`;
+  }).join("");
+  $("mcp-alias-save").disabled = aliasText(pairs) === box._was;
+}
+async function mcpAliasSave() {
+  const box = $("mcp-alias-box");
+  const b = await mcpWrite({mcp_aliases: aliasPairs(box.value)}, "Aliases saved");
+  if (!b) return;                       // a 400 keeps the box and the button as they were, so the line that was
+  box._edited = false;                  // refused can be fixed and saved again
+  box._was = undefined;                 // re-seed from what the server now says, which is what was written
+  renderMcpAliases();
 }
 // The wrench panel: the same servers, the same switches, the same writes.  Nothing here is per conversation.
 function openMcpPicker(anchor) {
@@ -848,6 +911,10 @@ function mcpListClick(e) {
 }
 $("mcp-set-list").addEventListener("click", mcpListClick);
 $("mcp-set-add").onclick = () => openMcpForm(null);
+// the alias box: Save writes the whole list at once (a line removed is a pair removed), and the button stays
+// grey until what is in the box differs from what was last there
+$("mcp-alias-box").addEventListener("input", () => { $("mcp-alias-box")._edited = true; renderMcpAliases(); });
+$("mcp-alias-save").onclick = mcpAliasSave;
 // After a write, an open panel has to be rebuilt to show the new state.  The card does not: mcpPostAll awaits
 // loadMcp, and loadMcp renders it.
 function redrawMcpViews() {
@@ -2966,11 +3033,19 @@ function toolBodyHtml(t) {
   if ((t.images || []).length) body += toolImagesBlock(t);
   return body;
 }
+// The block's own name is the tool that ANSWERED; its tooltip is the name the model wrote, so an alias that
+// fired is visible without adding a caption to something the reader can already see (AGENTS.md).  The server
+// sets `alias` only when one moved the call, and there it equals the written name - so the test is whether the
+// written name differs from the tool that ran.  One helper, because toolHtml and toolSync compare the title
+// and must produce the same string (todo #mcp-tool-alias).
+function toolTitle(t) {
+  return t.alias && t.name !== t.tool ? `${t.name} (an alias for ${t.tool})` : (t.name || "");
+}
 function toolHtml(t, k, m, streaming) {
   const [cls, label] = TOOL_STATE[t.state] || ["", t.state];
   const open = toolOpen(t, m, k, streaming);
   return `<details class="st-collapse tool-call" data-tool="${k}" data-state="${esc(t.state)}"${open ? " open" : ""}>` +
-    `<summary>${icon("tool", "st-icon st-icon--sm")}<span class="tool-call__name" title="${esc(t.name || "")}">${esc(t.tool || t.name || "tool")}</span>` +
+    `<summary>${icon("tool", "st-icon st-icon--sm")}<span class="tool-call__name" title="${esc(toolTitle(t))}">${esc(t.tool || t.name || "tool")}</span>` +
     `<span class="muted small tool-call__server">${esc(t.server || "")}</span>` +
     `<span class="tool-call__preview muted">${esc(toolPreview(t))}</span>` +
     `<span class="st-badge ${cls}">${esc(label)}</span>` +
@@ -3018,7 +3093,7 @@ function toolSync(d, t, m, k, streaming) {
   const name = d.querySelector(".tool-call__name");
   const nm = t.tool || t.name || "tool";
   if (name.textContent !== nm) name.textContent = nm;
-  if (name.getAttribute("title") !== (t.name || "")) name.setAttribute("title", t.name || "");
+  if (name.getAttribute("title") !== toolTitle(t)) name.setAttribute("title", toolTitle(t));
   const server = d.querySelector(".tool-call__server");
   if (server.textContent !== (t.server || "")) server.textContent = t.server || "";
   const prev = d.querySelector(".tool-call__preview");
@@ -3307,6 +3382,7 @@ function onTool(m, x) {
   if (!t) { t = {id: x.id, name: x.name, at: m.text.length, rat: m.reasoning.length, state: "writing"}; m.tools.push(t); }
   if (x.event === "call") {
     Object.assign(t, {name: x.name, server: x.server, tool: x.tool, arguments: x.arguments, round: x.round, state: "running"});
+    if (x.alias) t.alias = x.alias;         // todo #mcp-tool-alias: the name the model wrote, when an alias moved it
     delete t.argsText;                    // the finished arguments replace the pieces that streamed in
   } else if (x.event === "args") {
     t.argsText = (t.argsText || "") + (x.text || "");     // todo #tool-args-stream: the call's JSON arriving piece by piece

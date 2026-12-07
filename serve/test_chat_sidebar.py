@@ -425,6 +425,29 @@ class ChatSidebar(unittest.TestCase):
         # one write path, the same POST /mcp the switches use; add and edit carry the entry, remove the name
         self.assertIn('mcpPostAll([{server: n, [editing ? "edit" : "add"]: entry}]', self.js)
         self.assertIn('mcpPostAll([{server: name, remove: true}]', self.js)
+
+    def test_the_mcp_card_holds_the_tool_name_aliases(self):
+        """todo #mcp-tool-alias: the alias box lives under the servers, in the one card that changes MCP.  The
+        typing, the poll that must not eat a half-written line, and the Save are driven in
+        serve/test_chat_sidebar.js (case 124); what is pinned here is the markup and the wiring."""
+        for el in ("mcp-alias", "mcp-alias-box", "mcp-alias-list", "mcp-alias-save", "mcp-alias-sum"):
+            self.assertIn(f'id="{el}"', self.html)
+        self.assertIn('$("mcp-alias-save").onclick = mcpAliasSave;', self.js)
+        self.assertIn('$("mcp-alias-box").addEventListener("input"', self.js)
+        self.assertIn("renderMcpAliases();", self.body("renderMcp"),
+                      "the box is redrawn with the rest of the card, so a poll keeps it current")
+        # it goes through the one write path, not a fetch of its own (test_runconfig pins that there is one)
+        self.assertIn("mcpWrite({mcp_aliases: aliasPairs(box.value)}", self.js)
+        css = (Path(__file__).parent / "web" / "app.css").read_text(encoding="utf-8")
+        self.assertIn(".mcp-alias__row.dead { opacity: .55; text-decoration: line-through; }", css,
+                      "a pair with no tool behind it reads the way a disabled tool chip already does")
+        # the words the reader sees (AGENTS.md: new UI text needs a check pinning the exact string).  Each half
+        # is pinned as it stands, so re-wrapping the sentence in the source is not a test failure.
+        self.assertIn("Tool name aliases", self.html)
+        self.assertIn("Used only", self.html)
+        self.assertIn("when that name matches no tool, so it can never hide one.", self.html)
+        self.assertIn("a name the model writes = the tool it means", self.html)
+        self.assertIn("with no tool behind it", self.js)
         # nothing is written as you type: the field listeners repaint the preview of the command line only
         self.assertIn('.forEach((el) => el.addEventListener("input", paint));', self.js)
         self.assertIn("runs.textContent = mcpRunsText(read());", self.js)

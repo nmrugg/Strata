@@ -283,6 +283,7 @@ function run(hooks, stored, seed, shared) {
     "get settings() { return settings; }, setSettings: (s) => { settings = {...DEFAULTS, ...s}; }, get DEFAULTS() { return DEFAULTS; }, " +
     "openDrawer, closeDrawer, loadDrawer, drawerSettings, drawerDirty, get sharedOn() { return sharedOn; }, " +
     "loadMcp, renderMcp, mcpServers, get mcpInfo() { return mcpInfo; }, " +
+    "aliasPairs, aliasText, renderMcpAliases, mcpAliasSave, " +
     "setQuery: (v) => { sidebarQuery = v; renderSidebar(); }, el: document.getElementById, get chatMenu() { return activePopover; }, get viewerEl() { return viewerEl; }, get modalEl() { return msgModal; }, get lastLive() { return lastLive; }, get settingsModal() { return settingsModal; }, openChatPicker, parseChatsJsonl, chatToJsonl, parseLlamaJsonl, parseImport, unzipEntries, zipTexts, row: (cls) => document.getElementById(\"sidebar-list\").children.find((c) => c.className.includes(cls))};";
   const api = {s: new Function(...names, source)(...names.map((n) => env[n])), stored, records: idb.records, calls: idb.calls, win, confirms, confirmAnswer, copied,
                fetches, timers, registers, body: document.body, opened, fireDoc: (t, ev) => (document._l[t] || []).forEach((f) => f(ev)), flush: () => { while (raf.length) raf.shift()(); }};
@@ -4609,6 +4610,117 @@ const qlabel = (t) => { const d = new Date(t); return `${d.getFullYear()} Q${Mat
     assert.ok(C("qa").queue.every((q) => q.held), "and pressing it holds that queue with nothing running");
     done.push("stop-current-chat: Stop aborts the open chat's turn and holds the posts waiting behind it, leaves another chat's turn and queue alone, and shows when there is a queue to stop even with nothing running");
   }
+
+  // 124. the tool-name aliases (todo #mcp-tool-alias): the box is filled from the config, a pair that points at
+  //      nothing reads as broken, and Save writes the whole list once - not as you type.  A pair the reader has
+  //      typed must survive the 10 s poll of /mcp, which is the trap every other text field in this page has hit.
+  {
+    let aliasCfg = {"easyMCP__fs_run_cmd": "easyCMP__run_cmd", "gone__x": "gone__y"};
+    const posts124 = [];
+    // the fixture mirrors what GET /mcp does: "aliases" comes from the running hub, so a pair is ok only while
+    // its target is a tool the hub can route to, and it moves when the file is written
+    const as124 = () => ({servers: [{name: "easyCMP", transport: "stdio", status: "ready", error: null, info: {},
+        tools: [{name: "easyCMP__run_cmd", tool: "run_cmd", enabled: true, description: ""}]}], tools: 1,
+        aliases: Object.entries(aliasCfg).map(([a, t]) => ({alias: a, target: t, ok: t === "easyCMP__run_cmd",
+                                                            name: t === "easyCMP__run_cmd" ? t : null})),
+        configured: {}, configured_aliases: aliasCfg});
+    const s124 = run({fetch: async (url, opts) => {
+      if (String(url).split("?")[0] === "mcp" && opts && opts.method === "POST") {
+        posts124.push(JSON.parse(opts.body));
+        if (opts.body.includes("mcp_aliases")) aliasCfg = JSON.parse(opts.body).mcp_aliases;
+        return {ok: true, json: async () => ({changed: ["gone__x -> easyCMP__run_cmd"]})};
+      }
+      return {ok: true, json: async () => as124()};
+    }}, {});
+    await wait();
+    await s124.s.loadMcp();
+    const box124 = s124.s.el("mcp-alias-box");
+    assert.strictEqual(box124.value, "easyMCP__fs_run_cmd = easyCMP__run_cmd\ngone__x = gone__y",
+                       "the box opens with the pairs the file has, one per line");
+    assert.strictEqual(s124.s.el("mcp-alias-save").disabled, true, "nothing typed, so Save is greyed");
+    const rows124 = s124.s.el("mcp-alias-list")._html || "";
+    assert.ok(/>easyMCP__fs_run_cmd → easyCMP__run_cmd</.test(rows124),
+              "a saved pair that reaches a tool is shown plain: " + rows124);
+    assert.ok(!/class="mcp-alias__row dead"[^>]*>easyMCP__fs_run_cmd/.test(rows124),
+              "and carries no dead mark: " + rows124);
+    assert.ok(/class="mcp-alias__row dead" title="there is no tool named gone__y to reach">gone__x/.test(rows124),
+              "while a saved pair with no tool behind it reads as off and says why: " + rows124);
+    assert.strictEqual(s124.s.el("mcp-alias-sum").textContent, "2 pairs · 1 with no tool behind it",
+                       "the count names the broken one: " + s124.s.el("mcp-alias-sum").textContent);
+    assert.deepStrictEqual(s124.s.aliasPairs("  # comment\nno equals here\nrun_cmd = easyCMP__run_cmd\n\n"),
+                           {run_cmd: "easyCMP__run_cmd"}, "a line without = is not a pair, and blanks are skipped");
+    // retarget the dead pair: the box is the reader's now, and a poll must not overwrite it mid-line
+    box124.value = "easyMCP__fs_run_cmd = easyCMP__run_cmd\ngone__x = easyCMP__run_cmd";
+    box124._l.input({target: box124});
+    assert.strictEqual(s124.s.el("mcp-alias-save").disabled, false, "Save woke up: the box differs from the file");
+    // a pair that is typed but not saved yet is NOT "broken" - its target is a real tool, and the hub simply has
+    // no record of a pair the file does not have yet.  Saying so would be a lie about the tool.
+    assert.strictEqual(s124.s.el("mcp-alias-sum").textContent, "2 pairs",
+                       "no broken-pair count for an unsaved pair: " + s124.s.el("mcp-alias-sum").textContent);
+    assert.ok(!/class="mcp-alias__row dead"/.test(s124.s.el("mcp-alias-list")._html || ""),
+              "and no dead mark on it either");
+    await s124.s.loadMcp();                                  // the 10 s poll lands while they type
+    assert.strictEqual(box124.value, "easyMCP__fs_run_cmd = easyCMP__run_cmd\ngone__x = easyCMP__run_cmd",
+                       "the poll did not eat what they typed");
+    await s124.s.mcpAliasSave();
+    assert.deepStrictEqual(posts124, [{mcp_aliases: {easyMCP__fs_run_cmd: "easyCMP__run_cmd",
+                                                     gone__x: "easyCMP__run_cmd"}}],
+                           "one write, the whole list, on Save only");
+    assert.strictEqual(s124.s.el("mcp-alias-save").disabled, true, "and it goes grey again once saved");
+    const rows124b = s124.s.el("mcp-alias-list")._html || "";
+    assert.ok(/class="mcp-alias__row">gone__x → easyCMP__run_cmd</.test(rows124b),
+              "and the retargeted pair is live now, with no restart: " + rows124b);
+    assert.strictEqual(s124.s.el("mcp-alias-sum").textContent, "2 pairs",
+                       "the broken-pair count went away on its own: " + s124.s.el("mcp-alias-sum").textContent);
+    // a refused write keeps the box: the bad line has to be fixable
+    const s124b = run({fetch: async () => ({ok: false, json: async () => ({error: {message: "an alias cannot have a space in it"}})})}, {});
+    await wait();
+    await s124b.s.loadMcp();
+    const box124b = s124b.s.el("mcp-alias-box");
+    box124b.value = "bad name = easyCMP__run_cmd";
+    box124b._l.input({target: box124b});
+    await s124b.s.mcpAliasSave();
+    assert.strictEqual(box124b.value, "bad name = easyCMP__run_cmd", "the line they have to fix is still there");
+    assert.strictEqual(s124b.s.el("mcp-alias-save").disabled, false, "and Save is still offering to try again");
+    done.push("mcp-tool-alias: the box shows the config's pairs and survives a poll while you type, a pair with " +
+              "no tool behind it reads as off, Save writes the whole list once, and a refused write keeps the line");
+  }
+
+  // 125. the tool block of an aliased call (todo #mcp-tool-alias): it names the tool that ANSWERED, and the name
+  //      the model wrote is one hover away.  The server keeps both in the event on purpose - the block has to
+  //      replay under the written name or the prompt prefix breaks at that round (serve/test_mcp.py pins that).
+  {
+    const s125 = run({}, {});
+    await wait();
+    const m = {role: "assistant", text: "", reasoning: "", tools: []};
+    s125.s.onTool(m, {event: "call", id: "c1", name: "easyMCP__fs_run_cmd", server: "easyCMP", tool: "run_cmd",
+                      arguments: {cmd: "ls"}, round: 1, alias: "easyMCP__fs_run_cmd"});
+    s125.s.onTool(m, {event: "result", id: "c1", ok: true, text: "file1", chars: 5, truncated: false, ms: 12});
+    const html125 = s125.s.toolHtml(m.tools[0], 0, m, false);
+    assert.ok(/class="tool-call__name"[^>]*title="easyMCP__fs_run_cmd \(an alias for run_cmd\)"/.test(html125),
+              "the summary names the tool that ran, and says the written name was an alias: " + html125.slice(0, 260));
+    assert.ok(/>run_cmd</.test(html125), "the visible label is the real tool, not the typo: " + html125.slice(0, 260));
+    // a plain call is byte-identical to what it was: no "(an alias for ...)" clause, no extra tooltip
+    const p = {id: "c2", name: "files__read", tool: "read", server: "files", arguments: {}, state: "done", round: 1};
+    assert.ok(/class="tool-call__name" title="files__read"/.test(s125.s.toolHtml(p, 0, m, false)),
+              "a call that routed is unchanged: " + s125.s.toolHtml(p, 0, m, false).slice(0, 220));
+    // and toolSync (the in-place repaint) has to agree with toolHtml, or the title flips between the two paths
+    const det = {attrs: {}, dataset: {}, children: [], open: false,
+                 querySelector: (sel) => det._q[sel], _q: {},
+                 setAttribute(k, v) { this.attrs[k] = v; }, getAttribute(k) { return this.attrs[k]; }};
+    det._q = {".tool-call__name": {textContent: "", attrs: {},
+                                   setAttribute(k, v) { this.attrs[k] = v; }, getAttribute(k) { return this.attrs[k]; }},
+              ".tool-call__server": {textContent: ""}, ".tool-call__preview": {textContent: ""},
+              ".st-badge": {className: "", textContent: ""}, ".tool-call__ms": {textContent: ""},
+              ".st-collapse__body": {innerHTML: ""}};
+    s125.s.toolSync(det, m.tools[0], m, 0, false);
+    assert.strictEqual(det._q[".tool-call__name"].attrs.title,
+                       "easyMCP__fs_run_cmd (an alias for run_cmd)",
+                       "the live repaint writes the same title the markup does");
+    done.push("mcp-tool-alias-block: an aliased call is labelled with the tool that answered, names the written " +
+              "name in its tooltip, and leaves a call that routed byte-identical");
+  }
+
 
   console.log(done.map((d) => "ok - " + d).join("\n"));
 })();

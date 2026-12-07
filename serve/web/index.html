@@ -195,6 +195,19 @@
           <span class="muted small" id="mcp-set-sum"></span>
           <button class="st-btn st-btn--secondary mcp-card__add" id="mcp-set-add" type="button">Add server</button></div>
         <div class="mcp-list" id="mcp-set-list"></div>
+        <!-- todo #mcp-tool-alias: an alias is tried only for a name that routes to nothing, so it can never
+             hide a real tool. -->
+        <div class="mcp-alias" id="mcp-alias">
+          <div class="req-head"><span class="card-title">Tool name aliases</span>
+            <span class="muted small" id="mcp-alias-sum"></span></div>
+          <p class="muted small">One per line: <code>a name the model writes = the tool it means</code>. Used only
+            when that name matches no tool, so it can never hide one.</p>
+          <textarea class="st-input" id="mcp-alias-box" rows="4" spellcheck="false"
+            aria-label="Tool name aliases, one per line"
+            placeholder="easyMCP__fs_run_cmd = easyCMP__run_cmd"></textarea>
+          <div class="mcp-alias__list" id="mcp-alias-list"></div>
+          <div class="cfg-actions"><button class="st-btn st-btn--primary" id="mcp-alias-save" type="button">Save</button></div>
+        </div>
       </div>
       <!-- moved off the Info page (todo #settings-page): these were never information about the model -->
       <div class="st-card cfg-card" id="cfg-card" hidden>

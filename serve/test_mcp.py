@@ -280,6 +280,93 @@ class HttpClient(unittest.TestCase):
         self.assertIn("could not reach", self.hub.servers["down"].error)
 
 
+class Aliases(unittest.TestCase):
+    """todo #mcp-tool-alias: a tool name the model writes wrong, repaired by a pair in the run config.  The rule
+    the whole feature rests on is that an alias is tried ONLY for a name that routes to nothing - so a real tool
+    can never be shadowed by one, and no alias is ever named to the model."""
+
+    def setUp(self):
+        self.log = tempfile.NamedTemporaryFile(delete=False, suffix=".jsonl")
+        self.log.close()
+        os.environ["FAKE_MCP_LOG"] = self.log.name
+        self.hub = McpHub({"fake": stdio()}, {"timeout_s": 10, "max_result_chars": 500},
+                          {"easyMCP__fs_run_cmd": "fake__echo", "run_cmd": "fake__add",
+                           "gone__x": "fake__nothere_tool"})
+        self.hub.start(wait=True)
+
+    def tearDown(self):
+        self.hub.close()
+        del os.environ["FAKE_MCP_LOG"]
+        os.unlink(self.log.name)
+
+    def test_a_misspelled_name_reaches_the_tool_it_meant(self):
+        self.hub.routes()
+        r = self.hub.call("easyMCP__fs_run_cmd", {"text": "repaired"})
+        self.assertTrue(r["ok"], r["text"])
+        self.assertEqual(r["text"], "repaired")
+        self.assertEqual(r["tool"], "echo", "and the block names the tool that answered")
+        self.assertEqual(r["alias"], "easyMCP__fs_run_cmd", "and says the alias moved it")
+
+    def test_a_name_missing_the_server_prefix_reaches_it_too(self):
+        # the other slip: the model drops "fake__".  The alias's left side may name one tool alone.
+        self.hub.routes()
+        r = self.hub.call("run_cmd", {"a": 2, "b": 3})
+        self.assertTrue(r["ok"], r["text"])
+        self.assertIn("5", r["text"])
+
+    def test_the_real_name_still_wins_and_is_not_reported_as_an_alias(self):
+        self.hub.routes()
+        r = self.hub.call("fake__echo", {"text": "direct"})
+        self.assertEqual(r["text"], "direct")
+        self.assertNotIn("alias", r, "a call that routes was never an alias case")
+
+    def test_an_alias_cannot_shadow_a_real_tool(self):
+        # the guard, spelled out: point an alias AT a name that exists, and the existing tool still answers.
+        self.hub.aliases["fake__echo"] = "fake__add"
+        self.hub.routes()
+        r = self.hub.call("fake__echo", {"text": "not shadowed"})
+        self.assertEqual(r["text"], "not shadowed", "the real tool, not the alias's target")
+
+    def test_an_alias_whose_target_is_not_a_tool_is_still_the_old_error(self):
+        self.hub.routes()
+        r = self.hub.call("gone__x", {})
+        self.assertFalse(r["ok"])
+        self.assertIn("there is no tool named", r["text"], "no target, so nothing is run and the model is told")
+
+    def test_the_page_sees_the_pairs_and_which_one_is_dead(self):
+        st = self.hub.status()
+        got = {a["alias"]: a for a in st["aliases"]}
+        self.assertEqual(set(got), {"easyMCP__fs_run_cmd", "run_cmd", "gone__x"})
+        self.assertTrue(got["run_cmd"]["ok"])
+        self.assertEqual(got["run_cmd"]["name"], "fake__add")
+        self.assertFalse(got["gone__x"]["ok"], "a pair pointing at nothing is shown as broken, not hidden")
+        self.assertEqual(got["gone__x"]["name"], None)
+
+    def test_an_alias_is_never_offered_to_the_model(self):
+        # the tools block is the first system turn: adding a name to it would cost every conversation a
+        # re-read, and a tool the model sees twice is a tool it can call by either name.
+        names = [t["name"] for t in self.hub.template_tools()]
+        self.assertIn("fake__echo", names)
+        for a in self.hub.aliases:
+            self.assertNotIn(a, names)
+
+    def test_the_pairs_survive_a_config_change(self):
+        self.hub.refresh_aliases({"later__name": "fake__echo"})
+        self.assertEqual(self.hub.aliases, {"later__name": "fake__echo"})
+        self.hub.routes()
+        self.assertEqual(self.hub.call("later__name", {"text": "live"})["text"], "live")
+
+    def test_the_shape_is_checked_at_the_start(self):
+        for bad in ("x", [], {"a": 7}, {"": "fake__echo"}, {"a b": "fake__echo"}, {"a": "a"},
+                    {"  a  ": "a"}, {"x" * 65: "fake__echo"}):
+            with self.subTest(bad=str(bad)), self.assertRaises(SystemExit):
+                hub_from_config({"mcp_servers": {"fake": stdio()}, "mcp_aliases": bad})
+        hub = hub_from_config({"mcp_servers": {"fake": stdio()}, "mcp_aliases": {"run_cmd": "fake__echo"}})
+        self.assertEqual(hub.aliases, {"run_cmd": "fake__echo"})
+        self.assertEqual(mcp_mod.alias_map({"mcp_aliases": {"run_cmd": " fake__echo "}}),
+                         {"run_cmd": "fake__echo"}, "and the names are trimmed")
+
+
 class Config(unittest.TestCase):
     def test_both_spellings_and_the_file(self):
         with tempfile.TemporaryDirectory() as d:
@@ -353,6 +440,59 @@ class LoopFixture(unittest.TestCase):
     @staticmethod
     def chunks(text):
         return [json.loads(line[6:]) for line in text.splitlines() if line.startswith("data: {")]
+
+
+class AliasLoop(LoopFixture):
+    """todo #mcp-tool-alias, in a live chat turn: the model writes the wrong name and the loop runs the right
+    tool.  It has to count as a real tool round, not as an unknown call, or the BAD_CALL_STREAK cap the
+    unknown-name answer relies on would stop a working turn (serve/server.py, run_with_mcp)."""
+
+    def test_a_misspelled_call_runs_and_is_not_counted_as_an_unknown_name(self):
+        self.hub.aliases = {"fake__nothere": "fake__echo"}
+        self.start(call_script("fake__nothere", text="hello from the alias"), PLAIN_ANSWER)
+        code, text = self.post({"strata_mcp": True})
+        self.assertEqual(code, 200, text)
+        mcp = [c["strata_mcp"] for c in self.chunks(text) if "strata_mcp" in c]
+        call = next(m for m in mcp if m["event"] == "call")
+        self.assertEqual(call["name"], "fake__nothere", "the block keeps the name the model wrote")
+        self.assertEqual((call["server"], call["tool"]), ("fake", "echo"), "and names what answered")
+        self.assertEqual(call["alias"], "fake__nothere", "and says an alias moved it")
+        result = next(m for m in mcp if m["event"] == "result")
+        self.assertTrue(result["ok"], result["text"])
+        self.assertEqual(result["text"], "hello from the alias")
+        self.assertEqual(self.svc.totals.get("unknown_tool_calls", 0), 0, "it was not an unknown call")
+        self.assertEqual(len(self.engine.prompts), 2, "the model read the result and answered once more")
+
+    def test_an_aliased_round_breaks_the_bad_call_streak(self):
+        # Five unknown rounds in a row is the cap.  Six unknowns with a real (aliased) round between them is
+        # ordinary agent work, and every one of them gets an answer.  Without the alias counting as a real
+        # round, the last of the six is refused instead - which is what the control below shows.
+        self.hub.settings["max_rounds"] = 9
+        self.hub.aliases = {"fake__nothere2": "fake__echo"}
+        self.start(call_script("fake__nothere", text="a"), call_script("fake__nothere", text="b"),
+                   call_script("fake__nothere", text="c"), call_script("fake__nothere2", text="runs"),
+                   call_script("fake__nothere", text="d"), call_script("fake__nothere", text="e"),
+                   call_script("fake__nothere", text="f"), PLAIN_ANSWER)
+        code, text = self.post({"strata_mcp": True})
+        self.assertEqual(code, 200, text)
+        mcp = [c["strata_mcp"] for c in self.chunks(text) if "strata_mcp" in c]
+        skipped = [m for m in mcp if m["event"] == "result" and m.get("skipped")]
+        self.assertEqual(skipped, [], "the streak reset, so none of the six was refused")
+        ran = [m for m in mcp if m["event"] == "result" and m.get("ok")]
+        self.assertEqual([m["text"] for m in ran], ["runs"], "and the aliased call really executed")
+        self.assertEqual(self.svc.totals.get("unknown_tool_calls"), 6, "all six unknowns counted")
+
+    def test_the_round_goes_back_in_the_history_under_the_name_the_model_wrote(self):
+        # run_with_mcp's round_msg uses c.name, and the page replays the round from the event's name.  If either
+        # switched to the resolved name the two rebuilds would differ at that message, the exact-prefix reuse
+        # would stop matching there, and the chat would re-read everything after it.
+        self.hub.aliases = {"fake__nothere": "fake__echo"}
+        self.start(call_script("fake__nothere", text="the aliased result"), PLAIN_ANSWER)
+        code, text = self.post({"strata_mcp": True})
+        self.assertEqual(code, 200, text)
+        second = self.engine.prompt_text(1)
+        self.assertIn("fake__nothere", second, "the name the model wrote is the one that went back")
+        self.assertIn("the aliased result", second, "beside the result the tool gave")
 
 
 class ToolLoop(LoopFixture):
@@ -1108,7 +1248,8 @@ class NoServers(unittest.TestCase):
         try:
             base = f"http://127.0.0.1:{httpd.server_address[1]}"
             with urllib.request.urlopen(base + "/mcp", timeout=10) as r:
-                self.assertEqual(json.loads(r.read()), {"servers": [], "tools": 0, "configured": {}, "entries": {}})
+                self.assertEqual(json.loads(r.read()), {"servers": [], "tools": 0, "aliases": [], "configured": {},
+                                                        "entries": {}, "configured_aliases": {}})
             req = urllib.request.Request(base + "/v1/chat/completions", data=json.dumps(
                 {"model": "m", "messages": [{"role": "user", "content": "x"}], "strata_mcp": True}).encode(),
                 headers={"Content-Type": "application/json"})

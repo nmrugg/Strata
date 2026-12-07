@@ -329,6 +329,53 @@ class McpApply(unittest.TestCase):
             runconfig.set_mcp({"exe": "x"}, [{"server": "files", "disabled": True}])
 
 
+class McpAliasApply(unittest.TestCase):
+    """runconfig.set_mcp_aliases / mcp_aliases: the tool-name aliases as a block of the run config, every other
+    key left alone (todo #mcp-tool-alias)."""
+
+    def test_a_pair_is_written_and_read_back(self):
+        new, changed, block = runconfig.set_mcp_aliases(CFG, {"easyMCP__fs_run_cmd": "easyCMP__run_cmd"})
+        self.assertEqual(changed, ["easyMCP__fs_run_cmd -> easyCMP__run_cmd (added)"])
+        self.assertEqual(block, {"easyMCP__fs_run_cmd": "easyCMP__run_cmd"})
+        self.assertEqual(new["mcp_aliases"], {"easyMCP__fs_run_cmd": "easyCMP__run_cmd"})
+        self.assertEqual(runconfig.mcp_aliases(new), {"easyMCP__fs_run_cmd": "easyCMP__run_cmd"})
+        for k in ("exe", "args", "sampling", "mcp_servers", "cors_origins", "port", "host", "api_key", "model_name"):
+            self.assertEqual(new[k], CFG[k], k)                    # everything else, exactly as it was
+        self.assertNotIn("mcp_aliases", CFG, "the input dict is left alone")
+
+    def test_targeting_and_removing(self):
+        one, _, _ = runconfig.set_mcp_aliases(CFG, {"run_cmd": "files__run", "fs_read": "files__read"})
+        two, changed, _ = runconfig.set_mcp_aliases(one, {"run_cmd": "files__write"})   # retarget + drop one
+        self.assertEqual(sorted(changed), ["fs_read (removed)",
+                                           "run_cmd -> files__run is now files__write"])
+        self.assertEqual(runconfig.mcp_aliases(two), {"run_cmd": "files__write"})
+        three, changed, _ = runconfig.set_mcp_aliases(two, {})
+        self.assertEqual(changed, ["run_cmd (removed)"])
+        self.assertNotIn("mcp_aliases", three, "an empty list is no block, not an empty one")
+        self.assertEqual(runconfig.mcp_aliases(three), {})
+
+    def test_an_edit_that_changes_nothing_is_not_a_change(self):
+        had = {**CFG, "mcp_aliases": {"a": "files__b"}}
+        new, changed, _ = runconfig.set_mcp_aliases(had, {"a": "files__b"})
+        self.assertEqual(changed, [])
+        self.assertEqual(new, json.loads(json.dumps(had)))
+
+    def test_the_names_are_trimmed_and_checked(self):
+        new, _, block = runconfig.set_mcp_aliases(CFG, {"  run_cmd  ": "  files__run  "})
+        self.assertEqual(block, {"run_cmd": "files__run"})
+        for bad in ({"run_cmd": ""}, {"": "files__run"}, {"a b": "files__run"}, {"files__run": "a b"},
+                    {"x" * 65: "files__run"}, {"files__run": "x" * 65}, {"a": 7}, {7: "a"},
+                    {"a": "a"}, {"  a  ": "a"}, "not an object", ["a=b"], {"a": ["b"]}):
+            with self.subTest(bad=str(bad)), self.assertRaises(ValueError):
+                runconfig.set_mcp_aliases(CFG, bad)
+        self.assertNotIn("mcp_aliases", runconfig.set_mcp_aliases(CFG, {})[0])
+
+    def test_a_block_written_by_hand_is_read_even_when_it_is_not_an_object(self):
+        self.assertEqual(runconfig.mcp_aliases({"mcp_aliases": "run_cmd=files__run"}), {})
+        self.assertEqual(runconfig.mcp_aliases({"mcp_aliases": {"a": 7}}), {"a": "7"},
+                         "read as written; the check happens on the next write, not on a read")
+
+
 class McpHttp(Fixture):
     """POST /mcp - the Monitor's chips and the wrench menu's Apply.  The same guard as /config.  It writes the
     run config AND updates the running hub, so a change is live for conversations that have not chosen their own
@@ -362,6 +409,41 @@ class McpHttp(Fixture):
         self.assertEqual(v["servers"], [])                             # this fixture has no hub at all
         self.assertEqual(v["configured"], {"files": {"disabled": True, "disabled_tools": []}})
 
+    def test_an_alias_pair_writes_the_file_and_nothing_else(self):
+        # todo #mcp-tool-alias: an alias is a block of the run config, written the same way as a switch, and it
+        # costs no conversation anything - no tool is named to the model under an alias, so no tools block moves.
+        status, v = self.post({"mcp_aliases": {"easyMCP__fs_run_cmd": "easyCMP__run_cmd"}})
+        self.assertEqual(status, 200, v)
+        self.assertEqual(v["changed"], ["easyMCP__fs_run_cmd -> easyCMP__run_cmd (added)"])
+        self.assertEqual(v["reloads"], [], "an alias re-reads nothing")
+        cfg = self.saved()
+        self.assertEqual(cfg["mcp_aliases"], {"easyMCP__fs_run_cmd": "easyCMP__run_cmd"})
+        for k in ("exe", "args", "sampling", "mcp_servers", "cors_origins", "port", "host", "api_key"):
+            self.assertEqual(cfg[k], CFG[k], k)
+        self.assertEqual(json.loads((self.path.parent / "strata-q2_0.json.bak").read_text(encoding="utf-8")), CFG)
+
+    def test_the_page_can_read_the_aliases_back_with_no_hub(self):
+        self.post({"mcp_aliases": {"run_cmd": "files__run"}})
+        status, v = self.call("GET")
+        self.assertEqual(status, 200, v)
+        self.assertEqual(v["configured_aliases"], {"run_cmd": "files__run"},
+                         "the form shows what the file says, hub or no hub")
+        self.assertEqual(v["aliases"], [], "and the live view has nothing to say about them")
+
+    def test_a_bad_alias_is_a_400_and_writes_nothing(self):
+        before = self.path.read_bytes()
+        for body in ({"mcp_aliases": "run_cmd=files__run"}, {"mcp_aliases": {"run_cmd": ""}},
+                     {"mcp_aliases": {"a b": "files__run"}}, {"mcp_aliases": {"a": "a"}},
+                     {"mcp_aliases": {"x" * 65: "files__run"}}):
+            status, b = self.post(body)
+            self.assertEqual(status, 400, (body, b))
+        self.assertEqual(self.path.read_bytes(), before)
+
+    def test_an_empty_body_is_a_400(self):
+        before = self.path.read_bytes()
+        self.assertEqual(self.post({})[0], 400, "a body naming neither switches nor aliases is a caller bug")
+        self.assertEqual(self.path.read_bytes(), before)
+
     def test_the_same_guard_as_the_config_view(self):
         before = self.path.read_bytes()
         self.assertEqual(self.call("POST", {"mcp": [{"server": "files", "disabled": True}]},
@@ -372,7 +454,6 @@ class McpHttp(Fixture):
         self.assertEqual(self.path.read_bytes(), before)               # nothing written
 
     def test_a_whole_server_change_needs_the_hub(self):
-        # the Apply button sends {"server": ..., "tools": [...]}.  The tool names come from the running hub, and
         # this fixture has none - so the change is refused rather than guessing at an empty list, which would
         # have switched every tool of that server off.
         before = self.path.read_bytes()
@@ -398,6 +479,42 @@ class McpHttp(Fixture):
         status, v = self.post({"mcp": [{"server": "files"}]})
         self.assertEqual(status, 400, v)
         self.assertIn('"disabled", "tool", "tools", "add", "edit" or "remove"', v["error"]["message"])
+
+    def test_an_alias_written_at_runtime_is_live_on_the_running_hub(self):
+        # todo #mcp-tool-alias: the same no-restart rule the switches follow (todo #mcp-live-toggles).  A pair
+        # saved while Strata runs must resolve on the next call, and the page must see it reach the tool.
+        self.post({"mcp": [{"server": "fake", "add": {"command": sys.executable, "args": [FAKE]}}]})
+        self.svc.mcp.wait(10)
+        self.assertIn("fake__echo", self.svc.mcp.routes())
+        status, v = self.post({"mcp_aliases": {"easyMCP__fs_echo": "fake__echo"}})
+        self.assertEqual(status, 200, v)
+        self.assertEqual(v["changed"], ["easyMCP__fs_echo -> fake__echo (added)"])
+        self.assertEqual(v["live"], ["alias easyMCP__fs_echo -> fake__echo (added)"],
+                         "and the answer says the hub took it, not just the file")
+        self.assertEqual(self.svc.mcp.aliases, {"easyMCP__fs_echo": "fake__echo"})
+        self.assertEqual(self.svc.mcp.resolve("easyMCP__fs_echo")[:2], (self.svc.mcp.servers["fake"], "echo"))
+        got = self.call("GET")[1]
+        row = {a["alias"]: a for a in got["aliases"]}
+        self.assertTrue(row["easyMCP__fs_echo"]["ok"], "the page can see the pair reaches a tool")
+        self.assertEqual(got["configured_aliases"], {"easyMCP__fs_echo": "fake__echo"})
+        # and it is the hub that answers, end to end, with no restart in between
+        r = self.svc.mcp.call("easyMCP__fs_echo", {"text": "without a restart"})
+        self.assertTrue(r["ok"], r["text"])
+        self.assertEqual((r["text"], r["alias"]), ("without a restart", "easyMCP__fs_echo"))
+        back, v2 = self.post({"mcp_aliases": {}})
+        self.assertEqual(back, 200, v2)
+        self.assertEqual(self.svc.mcp.aliases, {}, "and clearing the box clears the hub")
+        self.svc.mcp.close()
+
+    def test_an_aliases_only_write_starts_no_hub_when_the_config_has_no_servers(self):
+        # the aliases of a config with no MCP servers are a block of the file like any other.  Starting a hub
+        # for them would run whatever the file names - which is what the live switch rule keeps a page from doing.
+        cfg = {k: v for k, v in CFG.items() if k != "mcp_servers"}
+        self.path.write_text(json.dumps(cfg, indent=1), encoding="utf-8")
+        status, v = self.post({"mcp_aliases": {"run_cmd": "files__run"}})
+        self.assertEqual(status, 200, v)
+        self.assertEqual(self.saved()["mcp_aliases"], {"run_cmd": "files__run"})
+        self.assertIsNone(self.svc.mcp, "and nothing was started")
 
     def test_adding_a_server_writes_the_file_and_starts_it(self):
         # this fixture has no hub at all: adding the first server has to start one, or the change would sit in
@@ -488,7 +605,7 @@ class McpHttp(Fixture):
 
     def test_the_page_has_the_chips(self):
         js = (ROOT / "serve" / "web" / "app.js").read_text(encoding="utf-8")
-        self.assertIn('fetch("mcp", {method: "POST", headers: headers(true), body: JSON.stringify({mcp: changes})})', js)
+        self.assertIn('fetch("mcp", {method: "POST", headers: headers(true), body: JSON.stringify(body)})', js)
         self.assertIn('data-mcp-server', js)
         self.assertIn('data-mcp-tool', js)
         self.assertIn('data-mcp-toggle', js)
@@ -496,11 +613,14 @@ class McpHttp(Fixture):
         # change through the SAME function, and there is no per-conversation tool list anywhere
         # one write path for both views, and an Undo that sends the whole baseline back at once
         self.assertIn("async function mcpPostAll(changes, label)", js)
+        # ...which is a thin wrapper over that one path, so an alias write goes through it too
+        # (todo #mcp-tool-alias); {mcp: [...]} carries many changes at once
+        self.assertIn("async function mcpWrite(body, label)", js)
+        self.assertIn('async function mcpPostAll(changes, label) { await mcpWrite({mcp: changes}, label); }', js)
         self.assertIn("async function mcpUndo()", js)
         self.assertIn("function mcpSnapshot()", js)
         self.assertEqual(js.count("mcpPost("), 2)                 # one call in each view
         self.assertEqual(js.count('fetch("mcp", {method: "POST"'), 1)   # one fetch for every write
-        self.assertIn('body: JSON.stringify({mcp: changes})', js)  # and it can carry many changes at once
         for gone in ("mcpFrozen", "chatToolsFor", "mcpDefault", "mcpSent", "updateMcpDot", "mcp-dot",
                      "data-mcp-unfreeze", "strata_mcp_tools = "):
             self.assertNotIn(gone, js)

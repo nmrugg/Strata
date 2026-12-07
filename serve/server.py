@@ -58,7 +58,7 @@ sys.path.insert(0, str(ROOT))   # run as a script (run-<model>.bat) as well as a
 from serve.frontend import (THINK_END, ChatTemplate, Event, OutputParser, anthropic_to_messages,  # noqa: E402
                             forced_call, images_of, literal_tags, mark_think_literals, openai_to_messages,
                             tool_choice_of, unmark_think_literals)
-from serve.mcp import McpCancelled, McpHub, hub_from_config, servers_from, settings_from  # noqa: E402
+from serve.mcp import McpCancelled, McpHub, alias_map, hub_from_config, servers_from, settings_from  # noqa: E402
 from serve import runconfig  # noqa: E402
 from serve import logit_bias as bias_api  # noqa: E402
 from serve.winjob import contain  # noqa: E402
@@ -4689,6 +4689,11 @@ def run_with_mcp(svc: Service, hub, messages, tools, kw, ids, thinking, max_new,
     # the names this request brought itself, which the client answers, as distinct from names NOBODY declared -
     # see the unknown-call notice below (item unread-call-recovery)
     own_names = {t.get("name") for t in (tools or []) if isinstance(t, dict)}
+    # Can this turn ANSWER a call to `name`?  Either it is one of the MCP tools the request was offered, or the
+    # hub resolves it - which today means an alias matched and its target routes (todo #mcp-tool-alias).  A tool
+    # the request brought itself is never answered here: the client answers it and the turn ends as always.
+    def routed(name: str) -> bool:
+        return name in mcp_names or bool(hub.resolve(name, frozen)[0])
     unknown_calls, unknown_names, unknown_rounds = 0, set(), 0
     cut_calls, cut_rounds, cut_answered = 0, 0, 0   # opened and never finished: counted, streak, and how many got an answer
     handle = object()          # this generator: the key its running calls are tracked under, for /metrics
@@ -4711,7 +4716,12 @@ def run_with_mcp(svc: Service, hub, messages, tools, kw, ids, thinking, max_new,
                     if ev.kind == "tool_start":          # the model has started writing a call: say so at once
                         yield "mcp", {"event": "start", "id": ev.call.id, "name": ev.call.name}
                     elif ev.kind == "tool_call":
-                        if ev.call.name in mcp_names:
+                        # todo #mcp-tool-alias: a name that is not in the offered list may still be one the hub can
+                        # answer, through an alias.  Classify it by the resolved name, not the written one, so an
+                        # aliased call runs as a real MCP call - counted, announced with its round, and NOT added
+                        # to the unknown-name streak the BAD_CALL_STREAK cap exists to stop.  resolve() only ever
+                        # answers for a name that routes to nothing, so a real tool is unaffected.
+                        if routed(ev.call.name):
                             calls.append(ev.call)
                             answered.append(ev.call)
                         else:
@@ -4789,9 +4799,14 @@ def run_with_mcp(svc: Service, hub, messages, tools, kw, ids, thinking, max_new,
         rounds += 1
         results = []
         for c in calls:
-            s, tool = hub.routes().get(c.name, (None, c.name))
+            # The block names the server and tool that ANSWER, which for an aliased call is not the name the model
+            # wrote (todo #mcp-tool-alias).  `name` stays what the model wrote on purpose: the page replays the
+            # round from it, and run_with_mcp's own round_msg below uses c.name too - if the two disagreed, the
+            # prompt prefix would break at that round and the chat would re-read everything after it.
+            s, tool, alias = hub.resolve(c.name, frozen)
             yield "mcp", {"event": "call", "id": c.id, "name": c.name, "server": s.name if s else None,
-                          "tool": tool, "arguments": c.arguments, "round": rounds}
+                          "tool": tool, "arguments": c.arguments, "round": rounds,
+                          **({"alias": alias} if alias else {})}
             if c.id in prepared:
                 # cut off, so: not run.  The note is both what the model is told and what the block on screen
                 # shows, so there is one story about what happened rather than two.
@@ -4873,8 +4888,9 @@ def run_with_mcp(svc: Service, hub, messages, tools, kw, ids, thinking, max_new,
         # "not run" and no answer at all, which is the death this item exists to remove.  A round that ran a
         # real tool breaks the streak; a model inventing names back to back still stops after two.
         # A round that ran a real tool breaks the streak.  The prepared ones do not count: a cut-off call to a
-        # real tool would otherwise reset the counter that exists to stop cut-off calls.
-        if any(c.name in mcp_names and c.id not in prepared for c in calls):
+        # real tool would otherwise reset the counter that exists to stop cut-off calls.  `routed` rather than
+        # `in mcp_names`, so an aliased call - which DID run a real tool - breaks it too (todo #mcp-tool-alias).
+        if any(routed(c.name) and c.id not in prepared for c in calls):
             unknown_rounds = cut_rounds = 0
         try:
             ids, thinking, max_new = svc.prepare(messages, tools, kw, max_req, cancel=cancel)
@@ -6000,7 +6016,11 @@ def make_handler(svc: Service):
             so a conversation whose list changed reads its history again on its next message - the page says so
             where the switches are (todo #mcp-server-toggle, #tool-exclude, #mcp-chat-picker).
             A change that turns out to be a no-op answers 200 with changed: []: two views of one switch can send
-            the same click twice, and a 400 there broke the card."""
+            the same click twice, and a 400 there broke the card.
+
+            The body carries "mcp" (the server and tool switches) and/or "mcp_aliases" (the tool-name aliases,
+            todo #mcp-tool-alias).  Aliases cost nothing in the prompt: they never name a tool to the model, so
+            they change no conversation's tools block and need no re-read and no reload."""
             body = self._body()
             if not self._own_page("the MCP servers can be changed"):
                 return
@@ -6009,11 +6029,24 @@ def make_handler(svc: Service):
                 return
             try:
                 req = json.loads(body or b"{}")
+                if not isinstance(req, dict) or not any(k in req for k in ("mcp", "mcp_aliases")):
+                    raise ValueError('send {"mcp": [...]} and/or {"mcp_aliases": {"name": "tool", ...}}')
                 with svc.config_lock:
                     cfg = runconfig.load(svc.config_path)
-                    # a whole-server change needs the tool names, and only the running hub has them
-                    known = {s.name: [t["name"] for t in s.tools] for s in svc.mcp.servers.values()} if svc.mcp else None
-                    new, changed = runconfig.set_mcp(cfg, req.get("mcp") if isinstance(req, dict) else None, known)
+                    changed: list[str] = []
+                    alias_changed: list[str] = []
+                    server_changed: list[str] = []
+                    new = cfg
+                    alias_block = None
+                    if "mcp_aliases" in req:
+                        new, alias_changed, alias_block = runconfig.set_mcp_aliases(cfg, req["mcp_aliases"])
+                        changed += alias_changed
+                    if "mcp" in req:
+                        # a whole-server change needs the tool names, and only the running hub has them
+                        known = {s.name: [t["name"] for t in s.tools]
+                                 for s in svc.mcp.servers.values()} if svc.mcp else None
+                        new, server_changed = runconfig.set_mcp(new, req["mcp"], known)
+                        changed += server_changed
                     bak = runconfig.save(svc.config_path, new) if changed else None
             except ValueError as e:
                 self._json(400, {"error": {"type": "invalid_request_error", "message": str(e)}})
@@ -6032,13 +6065,16 @@ def make_handler(svc: Service):
             # longer be rendered at all: that chat re-reads, and "reloads" tells the page to say so.
             live, reloads = [], []
             block = runconfig.mcp_block(new)[0] or {}
-            if svc.mcp is None and changed and block:
+            # server_changed, not changed: an aliases-only write must not start a hub for servers the file
+            # already had and this server chose not to run (todo #mcp-tool-alias)
+            if svc.mcp is None and server_changed and block:
                 # the first MCP server this config ever had.  A switch has needed no restart since
                 # todo #mcp-live-toggles, so an added server must not be the exception (todo #mcp-server-add).
                 # Every entry was checked by runconfig.set_mcp already, and servers_from drops the ones the config
                 # leaves off, so this cannot start something the file does not ask for.
                 try:
-                    hub = McpHub(servers_from(block, Path(svc.config_path).name), settings_from(new))
+                    hub = McpHub(servers_from(block, Path(svc.config_path).name), settings_from(new),
+                                 alias_map(new))
                 except SystemExit as e:                   # never fatal on a request thread
                     print(f"[strata] the MCP servers are in the file, but the hub could not start: {e}", flush=True)
                 else:
@@ -6047,7 +6083,10 @@ def make_handler(svc: Service):
                     hub.start()
                     atexit.register(hub.close)            # what Strata started ends with it, as at start-up
             if svc.mcp is not None:
-                for ch in req["mcp"]:
+                if alias_block is not None:               # the aliases are the hub's now, live (todo #mcp-tool-alias)
+                    svc.mcp.refresh_aliases(alias_block)
+                    live += [f"alias {ch}" for ch in alias_changed]
+                for ch in req.get("mcp") or []:
                     name = str(ch.get("server") or "")
                     if ch.get("add") is not None or ch.get("edit") is not None:
                         # an added or changed entry is not a toggle: the running server has to be closed and
@@ -6080,7 +6119,7 @@ def make_handler(svc: Service):
                             if off:
                                 reloads.append(name)
             if changed:
-                print(f"[strata] the MCP switches changed {', '.join(changed)} in "
+                print(f"[strata] the MCP changes: {', '.join(changed)} in "
                       f"{Path(svc.config_path).name} (the earlier file: {bak.name}); live, no restart", flush=True)
             self._json(200, {"changed": changed, "configured": runconfig.mcp_state(new),
                              "live": live, "reloads": reloads})
@@ -6795,8 +6834,8 @@ def mcp_answer(svc: Service) -> dict:
     """GET /mcp's answer: the hub's live state, plus "configured" - what the run config says about every MCP
     server, including the ones it turns off.  The hub holds only the enabled ones (serve/mcp.py, servers_from),
     so a server switched off would otherwise vanish from the page and could never be switched back on from it."""
-    out = svc.mcp.status() if svc.mcp else {"servers": [], "tools": 0}
-    out["configured"], out["entries"] = {}, {}
+    out = svc.mcp.status() if svc.mcp else {"servers": [], "tools": 0, "aliases": []}
+    out["configured"], out["entries"], out["configured_aliases"] = {}, {}, {}
     if svc.config_path:
         try:
             cfg = runconfig.load(svc.config_path)
@@ -6804,6 +6843,9 @@ def mcp_answer(svc: Service) -> dict:
             # what the form must show before it writes: the command line that would run here, and the NAMES of
             # any env / header entries, never their values (todo #mcp-server-add)
             out["entries"] = runconfig.mcp_entries(cfg)
+            # the aliases as the FILE has them (todo #mcp-tool-alias): without a hub there is no live view to
+            # read them from, and the page could not show or edit a pair that was set by hand
+            out["configured_aliases"] = runconfig.mcp_aliases(cfg)
         except (OSError, ValueError):
             pass                                    # an unreadable config: the live state is still worth showing
     return out

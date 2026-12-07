@@ -170,6 +170,54 @@ def mcp_entries(cfg: dict) -> dict:
     return out
 
 
+def mcp_aliases(cfg: dict) -> dict:
+    """What the config says about the tool-name aliases (todo #mcp-tool-alias), as written: {"the name the model
+    writes": "the tool it means"}.  {} when the config names none.  Read whole rather than per-server because
+    an alias is not part of a server entry: "run_cmd" -> "easyCMP__run_cmd" says nothing about which server
+    `easyCMP` is, and one pair can point across two of them."""
+    block = cfg.get("mcp_aliases")
+    if not isinstance(block, dict):
+        return {}
+    return {str(a): str(t) for a, t in block.items()}
+
+
+def set_mcp_aliases(cfg: dict, want) -> tuple[dict, list[str], dict]:
+    """The config with its "mcp_aliases" block replaced by `want` ({alias: target}, or None to drop the block);
+    -> (the new config, what changed, the block as it will be written).  Everything else in the file is left
+    exactly as it is, the same rule as apply() and set_mcp.
+
+    Whole-block rather than one pair at a time, like the "tools" form of set_mcp: the page edits the list in a
+    textarea, so a pair it removed has to go, and a diff of pairs would need the page to know which rows it
+    touched.  Checked with mcp.check_aliases before anything is written (the ValueError form; alias_problem's
+    SystemExit would take the request thread down)."""
+    if want is not None and not isinstance(want, dict):
+        raise ValueError('send {"mcp_aliases": {"<name the model writes>": "<the tool it means>", ...}}')
+    cleaned = {}
+    for alias, target in (want or {}).items():
+        # stripped, not dropped when empty: an empty name is what the user left out of a line, and the check
+        # below is what tells them, rather than the pair vanishing quietly.  The key is checked as it arrived:
+        # JSON gives string keys, so anything else is a caller bug, not something to stringify into validity.
+        a = alias.strip() if isinstance(alias, str) else alias
+        t = target.strip() if isinstance(target, str) else target
+        cleaned[a] = t
+    mcp_mod.check_aliases(cleaned, "mcp_aliases")
+    new = json.loads(json.dumps(cfg))
+    had = mcp_aliases(cfg)
+    changed: list[str] = []
+    for a in sorted(set(had) - set(cleaned)):
+        changed.append(f"{a} (removed)")
+    for a in sorted(set(cleaned) - set(had)):
+        changed.append(f"{a} -> {cleaned[a]} (added)")
+    for a in sorted(set(had) & set(cleaned)):
+        if had[a] != cleaned[a]:
+            changed.append(f"{a} -> {had[a]} is now {cleaned[a]}")
+    if cleaned:
+        new["mcp_aliases"] = cleaned
+    else:
+        new.pop("mcp_aliases", None)                    # empty is no block, not an empty one
+    return new, changed, cleaned
+
+
 def _merge_map(name: str, old, sent, what: str) -> dict:
     """env / headers as the form sends them: the map it sends replaces the one in the file, and a value of null
     means keep the value already there - the page is never shown the values (todo #mcp-server-add).  Leaving a
