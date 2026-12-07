@@ -424,14 +424,26 @@ class DriftMarkup(unittest.TestCase):
         return p, p.feed(text) + p.finish()
 
     def test_the_drift_shapes_are_counted_and_named(self):
-        for label, body in (("a function opener with a space", self.SPACE), ("the invoke dialect", self.INVOKE)):
-            with self.subTest(label):
-                p, evs = self.parse(body)
-                self.assertEqual(calls(evs), [], "no call ran - that is the death")
-                self.assertEqual(p.drift, 1, "and the turn now says so")
-                self.assertTrue(p.drift_kinds)
-                self.assertEqual(p.unread + p.abandoned + p.rescued + p.refused, 0,
-                                 "no other counter sees it either: this was the whole blind spot")
+        """Two shapes, two outcomes - and the difference is upstream's, not ours.
+
+        The invoke dialect (``<invoke name="run"><parameter name="cmd">ls</parameter></invoke>``) used to come back
+        as plain text with every counter at zero: the death this item is about.  Upstream's #5969 recovers it now -
+        it arrives as a real call with its arguments intact - so there is nothing left to count, and that is a
+        better answer than any counter.  Asserted as recovered so a future regression is visible.
+
+        The opener with a space (``<function run>``) still drifts.  That one is counted and named."""
+        p, evs = self.parse(self.SPACE)
+        self.assertEqual(calls(evs), [], "no call ran - that is the death")
+        self.assertEqual(p.drift, 1, "and the turn now says so")
+        self.assertTrue(p.drift_kinds)
+        self.assertEqual(p.unread + p.abandoned + p.rescued + p.refused, 0,
+                         "no other counter sees it either: this was the whole blind spot")
+
+        p, evs = self.parse(self.INVOKE)
+        got = [c for c in evs if c.call]
+        self.assertEqual([(c.call.name, c.call.arguments) for c in got], [("run", {"cmd": "ls"})],
+                         "upstream #5969 recovers the invoke dialect as a real call - no death to count")
+        self.assertEqual(p.drift, 0, "and nothing is reported as lost, because nothing was")
 
     def test_a_quoted_example_is_not_counted(self):
         for label, body in (("closed fence", VisibleAnswer.HEAD + "Format:\n```xml\n" + self.CALL_RUN + "\n```\nNot running it."),
@@ -473,6 +485,11 @@ class DriftMarkup(unittest.TestCase):
         self.assertEqual((p.drift, p.empty_args, p.unread), (0, 0, 0))
 
     def test_the_count_does_not_depend_on_how_the_text_arrives(self):
+        """Recovery must not depend on how the text arrives - the same rule the rest of the parser is held to,
+        and the reason this is asserted at every chunk width rather than once.
+
+        The shape is now recovered rather than counted (upstream #5969): the invoke dialect arrives as a real
+        call with its arguments whoever delivered it in pieces."""
         for width in WIDTHS:
             p = OutputParser(thinking=False, tools=self.SCHEMA, recover=True, stream_tools=True)
             i, rnd = 0, random.Random(7)
@@ -480,10 +497,12 @@ class DriftMarkup(unittest.TestCase):
                 k = width or rnd.randint(1, 9)
                 p.feed(self.INVOKE[i:i + k])
                 i += k
-            p.finish()
+            evs = p.finish()
             with self.subTest(width=width):
-                self.assertEqual(p.drift, 1)
-                self.assertIn("the invoke dialect", p.drift_kinds)
+                got = [(c.call.name, c.call.arguments) for c in evs if c.call]
+                self.assertEqual(got, [("run", {"cmd": "ls"})],
+                                 "the same call, whatever the chunk boundaries were")
+                self.assertEqual(p.drift, 0, "nothing lost, so nothing to count")
 
     def test_the_server_logs_the_drift_and_counts_it(self):
         tok = ByteTokenizer()
