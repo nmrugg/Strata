@@ -329,7 +329,7 @@ from serve.frontend import (CALL_END, CALL_START, FUNC_END, FUNC_START, THINK_EN
                             parser_for_template, anthropic_to_messages, anthropic_tools,
                             forced_call, images_of, literal_tags, mark_think_literals, openai_to_messages, require_messages,
                             tool_choice_of, unmark_think_literals, thinking_enabled)
-from serve.mcp import McpCancelled, hub_from_config, resolve_image_results  # noqa: E402
+from serve.mcp import McpCancelled, McpHub, alias_map, hub_from_config, resolve_image_results, servers_from, settings_from  # noqa: E402
 from serve import appendlog  # noqa: E402
 from serve.hy4_flash_pictures import Hy4FlashPictures
 from serve import runconfig  # noqa: E402
@@ -5870,6 +5870,11 @@ class Service:
                 "conv": s.get("conv"),
                 "tok_s_window_s": RATE_WINDOW_S if state == "generating" else None}
         if state == "reading" and progress:
+            # a status dict from before this field exists (and the hand-built ones in tests) falls back to the
+            # request's own first token, so only a pass that deliberately cleared it reads as back in prefill
+            ft = s.get("pass_first_token", s.get("first_token"))
+            if ft is not None and not s.get("first_token"):
+                live["state"] = "reading"
             live["prompt_read"], live["prompt_total"] = progress
             # the engine's PP position counts from token 0, so the prefix it reused is INSIDE it: llama.cpp's rule
             # (see prompt_progress) is to take `cache` out again.  Without the figure here a 700K-token chat that
@@ -6497,6 +6502,8 @@ class Service:
             s["generated"] = n
             if s.get("first_token") is None:
                 s["first_token"] = time.time()
+            if s.get("pass_first_token") is None:
+                s["pass_first_token"] = s["first_token"]
             (self.rate if rate is None else rate).append((time.time(), n))   # the live rate's window (RATE_WINDOW_S)
             for ev in evs:
                 if ev.kind == "reasoning":
@@ -6789,7 +6796,8 @@ class Service:
                             self.terminal_requests[request_id].update(state="waiting", admitted_at=time.time())
                             self._terminal_event_locked(request_id, "admitted")
                         st.update(busy=True, phase="reading the prompt", prompt_tokens=len(ids),
-                                  generated=0, started=time.time(), first_token=None, tool=None, tail="",
+                                  generated=0, started=time.time(), first_token=None, pass_first_token=None,
+                                  tool=None, tail="",
                                   max_tokens=max_new, reasoning_recoveries=0, thinking_budget=budget, conv=conv)
                         if par:
                             self.live_reqs[id(st)] = (st, rate)
@@ -6828,6 +6836,16 @@ class Service:
                             # (STRATA_INKLING_PROMPT_CKPT=0: no pass saves one: for an exactness A/B against an engine that has none)
                             pass_sampling = {**(pass_sampling or {}), KEEP_CKPT_KEY: True}
                         pass_n += 1
+                        if pass_n > 1:
+                            # A recovery pass rewrites the prompt the engine had already read (the recovery
+                            # splices an early token), so nothing is reused and the pass can spend minutes
+                            # reading again - which used to be invisible: the progress line kept printing the
+                            # PREVIOUS pass's token count, frozen, with a rate that decayed as generated/elapsed
+                            # and looked like a hang.  pass_first_token marks the pass; first_token stays the
+                            # request's own, since the latency sample and the done-line rate report that.
+                            with self.status_lock:
+                                st.update(phase="reading the prompt", generated=0, pass_first_token=None,
+                                          prompt_tokens=len(prompt))
                         if emb and self.inkling:
                             self.engine.picture_allow_s = float(getattr(self.embeddings, "inkling_allow", 0.0) or 0.0)   # #7043 (read once by generate)
                         gen = self.engine.generate(prompt, max_new - n, pass_sampling, cancel, embeddings=emb) if emb \
