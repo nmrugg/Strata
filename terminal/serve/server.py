@@ -7326,8 +7326,25 @@ def _debug_req(api, req, messages, tools, max_new, thinking, prompt_tokens):
 
 
 # ------------------------------------------------------------------------------------------------ MCP tool loop
+
+
+# A call the model opened and never finished: what it is told instead of the call being run.  Half a command is
+# exactly the thing that must not execute, and running it with only the parameters that survived is the silent
+# wrong answer this item already documents twice (item unread-call-recovery).
+def cut_call_note(name: str, param: str) -> str:
+    where = f'part-way through the parameter "{param}"' if param else "before finishing any parameter"
+    return (f"error: your call to {name} stopped {where} and was not run - nothing happened. Write the whole "
+            "call again with every parameter closed, or answer without calling it.")
+
+
+# How many rounds in a row a bad call is answered before the turn gives up.  An agent turn is ONE request with
+# thirty tool rounds in it, and three slips across thirty is ordinary work (measured: the third killed a working
+# turn).  A round that ran a real tool resets the streak, so this only bites back-to-back failures.
+BAD_CALL_STREAK = 5
+
+
 def run_with_mcp(svc: Service, hub, messages, tools, kw, ids, thinking, max_new, max_req, sampling, cancel,
-                 mcp_names):
+                 mcp_names, keep_thinking=False, stream_args=False, frozen=False):
     """Service.run with the MCP tools executed here: the model writes a call to an MCP tool, the server runs it, adds
     the call and its result to the conversation and lets the model continue - up to `max_rounds` times.  Yields what
     Service.run yields (text, thinking, the request's own tool calls) plus ("mcp", {...}) for the tool activity, and
@@ -7336,33 +7353,108 @@ def run_with_mcp(svc: Service, hub, messages, tools, kw, ids, thinking, max_new,
 
     `mcp_names`: the MCP tools this request offered; any other call is one of the request's own tools and ends the
     turn as always (the client answers it).  MCP calls written in the same answer are then not run (their results
-    could not reach the model before the client's)."""
+    could not reach the model before the client's).
+
+    `frozen`: the request named its own tool list (strata_mcp_tools, todo #mcp-live-toggles), so a tool the config
+    has since turned off is still routed for THIS request - it is already in that conversation's prompt, and a tool
+    the model can see but cannot call is a broken turn, not a safe one."""
     max_rounds = int(hub.settings["max_rounds"])
     total, rounds, done = 0, 0, None
     finalizing = False
     messages = list(messages)
+    # the conversation this turn belongs to, so /metrics can say which of the page's chats the engine holds.  The
+    # request dict arrives in the parameter named `sampling` (loose name); `max_req` is the max-tokens figure.
+    conv = conv_token(sampling) if isinstance(sampling, dict) else None
+    # the names this request brought itself, which the client answers, as distinct from names NOBODY declared -
+    # see the unknown-call notice at the end (item unread-call-recovery)
+    own_names = {t.get("name") for t in (tools or []) if isinstance(t, dict)}
+
+    # Can this turn ANSWER a call to `name`?  Either it is one of the MCP tools the request was offered, or the hub
+    # resolves it - which today means an alias matched and its target routes (todo #mcp-tool-alias).  A tool the
+    # request brought itself is never answered here: the client answers it and the turn ends as always.
+    def routed(name: str) -> bool:
+        return name in mcp_names or bool(hub.resolve(name, frozen)[0])
+    unknown_calls, unknown_names, unknown_rounds = 0, set(), 0
+    cut_calls, cut_rounds, cut_answered = 0, 0, 0   # opened and never finished: counted, streak, answered
     while True:
-        text, reasoning, calls, own_calls = [], [], [], 0
-        for kind, x in svc.run(ids, thinking, tools, max_new, sampling, cancel, declared_only=True):
+        text, reasoning, calls, unknown, own_calls = [], [], [], [], 0
+        answered = []          # every call this loop answers, in the order the MODEL wrote them
+        cut = []               # (call, the parameter it stopped in): answered below, never run
+        prepared = {}          # id -> the result to give a cut-off call instead of running it
+        for kind, x in svc.run(ids, thinking, tools, max_new, sampling, cancel, declared_only=True, conv=conv):
             if kind == "done":
                 done = x
                 continue
             if kind == "event":
                 ev: Event = x
-                if ev.call is not None and ev.call.name in mcp_names:
+                # A call the SERVER answers: an MCP tool the hub offers, or a name nobody offers at all - the hub's
+                # own answer for that is "there is no tool named X", which is exactly what the model needs to see
+                # in order to pick the one it meant (item unread-call-recovery).
+                if ev.call is not None and (ev.call.name in mcp_names or ev.call.name not in own_names):
                     if ev.kind == "tool_start":          # the model has started writing a call: say so at once
                         yield "mcp", {"event": "start", "id": ev.call.id, "name": ev.call.name}
                     elif ev.kind == "tool_call":
-                        calls.append(ev.call)
-                    continue                             # its argument pieces are not streamed to the client
+                        # a name not in the offered list may still be one the hub can answer, through an alias.
+                        # Classify by the RESOLVED name so an aliased call runs as a real MCP call and is NOT added
+                        # to the unknown-name streak the BAD_CALL_STREAK cap exists to stop.
+                        if routed(ev.call.name):
+                            calls.append(ev.call)
+                            answered.append(ev.call)
+                        else:
+                            unknown.append(ev.call)      # answered below, or skipped if the cap is reached
+                            answered.append(ev.call)     # ... in the model's order either way, see the join below
+                            unknown_calls += 1           # counted either way - see the notice at the end
+                            unknown_names.add(ev.call.name)
+                    elif ev.kind == "tool_cut":
+                        # opened and never closed.  The parser hands it whole (name, the parameters that did close,
+                        # and the one it stopped inside) because running a half-written call is the one thing that
+                        # must never happen - a truncated command would still execute.
+                        cut.append((ev.call, ev.text))
+                        cut_calls += 1
+                    elif stream_args and ev.kind == "tool_args":
+                        # the call's raw JSON as it is written, so the page can show what the model is typing
+                        # instead of "(being written)".  Only for requests that asked (strata_mcp_args).
+                        yield "mcp", {"event": "args", "id": ev.call.id, "text": ev.text}
+                    continue                             # the argument pieces stay off the ordinary stream
                 if ev.kind == "tool_call":
-                    own_calls += 1
+                    own_calls += 1                # the client's own tool: it answers, and the turn ends as before
                 elif ev.kind == "content":
                     text.append(ev.text)
                 elif ev.kind == "reasoning":
                     reasoning.append(ev.text)
             yield kind, x
         total += done["completion_tokens"]
+        if unknown and not own_calls and done["finish"] == "stop" and not cancel.is_set() \
+                and unknown_rounds < BAD_CALL_STREAK:
+            # answer it: the hub has no server behind the name, so the result is its own error text and the model
+            # gets a turn to pick the tool it meant (item unread-call-recovery).  BAD_CALL_STREAK rounds IN A ROW.
+            unknown_rounds += 1
+            # not `calls + unknown`: the client rebuilds this round from the calls in the order it SAW them
+            # announced, and the template renders the round in list order - so putting every real call first
+            # reorders the history and the engine's exact-prefix reuse stops matching at this round.
+            calls = answered
+        elif unknown:
+            for c in unknown:                    # over the cap, or the client has its own call to answer
+                yield "mcp", {"event": "result", "id": c.id, "ok": False, "skipped": True, "text": "not run",
+                              "chars": 0, "truncated": False, "ms": 0}
+        unknown = []
+        if cut and not own_calls and done["finish"] == "stop" and not cancel.is_set() \
+                and cut_rounds < BAD_CALL_STREAK:
+            # the same treatment for the other death: the model is told its call was cut off and gets another turn
+            # to write it whole.  It joins THIS round last - a call cut off is by definition the last thing the
+            # pass wrote - so the order the client rebuilds is still the order the model wrote.
+            cut_rounds += 1
+            cut_answered += len(cut)
+            for c, param in cut:
+                note = cut_call_note(c.name, param)
+                prepared[c.id] = {"ok": False, "text": note, "chars": len(note), "truncated": False, "ms": 0,
+                                  "images": []}
+                calls.append(c)
+        elif cut:
+            for c, _ in cut:                     # over the cap: the block says so, rather than hanging open
+                yield "mcp", {"event": "result", "id": c.id, "ok": False, "skipped": True, "text": "not run",
+                              "chars": 0, "truncated": False, "ms": 0}
+        cut = []
         run_them = calls and not own_calls and not finalizing and done["finish"] == "stop" and not cancel.is_set()
         if not run_them:
             for c in calls:                              # announced, never run: close them in the client's view
@@ -7372,16 +7464,26 @@ def run_with_mcp(svc: Service, hub, messages, tools, kw, ids, thinking, max_new,
         rounds += 1
         results = []
         for c in calls:
-            s, tool = hub.routes().get(c.name, (None, c.name))
+            s, tool, alias = hub.resolve(c.name, frozen)
+            if c.id in prepared:
+                # cut off, so: not run.  The note is both what the model is told and what the block on screen shows.
+                r = prepared[c.id]
+                print(f"[strata] tool {c.name}: the model stopped part-way through the call; answered with the "
+                      "note, the call was not run", flush=True)
+                results.append(r.get("model_content", r["text"]) if svc.has_vision() else r["text"])
+                yield "mcp", {"event": "result", "id": c.id, "cut": True,
+                              **{k: r[k] for k in ("ok", "text", "chars", "truncated", "ms")}}
+                continue
             yield "mcp", {"event": "call", "id": c.id, "name": c.name, "server": s.name if s else None,
-                          "tool": tool, "arguments": c.arguments, "round": rounds}
+                          "tool": tool, "arguments": c.arguments, "round": rounds,
+                          **({"alias": alias} if alias else {})}
             # The call runs on a thread while this generator keeps yielding heartbeats: they reach the client as
             # keep-alives, which is how a client that went away (the web app's Stop) is noticed during a slow tool.
             box = {}
 
             def work(c=c, box=box):
                 try:
-                    box["r"] = hub.call(c.name, c.arguments, cancel)
+                    box["r"] = hub.call(c.name, c.arguments, cancel, frozen)
                 except McpCancelled:
                     box["cancelled"] = True
             worker = threading.Thread(target=work, daemon=True)
@@ -7410,6 +7512,11 @@ def run_with_mcp(svc: Service, hub, messages, tools, kw, ids, thinking, max_new,
                          **({"reasoning_content": "".join(reasoning).strip()} if reasoning else {}),
                          "tool_calls": [{"function": {"name": c.name, "arguments": c.arguments}} for c in calls]})
         messages += [{"role": "tool", "content": r} for r in results]
+        # The cap counts a STREAK, not the request.  A round that ran a real tool breaks it; the prepared ones do
+        # not count, so a cut-off call to a real tool cannot reset the counter that exists to stop cut-off calls.
+        # `routed` rather than `in mcp_names`, so an aliased call - which DID run a real tool - breaks it too.
+        if any(routed(c.name) and c.id not in prepared for c in calls):
+            unknown_rounds = cut_rounds = 0
         if rounds >= max_rounds:
             finalizing = True
             tools = None
@@ -7425,6 +7532,18 @@ def run_with_mcp(svc: Service, hub, messages, tools, kw, ids, thinking, max_new,
         except ClientGone:                                      # #1999: the client left while a picture was prepared
             done = {**done, "finish": "cancel"}
             break
+    if unknown_calls:
+        # the death this names.  Nothing else counts it: the parser DID read a call, so the turn is not empty and
+        # it is not abandoned, refused, unread or drift.
+        svc.totals["unknown_tool_calls"] = svc.totals.get("unknown_tool_calls", 0) + unknown_calls
+        print(f"[strata] {unknown_calls} call(s) named a tool that neither the request declared nor this server "
+              f"offers: {', '.join(sorted(unknown_names))}. The hub's own answer went back as the result and the "
+              "model got another turn to pick the tool it meant", flush=True)
+    if cut_calls:
+        # counted apart from abandoned_tool_calls, which is the parser's count of the SHAPE: this one says how many
+        # of them the loop answered, so a counter going up while the chat survives is readable in /metrics
+        svc.totals["cut_tool_calls"] = svc.totals.get("cut_tool_calls", 0) + cut_calls
+        svc.totals["cut_tool_calls_answered"] = svc.totals.get("cut_tool_calls_answered", 0) + cut_answered
     yield "done", {**done, "completion_tokens": total, "prompt_tokens": len(ids)}
 
 
