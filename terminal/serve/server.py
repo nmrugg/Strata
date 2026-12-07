@@ -7610,6 +7610,12 @@ def run_with_mcp(svc: Service, hub, messages, tools, kw, ids, thinking, max_new,
         results = []
         for c in calls:
             s, tool, alias = hub.resolve(c.name, frozen)
+            # announced for every call in the round, cut-off ones included: the page opens a block on "start"
+            # and closes it on "call", so skipping it leaves the block hanging open - and the round the page
+            # rebuilds then differs from the round the loop put in the prompt, which is the prefix break.
+            yield "mcp", {"event": "call", "id": c.id, "name": c.name, "server": s.name if s else None,
+                          "tool": tool, "arguments": c.arguments, "round": rounds,
+                          **({"alias": alias} if alias else {})}
             if c.id in prepared:
                 # cut off, so: not run.  The note is both what the model is told and what the block on screen shows.
                 r = prepared[c.id]
@@ -7619,9 +7625,6 @@ def run_with_mcp(svc: Service, hub, messages, tools, kw, ids, thinking, max_new,
                 yield "mcp", {"event": "result", "id": c.id, "cut": True,
                               **{k: r[k] for k in ("ok", "text", "chars", "truncated", "ms")}}
                 continue
-            yield "mcp", {"event": "call", "id": c.id, "name": c.name, "server": s.name if s else None,
-                          "tool": tool, "arguments": c.arguments, "round": rounds,
-                          **({"alias": alias} if alias else {})}
             # The call runs on a thread while this generator keeps yielding heartbeats: they reach the client as
             # keep-alives, which is how a client that went away (the web app's Stop) is noticed during a slow tool.
             box = {}

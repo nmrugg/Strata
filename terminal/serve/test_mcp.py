@@ -1493,7 +1493,9 @@ class UpstreamToolLoopRounds(unittest.TestCase):
         self.assertEqual(code, 200, text)
         cs = self.chunks(text)
         mcp = [c["strata_mcp"] for c in cs if "strata_mcp" in c]
-        self.assertEqual([m["event"] for m in mcp], ["start", "result"], "answered, not left hanging")
+        # start, then the call is announced (the page opens a block on start and closes it on call), then the
+        # answer - so the block is closed with what happened rather than left hanging open
+        self.assertEqual([m["event"] for m in mcp], ["start", "call", "result"], "answered, not left hanging")
         res = mcp[-1]
         self.assertTrue(res.get("cut"), "the block says the call was cut off, not that it failed")
         self.assertFalse(res["ok"])

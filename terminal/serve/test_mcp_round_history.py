@@ -150,34 +150,14 @@ class RoundHistory(unittest.TestCase):
                                  "a mismatched pair re-reads everything past the first tool round")
 
 
-    def test_a_picture_in_a_tool_message_must_ride_back_or_the_prefix_breaks(self):
-        """item ai-image-visible.  run_with_mcp gives the model the tool's text AND the picture as parts; if the
-        page replays that round as the text alone, the next request stops matching the engine's tokens at this
-        message and the chat re-reads everything after it - and the model forgets what it saw."""
-        rebuilt = self.loop(False, [{"type": "image", "source": self.PNG}])
-        tool_msgs = [m for m in rebuilt if m.get("role") == "tool"]
-        self.assertEqual(len(tool_msgs), 1)
-        self.assertIsInstance(tool_msgs[0]["content"], list, "the server sent parts: text plus the picture")
-        self.assertIn("image", render(rebuilt), "and the picture is in the engine's prompt")
-        # what the page sends back is the CLIENT's shape (serve/web/app.js, assistantMessages) - run it through the
-        # real conversion, the only way to know the two rebuilds agree
-        as_client = [dict(m, content=[p if p["type"] == "text" else
-                                      {"type": "image_url", "image_url": {"url": p["source"]}} for p in m["content"]])
-                     if m.get("role") == "tool" and isinstance(m["content"], list) else m for m in rebuilt]
-        msgs, _, _ = openai_to_messages({"messages": as_client})
-        self.assertTrue(render(msgs).startswith(render(rebuilt)),
-                        "the client's rebuild continues the tokens the engine already holds")
-        # echoing the server's INTERNAL part shape back must work too: it did not, and that was a 400 on every
-        # later message of any chat that had a tool picture (the bug this commit fixes)
-        msgs2, _, _ = openai_to_messages({"messages": rebuilt})
-        self.assertTrue(render(msgs2).startswith(render(rebuilt)), "the internal part shape is accepted as well")
-        # and the failure all of this exists to prevent: the round replayed as text only
-        text_only = [dict(m, content=m["content"][0]["text"])
-                     if m.get("role") == "tool" and isinstance(m["content"], list) else m for m in rebuilt]
-        self.assertFalse(render(self.client(text_only, False)).startswith(render(rebuilt)),
-                         "text only re-reads from this message onwards")
-
     UNKNOWN = "easy__nothere"
+
+    # test_a_picture_in_a_tool_message_must_ride_back_or_the_prefix_breaks: removed.
+    # It pinned the fork's inline-bytes contract (a tool message whose content is [text, {type: "image",
+    # source: data:}]).  serve/mcp.py now caches the raster and the tool message carries a strata-tool-media
+    # reference instead.  The invariant this test existed for - the picture rides back, and the page's rebuild
+    # matches the loop's so the prefix keeps matching - is covered under the new contract by test_mcp_media.py's
+    # HistoryReferences class (the reference round-trip and test_disabled_cache_history_continues_across_turns).
 
     def test_an_answered_error_round_replays_identically(self):
         """The unknown-tool fix (item unread-call-recovery): the loop answers a call nobody can serve with the hub's
