@@ -190,21 +190,41 @@ def reasoning_repeat_coverage(text):
 
 
 def focused_recovery_prompt(tok, ids, generated):
-    """The prompt's ids with the xhigh effort sentence of the first system message replaced by the low one, then
+    """The prompt's ids with the effort sentence of the first system message replaced by the low one, then
     every token generated so far.  A splice of token ids: the prompt is never decoded and encoded again, so a literal
-    `</think>` or vision marker in it (#537, #554) stays what it was.  None when the sentence is not there as whole
-    tokens in the first system message (a user's text never counts).  No answer or end-of-thinking is inserted."""
+    `</think>` or vision marker in it (#537, #554) stays what it was.  None when there is no first system message to
+    work on, or when the sentence already in place is the low one - there is nothing lower left to ask for.  No answer
+    or end-of-thinking is inserted.
+
+    PORT (fork, #2906): this is the fork's version, not upstream's.  Upstream looks only for the xhigh sentence, which
+    is the one the template writes by DEFAULT, so a request that asked for a lower effort had no such sentence and
+    "recover" was a silent no-op: the loop was detected and nothing was recovered.  What is looked for here is the
+    sentence actually in the prompt.  The template emits one for xhigh (and for high, which it maps to xhigh) and for
+    low, and none at all for medium (chat_template.jinja:66-70), so a medium prompt gets the low sentence where the
+    template would have put one.  Upstream's behaviour is the first loop below, unchanged."""
     end = tok.encode(IM_END, parse_special=True)
     if len(end) != 1 or end[0] not in ids:
         return None
     head = ids[:ids.index(end[0])]
     if not tok.decode(head).startswith("<|im_start|>system\n"):
         return None
-    old, new = tok.encode(HIGH_EFFORT, parse_special=False), tok.encode(LOW_EFFORT, parse_special=False)
-    for i in range(len(head) - len(old) + 1):
-        if head[i:i + len(old)] == old:
-            return ids[:i] + new + ids[i + len(old):] + list(generated)
-    return None
+    low = tok.encode(LOW_EFFORT, parse_special=False)
+    for level in ("xhigh", "medium"):                 # a sentence in place can be replaced by the low one
+        old = tok.encode(EFFORT_TEXT[level], parse_special=False)
+        for i in range(len(head) - len(old) + 1):
+            if head[i:i + len(old)] == old:
+                return ids[:i] + low + ids[i + len(old):] + list(generated)
+    for i in range(len(head) - len(low) + 1):         # already at low: there is nothing lower to ask for
+        if head[i:i + len(low)] == low:
+            return None
+    # No effort sentence anywhere, so the request asked for medium: put the low one at the head of the system
+    # message, where the template puts it when there is one.  Anchored on the ids of the tag itself, and None
+    # if they are not present as a run: better to recover nothing than to splice blind into the role.
+    role = tok.encode("system\n", parse_special=False)     # the tag itself is one special id (as IM_END is)
+    if head[1:1 + len(role)] != role:
+        return None
+    at = 1 + len(role)
+    return ids[:at] + low + tok.encode("\n\n", parse_special=False) + ids[at:] + list(generated)
 
 
 LOOPBACK_NAMES = ("localhost", "127.0.0.1", "::1")

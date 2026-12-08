@@ -6524,12 +6524,18 @@ class Service:
         with self.status_lock:
             s = dict(self.status if st is None else st)
         el = now - s.get("started", now)
-        if s.get("first_token") is None:
+        # PORT (fork, #2906): the line follows the PASS, not the request.  After a reasoning-loop recovery the
+        # engine re-reads the prompt, and a line still printing the previous pass's frozen token count with a
+        # decaying count/elapsed rate read as a hang.  A status dict from before this field exists (and the
+        # hand-built ones in the tests) falls back to the request's own first token, so only a pass that
+        # deliberately cleared it reads as back in prefill.
+        ft = s.get("pass_first_token", s.get("first_token"))
+        if ft is None:
             pr = getattr(self.engine, "progress", None)   # (position reached, prompt tokens): a reused prefix counts
             done = f"{pr[0]:,} of {pr[1]:,}" if pr and pr[1] else f"{s.get('prompt_tokens', 0):,}"   # as read (#29)
             print(f"[strata] reading the prompt: {done} tokens, {el:.0f} s so far", flush=True)
         else:
-            rate = s["generated"] / max(RATE_MIN_SPAN_S, now - s["first_token"])
+            rate = s["generated"] / max(RATE_MIN_SPAN_S, now - ft)
             # #984: while a thinking budget applies, the thinking line shows it, not the request's max_tokens
             limit = (f"budget {s['thinking_budget']} (max {s.get('max_tokens')})"
                      if s["phase"] == "thinking" and s.get("thinking_budget") else f"max {s.get('max_tokens')}")

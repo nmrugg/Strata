@@ -28,7 +28,9 @@ class FakeSvc:
     def model_for(self, req):
         return "m"
 
-    def run(self, ids, thinking, tools, max_new, req, cancel, force=None, declared_only=False):
+    def run(self, ids, thinking, tools, max_new, req, cancel, force=None, declared_only=False, conv=None):
+        # this double mirrors Service.run, keywords included - conv names the conversation (item
+        # turn-lock-per-conversation), and a double that ignores a real parameter hides signature drift
         for item in self.items:
             if item == "prompt-read":
                 self.read = True
