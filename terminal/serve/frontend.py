@@ -3220,8 +3220,13 @@ class OutputParser:
                 if call is not None:
                     out.append(Event("tool_call", call=call))
             elif self.ss == "function_done":
-                # announced (so the client saw a tool start) and never finished: nothing is delivered for it (#211),
-                # which from the chat looks like the engine died.  Counted, so the server can say so instead.
+                # Upstream's shape first: the call's body was whole at </function> and only the wrapper closer is
+                # missing, so the markup the model wrote IS answer text and goes to the reader (a wrapper followed
+                # by prose is the model talking about the format, not a call it was cut off from).
+                out.append(Event("content", self._track(CALL_START + self.buf)))
+                # ... and the port's addition on top of it, not instead of it: the client already saw tool_start,
+                # so the block it opened has to be closed, and the MCP loop answers the death with a note instead
+                # of leaving the turn silent (#211).  Counted, so the server can say so too.
                 self.abandoned += 1
                 out.append(Event("tool_cut", text=self.sparam or "", call=self.scall))
             elif self.scall is not None:
