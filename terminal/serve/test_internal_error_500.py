@@ -5,13 +5,19 @@ left (ConnectionError) is still re-raised, and an answer already begun is not re
     python -m serve.test_internal_error_500
 """
 import unittest
+from contextlib import nullcontext
 from types import SimpleNamespace
 
 import serve.server as server
 
 
 def handler(raise_this, answer_started=False):
-    svc = SimpleNamespace(begin_request=lambda path, req: None, drop_embeddings=lambda: None, reserve_inference=lambda: True, release_inference=lambda: None)
+    # this double mirrors Service: conversation() is the fork's per-conversation turn lock (item
+    # turn-lock-per-conversation) that the chat routes run inside.  It is a no-op here - what is under test is
+    # what the handler does with the exception the route raises - but a double that leaves a real member out
+    # hides signature drift, so it is named rather than omitted.
+    svc = SimpleNamespace(begin_request=lambda path, req: None, drop_embeddings=lambda: None, reserve_inference=lambda: True, release_inference=lambda: None,
+                          conversation=lambda token: nullcontext())
     H = server.make_handler(svc)
     h = H.__new__(H)
     h.path = "/v1/chat/completions"

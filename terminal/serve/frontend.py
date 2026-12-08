@@ -2312,6 +2312,17 @@ class OutputParser:
         self.pending = []
         return out
 
+    def _tail_closes_fence(self) -> bool:
+        """Would the line still open at the end of the turn close the fence that is open?  _track only does its
+        fence bookkeeping when a NEWLINE completes a line, so an answer that stops at the closing ``` of its last
+        fenced example leaves self.fence set even though the fence did close - and finish() would then read the
+        quoted example inside it as a swallowed act.  Same CommonMark rule as _track: a run of at least as many of
+        the same character as opened it."""
+        if not self.fence:
+            return False
+        s = self.line.lstrip()
+        return len(s) - len(s.lstrip(self.fence[0])) >= len(self.fence)
+
     def _swallowed(self, rest: str, in_fence: bool) -> None:
         """Remember a call opener that the code-quote rule handed back as text while a code fence (not inline
         code) was open (todo #unread-call-instrument).  Nothing is counted yet: an unclosed fence and a quoted
@@ -3159,7 +3170,9 @@ class OutputParser:
         a turn cut by max tokens (or cancelled, or failed) keeps them as reasoning text (#1058)."""
         out = []
         self.finished_in, self.held_at_end = self.state, self.buf[:120]
-        if self._fenced and self.fence:       # the fence never closed: those openers were acts, not examples
+        # the fence never closed: those openers were acts, not examples.  _tail_closes_fence covers the answer
+        # that stops at its last ``` with no newline after it - the fence closed, the line just never finished.
+        if self._fenced and self.fence and not self._tail_closes_fence():
             for raw in self._fenced:          # todo #unread-call-instrument
                 self._unread(raw)
         self._fenced = []
