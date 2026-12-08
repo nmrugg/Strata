@@ -4,37 +4,28 @@
 html, body { height: 100%; }
 body { display: flex; flex-direction: column; overflow: hidden; }
 main { flex: 1; min-height: 0; display: flex; }
-.view { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.view { flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; }
 .view[hidden] { display: none; }
 .muted { color: var(--st-ink-muted); }
 .small { font-size: var(--st-fs-xs); }
 .card-title { font-weight: var(--st-fw-bold); font-size: var(--st-fs-base); color: var(--st-ink); }
 .st-header { position: relative; z-index: 2; flex: none; }
 .st-header .st-tabs { margin-left: var(--st-s-4); }
+#unload-btn { flex: none; height: 32px; padding: 0 12px; min-width: 7.75rem; }
+.st-header--clip #pill-text { display: none; }
 #drawer-close .st-icon { transform: rotate(-90deg); }
 
 /* ---------------------------------------------------------------- chat */
-.view--chat { flex-direction: row; }
-.chat-main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .chat-scroll { flex: 1; min-height: 0; overflow-y: auto; }
-.chat { max-width: 860px; margin: 0 auto; padding: var(--st-s-8) var(--st-s-6) var(--st-s-6); display: flex;
+.chat { max-width: min(100%, 1100px); margin: 0 auto; padding: var(--st-s-8) var(--st-s-6) var(--st-s-6); display: flex;
         flex-direction: column; gap: var(--st-s-6); }
 .chat-empty { margin: 12vh auto 0; text-align: center; }
 .chat-empty__title { font-weight: var(--st-fw-black); font-size: var(--st-fs-display); line-height: var(--st-lh-tight);
                      letter-spacing: -.02em; }
-.chat-empty__sub { margin-top: var(--st-s-3); color: var(--st-ink-muted); }
+.chat-empty__sub { overflow-wrap: anywhere; margin-top: var(--st-s-3); color: var(--st-ink-muted); }
 .st-msg { width: 100%; }
 .st-msg--assistant { align-self: flex-start; }
-.st-msg--assistant .st-bubble { width: 100%; }
-/* A bubble is a flex item in a column that uses align-items: flex-end (components.css:64), so it sizes itself to
-   its content: one very long line inside a <pre> made a user's post wider than the message's 720px, and the page
-   went wide. The assistant bubble was already capped by width:100% above; the user's was not. Cap both, and let
-   min-width:0 actually shrink them below their content - a flex item defaults to min-width:auto, which is what
-   lets content push past a max-width. The code block then scrolls inside itself (components.css:81 already has
-   overflow:auto on .st-code pre). */
-.st-bubble { max-width: 100%; min-width: 0; }
-.st-bubble .st-code { min-width: 0; }
-.st-bubble .st-code pre { max-width: 100%; overflow-x: auto; }
+.st-msg--assistant .st-bubble { width: 100%; overflow-wrap: anywhere; }
 .st-msg--user .st-bubble { white-space: pre-wrap; overflow-wrap: anywhere; }
 .st-bubble > :first-child { margin-top: 0; }
 .st-bubble > :last-child { margin-bottom: 0; }
@@ -49,292 +40,75 @@ main { flex: 1; min-height: 0; display: flex; }
 .st-bubble blockquote { margin: 0 0 var(--st-s-3); padding-left: var(--st-s-3); border-left: 3px solid var(--st-line);
                         color: var(--st-ink-muted); }
 .st-bubble hr { border: 0; border-top: 1px solid var(--st-line); margin: var(--st-s-4) 0; }
-.st-bubble table { border-collapse: collapse; margin: 0 0 var(--st-s-3); font-size: var(--st-fs-md); }
+.st-bubble table { border-collapse: collapse; margin: 0 0 var(--st-s-3); font-size: var(--st-fs-md); display: block; max-width: 100%; overflow-x: auto; }
 .st-bubble th, .st-bubble td { border: 1px solid var(--st-line); padding: 6px 10px; text-align: left; }
-/* A user bubble is painted on the accent (components.css:66), not on --st-surface, so every markdown element
-   above has to re-derive from the bubble's own ink.  Measured on the defaults: code.inline on a user bubble was
-   background #1d2226 with inherited text #052e20 in dark (black on black) and #f7f7f7 with #ffffff in light
-   (white on white); a link was --st-accent-text green on the accent's own green.  Fenced blocks are fine - .st-code
-   carries its own dark palette in both themes (tokens.css:50,81). */
-.st-msg--user .st-bubble h3, .st-msg--user .st-bubble h4 { color: var(--st-accent-ink); }
-.st-msg--user .st-bubble code.inline { background: color-mix(in srgb, var(--st-accent-ink) 14%, transparent);
-                                        border-color: color-mix(in srgb, var(--st-accent-ink) 34%, transparent);
-                                        color: inherit; }
-.st-msg--user .st-bubble blockquote { color: inherit; opacity: .85;
-                                      border-left-color: color-mix(in srgb, var(--st-accent-ink) 40%, transparent); }
-.st-msg--user .st-bubble hr { border-top-color: color-mix(in srgb, var(--st-accent-ink) 40%, transparent); }
-.st-msg--user .st-bubble th, .st-msg--user .st-bubble td {
-                                        border-color: color-mix(in srgb, var(--st-accent-ink) 34%, transparent); }
-.st-msg--user .st-bubble a { color: var(--st-accent-ink); text-decoration: underline; }
 .msg-images { display: flex; flex-wrap: wrap; gap: var(--st-s-2); justify-content: flex-end; }
 .msg-images img { max-width: 220px; max-height: 180px; border-radius: var(--st-r-md); border: 1px solid var(--st-line); }
 .st-msg .st-collapse { width: 100%; }
-/* the thinking blocks are parts of the bubble now (todo #think-per-round), so they need the width the old sibling rule
-   gave them - and their own margin: as a sibling of the bubble the block got the message row's flex gap of
-   6px (components.css:63), and inside the bubble nothing was spacing it from the text that follows.
-   .st-bubble > :first-child / :last-child above trim it at the ends of the bubble. */
-.st-bubble .st-collapse.think { width: 100%; margin: var(--st-s-3) 0; }
-/* the collapsed thinking block previews one line of that run, the same shape as .tool-call__preview, and the
-   preview goes away once the block is open because the text is right there under it */
-.st-collapse.think .think-preview { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis;
-                                     white-space: nowrap; font-size: var(--st-fs-xs); font-weight: 400; }
-.st-collapse.think[open] .think-preview { display: none; }
-/* a message that is only thinking has no box around it (todo #no-placeholder): the element has to exist, because the
-   thinking lives in it now, but its chrome must not */
-.st-bubble.thinking-only { background: none; border: 0; padding: 0; }
 .st-collapse__body.thinking { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 420px; overflow-y: auto; }
-/* settled thinking rendered as markdown: block elements handle spacing, so drop pre-wrap (todo #thinking-markdown) */
-.st-collapse__body.thinking.md { white-space: normal; }
+.st-msg { min-width: 0; }
 .st-msg__meta .st-btn--icon { width: 28px; height: 28px; }
 .st-msg__meta .st-btn--icon .st-icon { width: 16px; height: 16px; }
-/* the context percent on a finished answer's meta line (todo #context-percent): muted like the rest of the
-   line, and cursor:help because the hover title holds the prompt / reused / output breakdown.  [hidden] is set
-   while a turn streams or when there is no usage, and the row is flex, so hide it explicitly. */
-.st-msg__meta .ctx-pct { color: var(--st-ink-muted); cursor: help; white-space: nowrap; }
-.st-msg__meta .ctx-pct[hidden] { display: none; }
-/* the per-message "md" switch in a message's meta row: a text button, since the sprite has no markdown glyph.
-   margin-left:auto puts it at the right end of the row; a user row is already content-width and right-aligned
-   (components.css:64), so there it stays the rightmost item either way */
-.st-msg__meta .st-btn--md { width: auto; min-width: 30px; height: 22px; padding: 0 7px; border-radius: 6px;
-                            margin-left: auto; font: 600 var(--st-fs-xs) var(--st-font-mono); color: var(--st-ink-muted); }
-/* on = the same ink as the rest of that line (You · 02:57 PM, Stopped · 14 tool calls), with a chip behind it;
-   the accent as text was too loud, and on a light chip it was the only green on the row */
-.st-msg__meta .st-btn--md[aria-checked="true"] { background: var(--st-surface-2); }
-/* an answer drawn as plain text: one element, the model's own line breaks kept */
-.st-bubble .md-plain { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; }
-/* the inline edit box (todo #edit-posts): a textarea in place of the bubble, with its own action bar.  Sized
-   like the composer so it reads as "the same kind of box". */
-.msg-edit { display: flex; flex-direction: column; gap: 8px; min-width: 100%; }
-.msg-edit__ta { width: 100%; min-height: 160px; font: var(--st-fs-base)/1.55 var(--st-font); color: var(--st-ink-soft);
-                background: var(--st-surface); border: 1px solid var(--st-line); border-radius: var(--st-r-md);
-                padding: 10px 12px; resize: vertical; box-sizing: border-box; }
-.msg-edit__bar { display: flex; gap: 8px; justify-content: flex-end; }
-/* the "Delete the model's thinking" toggle (option B), on its own line above the buttons */
-.msg-edit__think { display: flex; align-items: center; gap: 6px; font: 500 var(--st-fs-sm) var(--st-font);
-                   color: var(--st-ink-muted); cursor: pointer; }
-/* while a post is being edited, hide its own Edit button so it cannot be opened twice (todo #edit-posts) */
-.st-msg.editing [data-msg-edit] { display: none; }
-/* no Edit button on a message that is still streaming - editing mid-turn would fight the stream (todo #edit-posts) */
-.st-msg.streaming [data-msg-edit] { display: none; }
-/* same for Delete: no deleting a live turn, or a post that is open in an edit box */
-.st-msg.streaming [data-msg-delete], .st-msg.editing [data-msg-delete] { display: none; }
-/* the delete-a-post modal (todo #edit-posts) */
-.msg-del__title { margin: 0; font: 600 var(--st-fs-base) var(--st-font); color: var(--st-ink); }
-.msg-del__quote { margin: 0; padding: 8px 10px; background: var(--st-surface-2); border-left: 3px solid var(--st-line);
-                  border-radius: 4px; color: var(--st-ink-soft); font-size: var(--st-fs-sm); max-height: 6em; overflow: hidden; }
-.msg-del__below { display: flex; align-items: center; gap: 6px; font: 500 var(--st-fs-sm) var(--st-font); color: var(--st-ink); cursor: pointer; }
-.msg-del__warn { margin: 0; font-size: var(--st-fs-xs); color: var(--st-warn-text); }
-.msg-del .st-btn--primary { background: var(--st-danger); border-color: var(--st-danger); color: #fff; }
-/* while editing, the message's own read-only attachment display is replaced by the editable chips in the box,
-   so the attachments appear once (with trash icons), not twice (todo #edit-posts) */
-.st-msg.editing .msg-images { display: none; }
-.st-msg.editing .msg-error { display: none; }    /* the box is editing that message; the reason waits for it */
-.st-msg--user.editing { width: 100%; align-items: stretch; }   /* a user row is content-width; give the box room */
-/* attachment viewer (todo #edit-posts): a backdrop with a panel; images enlarge, text files show in a scrollable
-   box.  Chips/thumbnails that open it get cursor: pointer (set inline where they are built). */
-.att-viewer { position: fixed; inset: 0; z-index: 70; display: flex; align-items: center; justify-content: center;
-              padding: 24px; background: rgba(0,0,0,.55); }
-.att-viewer__panel { max-width: min(92vw, 900px); max-height: 90vh; display: flex; flex-direction: column; gap: 10px;
-                     padding: 14px; background: var(--st-surface); border: 1px solid var(--st-line);
-                     border-radius: var(--st-r-lg); overflow: hidden; }
-.att-viewer__head { display: flex; align-items: center; gap: 10px; }
-.att-viewer__name { flex: 1; min-width: 0; font: 600 var(--st-fs-sm) var(--st-font); color: var(--st-ink);
-                    overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.att-viewer__img { max-width: 100%; max-height: 78vh; object-fit: contain; border-radius: var(--st-r-md); }
-.att-viewer__text { margin: 0; overflow: auto; max-height: 78vh; white-space: pre-wrap; overflow-wrap: anywhere;
-                    font: var(--st-fs-sm)/1.5 var(--st-font-mono); color: var(--st-ink-soft); }
-.att-viewer__open { align-self: flex-start; color: var(--st-accent); font: 600 var(--st-fs-sm) var(--st-font); }
-/* todo #no-placeholder: the fake caret rule is gone - the page no longer draws anything that pretends to be output while
-   only thinking has arrived, and that caret also stayed at the end of a finished answer.  The blink keyframes
-   stay: the Running/Writing badge on a tool block uses them (below). */
+.st-msg__meta .msg-finish { min-height: 28px; padding: 2px 10px; font-size: var(--st-fs-xs); }   /* #5508: "Answer from this thinking" under a reply Stop left empty */
+.cursor::after { content: ""; display: inline-block; width: 8px; height: 1.1em; margin-left: 2px; vertical-align: -3px;
+                 border-radius: 2px; background: var(--st-accent); animation: blink 1s steps(2) infinite; }
 @keyframes blink { 50% { opacity: 0; } }
 .msg-error { color: var(--st-danger-text); background: var(--st-danger-tint); border-radius: var(--st-r-md); padding: 10px 14px;
              font-size: var(--st-fs-md); }
-/* The reason a turn failed is a block of its own under the bubble it belongs to, not a replacement for it: the
-   thinking, the tool calls and the half-written answer stay on screen above it, and the way out sits beside the
-   reason. (todo #error-not-replace-chat, the owner 2026-11-28.)  Scoped to a message row: the MCP server card
-   uses .msg-error too, for one line of text with no button in it. */
-.st-msg .msg-error { display: flex; align-items: center; gap: var(--st-s-3); }
-.st-msg .msg-error__text { flex: 1 1 auto; min-width: 0; }
-.st-msg .msg-error__retry { flex: none; }
 /* MCP tool calls inside an answer: one compact collapsible block per call */
 .st-bubble .tool-call { margin: var(--st-s-3) 0; }
-.tool-call > summary { min-width: 0; padding: 8px 12px; }
-.tool-call__name { font: 500 var(--st-fs-sm)/1.2 var(--st-font-mono); color: var(--st-ink); white-space: nowrap; }
+.tool-call > summary { min-width: 0; padding: 8px 12px; overflow: hidden; }
+.tool-call__name { font: 500 var(--st-fs-sm)/1.2 var(--st-font-mono); color: var(--st-ink); white-space: nowrap;
+                   min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .tool-call__preview { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--st-fs-xs); }
-/* the preview goes away once the block is open, exactly as .think-preview does above: the arguments and the
-   result are right there under it, so the line is noise (todo #hide-preview-when-open) */
-.tool-call[open] .tool-call__preview { display: none; }
 .tool-call .st-badge, .tool-call summary .small { flex: none; }
 .tool-call[data-state="error"] { border-color: color-mix(in srgb, var(--st-danger) 35%, var(--st-line)); }
 .tool-call[data-state="running"] .st-badge::before, .tool-call[data-state="writing"] .st-badge::before { animation: blink 1s steps(2) infinite; }
 .tool-call__label { font-size: var(--st-fs-xs); font-weight: var(--st-fw-medium); color: var(--st-ink-muted); margin: var(--st-s-2) 0 var(--st-s-1); }
-/* a picture the tool returned (item ai-image-visible): bounded to the block's width, and it opens on a click the
-   way an attachment does.  The block itself is already capped and scrolls, so a tall image cannot stretch it. */
-.tool-call__images { display: flex; flex-wrap: wrap; gap: var(--st-s-2); margin-top: var(--st-s-1); }
-.tool-call__img { max-width: min(100%, 420px); max-height: 320px; border-radius: var(--st-r-md); cursor: pointer; }
 .tool-call__pre { margin: 0; padding: 10px 12px; max-height: 320px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere;
                   font: 400 12.5px/1.5 var(--st-font-mono); color: var(--st-ink-soft); background: var(--st-surface);
                   border: 1px solid var(--st-line-soft); border-radius: var(--st-r-sm); }
 
-/* the chat list: the conversations this browser keeps (app.js, the IndexedDB store "chats") */
-.chat-sidebar { flex: none; position: relative; width: var(--sidebar-w, 260px); display: flex; flex-direction: column; gap: var(--st-s-3);
-                padding: var(--st-s-4); background: var(--st-surface); border-right: 1px solid var(--st-line); }
-.sidebar-head { display: flex; align-items: center; gap: var(--st-s-2); }
-.sidebar-head .card-title { flex: 1; }
-#sidebar-toggle .st-icon { transform: rotate(90deg); transition: transform var(--st-dur) var(--st-ease); }
-.chat-sidebar[data-open="false"] { width: 60px; }
-.chat-sidebar[data-open="false"] .sidebar-head { flex-direction: column; }
-.chat-sidebar[data-open="false"] .sidebar-title, .chat-sidebar[data-open="false"] .sidebar-search,
-.chat-sidebar[data-open="false"] .sidebar-list, .chat-sidebar[data-open="false"] .sidebar-foot { display: none; }
-/* the width is the reader's: this is the grip on the list's right edge (todo #sidebar-resize).  It sits just
-   outside the rail so it never covers the list's own scrollbar, and it tints when hovered or dragged so the
-   edge reads as draggable.  No grip on the collapsed rail (there is no width there to change) and none on a
-   touch screen - the same (hover: none) test the row actions use. */
-.sidebar-resize { position: absolute; top: 0; bottom: 0; right: -5px; width: 10px; cursor: col-resize;
-                  background: transparent; z-index: 3; }
-.sidebar-resize:hover, .sidebar-resize.dragging { background: color-mix(in srgb, var(--st-accent) 40%, transparent); }
-.chat-sidebar[data-open="false"] .sidebar-resize { display: none; }
-@media (hover: none) { .sidebar-resize { display: none; } }
-.sidebar-search { height: 36px; font-size: var(--st-fs-sm); }
-.sidebar-list { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; }
-.sidebar-group { margin: 0; padding: var(--st-s-3) 8px var(--st-s-1); font-size: var(--st-fs-xs);
-                 font-weight: var(--st-fw-bold); letter-spacing: .04em; text-transform: uppercase; color: var(--st-ink-muted); }
-.chat-item { display: flex; align-items: center; gap: 2px; border-radius: var(--st-r-md);
-             position: relative; padding-left: 12px; }   /* a small gutter: the state markers live in it */
-.chat-item.on { background: var(--st-surface-2); }
-.chat-item__title { flex: 1; min-width: 0; border: 0; background: transparent; cursor: pointer; text-align: left;
-                    padding: 8px; color: var(--st-ink-soft); font: 500 var(--st-fs-sm)/1.35 var(--st-font);
-                    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.chat-item:hover .chat-item__title { color: var(--st-ink); }
-/* The row has a 12px gutter on the left (padding-left on .chat-item).  The two "what is happening" markers sit in
-   it, absolutely placed, so they cost no title width on any row - the gutter is shared and uniform, and half the
-   size of the fixed slot that came before it.  app.js only emits the span when there is a marker at all.
-     run   - a turn answering in a conversation you are NOT looking at   (accent green, spinning)
-     new   - a reply that landed while you were somewhere else           (info blue)
-   A draft is not in the gutter: it is an asterisk on the name, because it belongs to the text rather than to
-   what is happening to the conversation.  Green means happening, blue means happened, go read it. */
-.chat-item__state { position: absolute; left: 4px; top: 50%; transform: translateY(-50%); width: 12px; height: 12px; }
-                                    /* 4px in, not a smaller ring: at left 0 the ring touched the row's 10px
-                                       corner radius and looked like it was leaving the highlight, and one more
-                                       pixel of clearance reads better still (the owner, 2026-11-22). The size
-                                       it had is the size it keeps. */
-.chat-item__title.draft::before { content: "*"; margin-right: 4px; }   /* the row's own ink, never a colour */
-.chat-item__state.new::before { content: ""; position: absolute; inset: 2px; border-radius: 50%; background: var(--st-info); }
-.chat-item__state.run::before { content: ""; position: absolute; inset: 0; border-radius: 50%;
-                                 border: 2px solid var(--st-line); border-top-color: var(--st-accent);
-                                 animation: st-spin 0.9s linear infinite; }
-/* the gutter mark carries the engine's phase, in the colours the pill and the Monitor already use for the
-   same states (LESSONS.md, "one colour per state"): reading the prompt is blue, answering is green, waiting
-   on something outside the engine is grey, waiting behind another request is amber and does not spin. */
-.chat-item__state.run { --spin: var(--st-accent); }
-.chat-item__state.run.read { --spin: var(--st-info); }
-.chat-item__state.run.wait { --spin: var(--st-ink-muted); }
-/* the queued mark takes the colour the Monitor's "Queued" badge is drawn in (--st-warn-text; the badge's
-   background is the pale tint) rather than --st-warn, which is the header pill's dot (the owner, 2026-11-22).
-   And it spins like the others: "queued" is a state of the turn, not a stopped one. */
-.chat-item__state.run.queue { --spin: var(--st-warn-text); }
-.chat-item__state.run::before { border-top-color: var(--spin); }
-@keyframes st-spin { to { transform: rotate(360deg); } }
-@media (prefers-reduced-motion: reduce) {        /* a static ring still reads as "in progress" */
-  .chat-item__state.run::before { animation: none; border-color: var(--spin); }
-}
-.chat-item.on .chat-item__title { color: var(--st-ink); font-weight: var(--st-fw-bold); }
-/* the row's actions take no room until they are shown: one 30px overflow button, which in the 260px rail
-   (228px of content, 16px of the title's own padding) left the title 148px instead of 212px when two buttons
-   showed.  opacity: 0 kept that space reserved, so the name ellipsised early for a button nobody could see.
-   display: none gives it back; on hover the row is exactly as it was.  (todo #chat-row-menu: the two edit/delete
-   buttons collapsed into one overflow that opens the menu below.) */
-.chat-item__actions { display: none; gap: 2px; flex: none; }
-.chat-item:hover .chat-item__actions, .chat-item:focus-within .chat-item__actions { display: flex; }
-/* while a row is being renamed the field owns the whole row: :focus-within would otherwise bring the button
-   back and narrow the field mid-word, moving the caret under the typing */
-.chat-item:has(.chat-item__input) .chat-item__actions { display: none; }
-/* and where there is no hover at all, it is always shown - otherwise it would be unreachable, not just
-   invisible as it was before */
-@media (hover: none) { .chat-item__actions { display: flex; } }
-.chat-item__more { width: 30px; height: 30px; }
-/* the chat settings modal and its conversation picker (todo #import-export) */
-.settings-actions { display: flex; flex-direction: column; gap: var(--st-s-2); }
-.chat-picker { width: min(92vw, 560px); }
-.chat-picker__head { display: flex; align-items: center; gap: var(--st-s-2); }
-.chat-picker__back .st-icon { transform: rotate(90deg); }   /* the down chevron, turned to point left (back) */
-.chat-picker__controls { display: flex; flex-wrap: wrap; gap: var(--st-s-2); align-items: center; }
-.chat-picker__row2 { display: flex; gap: var(--st-s-2); flex-basis: 100%; }   /* All / None on their own line */
-.chat-picker__controls .st-input { height: 32px; }
-.chat-picker__controls input[type="search"] { flex: 1; min-width: 140px; }
-.chat-picker__list { display: flex; flex-direction: column; gap: 2px; max-height: 46vh; overflow-y: auto; margin-top: var(--st-s-2); }
-.chat-picker__row { display: flex; align-items: center; gap: var(--st-s-2); padding: 4px 6px; border-radius: var(--st-r-sm); cursor: pointer; }
-.chat-picker__row:hover { background: var(--st-surface-2); }
-.chat-picker__name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--st-fs-sm); color: var(--st-ink); }
-.chat-picker__meta { flex: none; font-size: var(--st-fs-xs); color: var(--st-ink-muted); }
-.chat-picker__toggles { display: flex; flex-direction: column; gap: var(--st-s-2); margin-top: var(--st-s-3); }
-.chat-picker .st-btn--primary.danger, .settings-actions .st-btn--primary.danger { background: var(--st-danger); border-color: var(--st-danger); color: #fff; }
-/* the row menu (todo #chat-row-menu): a fixed popover, not a child of the row, because #sidebar-list is a
-   scroll container (overflow-y: auto) and a menu inside a row would be clipped by it.  app.js positions it at
-   the button's rect and flips it above the button near the bottom of the viewport. */
-.chat-menu { position: fixed; z-index: 60; min-width: 168px; padding: 4px; background: var(--st-surface);
-             border: 1px solid var(--st-line); border-radius: var(--st-r-md);
-             box-shadow: 0 8px 24px rgba(0,0,0,.28); }
-/* the row menu's items, by class: a bare descendant rule on the popover also reached every chip and switch
-   inside the MCP picker (which is a .chat-menu too), turning the chips into full-width block rows */
-.chat-menu__item { display: block; width: 100%; text-align: left; border: 0; background: transparent; cursor: pointer;
-                    padding: 8px 10px; border-radius: var(--st-r-sm); color: var(--st-ink-soft);
-                    font: 500 var(--st-fs-sm) var(--st-font); }
-.chat-menu__item:hover { background: var(--st-surface-2); color: var(--st-ink); }
-.chat-menu__item.danger { color: var(--st-danger); }
-.chat-item__input { flex: 1; min-width: 0; height: 34px; font-size: var(--st-fs-sm); }
-/* the per-chat tool picker (todo #mcp-chat-picker): the same fixed popover as the row menu, wider, with each
-   server's tools as switches.  On = info blue, the same colour the pill and the badges use for "the engine is
-   not producing tokens" - here it means "this chat asks for it". */
-.mcp-picker { width: min(92vw, 640px); padding: 10px; display: flex; flex-direction: column; gap: 6px;
-              overflow-y: auto; }                          /* placePopover caps the height to the room there is,
-                                                              so a long list scrolls in place instead of running off
-                                                              the top of the window */
-/* the panel is the Monitor's cards, stacked: .mcp-server / .mcp-server__head / .mcp-server__tools are the same
-   markup there, so there is one look for "which tools" and no second style to keep in step */
-.mcp-picker .mcp-server { padding-top: 8px; }
-.mcp-picker .mcp-server:first-child { padding-top: 0; border-top: 0; }
-.mcp-picker__foot { display: flex; align-items: center; gap: 10px; margin-top: 6px; }
-.mcp-picker__foot .st-btn { flex: none; }
-.mcp-picker__cost { flex: 1; min-height: 2.8em; line-height: 1.4; }   /* room for two lines, so the panel never
-                                                                         changes height when the text appears */
-.sidebar-empty { margin: 0; padding: var(--st-s-2) 8px; }
-.sidebar-foot { margin: 0; }
-
 .composer-wrap { flex: none; padding: 0 var(--st-s-6) var(--st-s-6); }
-.st-composer { max-width: 860px; margin: 0 auto; }
+.st-composer { max-width: min(100%, 1100px); margin: 0 auto; }
 .st-composer textarea { max-height: 40vh; }
 .st-btn--send { width: 42px; padding: 0; }
+[dir="rtl"] .st-btn--send .st-icon { transform: scaleX(-1); }   /* #6060: the send arrow points the way the text runs */
 .composer-hint { font-size: var(--st-fs-xs); color: var(--st-ink-muted); margin-right: var(--st-s-2); font-variant-numeric: tabular-nums; }
 .attachments { display: flex; flex-wrap: wrap; gap: var(--st-s-2); padding: 2px 4px 0; }
 .st-composer.dragging { outline: 2px dashed var(--st-accent); outline-offset: 3px; }
 .chip { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 6px 0 10px; border-radius: var(--st-r-pill);
         background: var(--st-surface-2); border: 1px solid var(--st-line); font-size: var(--st-fs-xs); color: var(--st-ink-soft); }
-.chip[data-att-index] { cursor: pointer; }                     /* a clickable (viewable) chip gets the hand cursor */
-.chip__thumb { width: 22px; height: 22px; object-fit: cover; border-radius: 4px; flex: none; }
 .chip .st-btn--icon { width: 22px; height: 22px; border-radius: 50%; }
 .chip .st-btn--icon .st-icon { width: 14px; height: 14px; }
 
 /* ---------------------------------------------------------------- monitor */
-.view--monitor, .view--about, .view--settings, .view--experts { overflow-y: auto; }
+.view--monitor, .view--about, .view--experts { overflow-y: auto; }
 /* #5723: the Experts view, a grid of the learned expert ranks (experts.js) */
 .experts { width: 100%; max-width: 1200px; margin: 0 auto; padding: 16px; box-sizing: border-box; }
 .experts-card { display: flex; flex-direction: column; gap: 8px; }
 .experts-grid-wrap { width: 100%; overflow: hidden; }
 #experts-grid { display: block; border-radius: 4px; background: var(--st-surface-2, transparent); }
 .experts-tip { min-height: 1.4em; font-variant-numeric: tabular-nums; }
-.monitor, .about, .settings { max-width: 1240px; width: 100%; margin: 0 auto; padding: var(--st-s-6); display: flex; flex-direction: column;
+.monitor, .about { max-width: min(100%, 1920px); width: 100%; margin: 0 auto; padding: var(--st-s-6); display: flex; flex-direction: column;
                    gap: var(--st-s-5); }
 .state-card { display: flex; flex-direction: column; gap: var(--st-s-3); }
 .state-card__head { display: flex; align-items: center; gap: var(--st-s-4); flex-wrap: wrap; }
+.state-card, .metric-card, .req-card, .ctx-card, .cc-card, .mcp-card { min-width: 0; }
 .badges { display: flex; gap: var(--st-s-2); flex-wrap: wrap; }
 .badges .st-badge { opacity: .38; transition: opacity var(--st-dur); }
 .badges .st-badge.on { opacity: 1; }
 .state-card__row { display: flex; justify-content: space-between; gap: var(--st-s-4); font-size: var(--st-fs-sm);
                    font-weight: var(--st-fw-medium); font-variant-numeric: tabular-nums; }
-.metrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--st-s-4); }
+.metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: var(--st-s-4); }
 .metric-card { padding: var(--st-s-4) var(--st-s-5); }
+.model-card__name { font-size: var(--st-fs-md); font-weight: var(--st-fw-bold); line-height: 1.3; overflow-wrap: anywhere; }
+.model-card__facts { display: grid; grid-template-columns: auto 1fr; gap: 3px var(--st-s-3); font-size: var(--st-fs-xs);
+                     align-items: baseline; margin-top: auto; }
+.model-card__facts .mf-k { color: var(--st-ink-muted); }
+.model-card__facts .mf-v { text-align: right; font-variant-numeric: tabular-nums; }
+.model-card__facts .mf-k--wide { grid-column: 1 / -1; }
+
 .st-metric__value small { font-size: var(--st-fs-md); font-weight: var(--st-fw-medium); color: var(--st-ink-muted); margin-left: 4px; }
 .st-metric__sub { font-size: var(--st-fs-xs); color: var(--st-ink-muted); font-variant-numeric: tabular-nums; min-height: 1em; }
 .st-metric__spark { display: block; overflow: visible; }
@@ -342,13 +116,14 @@ main { flex: 1; min-height: 0; display: flex; }
 .speed-values > div { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
 .speed-values > div:last-child { text-align: right; }
 .speed-values .st-metric__value { font-size: clamp(20px, 2.2vw, var(--st-fs-stat)); }
+.speed-range { margin-top: -6px; }                      /* the min and max belong under their number, not in a third row of their own */
 .st-metric__spark .speed-prefill { color: color-mix(in srgb, var(--st-accent) 65%, black); }
 .st-metric__spark[data-tone="warn"] { color: var(--st-warn); }
 .st-metric__spark[data-tone="info"] { color: var(--st-info); }
-.monitor-row { display: grid; grid-template-columns: minmax(260px, 1fr) minmax(0, 2.4fr); gap: var(--st-s-4); }
+.monitor-row { display: grid; grid-template-columns: minmax(min(260px, 100%), 1fr) minmax(0, 2.4fr); gap: var(--st-s-4); }
 .ctx-card { display: flex; flex-direction: column; gap: var(--st-s-2); }
-.ctx-gauge { position: relative; width: 150px; height: 150px; margin: var(--st-s-2) auto var(--st-s-3); }
-.ctx-gauge .st-gauge { width: 150px; height: 150px; }
+.ctx-gauge { position: relative; width: 150px; max-width: 100%; aspect-ratio: 1; height: auto; margin: var(--st-s-2) auto var(--st-s-3); }
+.ctx-gauge .st-gauge { width: 100%; height: 100%; }
 .ctx-gauge .st-gauge__fill { transition: stroke-dasharray 400ms var(--st-ease), stroke-dashoffset 400ms var(--st-ease); }
 /* #4636: the fill in three parts, in the page's own colours (the prefill tone is the Speed card's) */
 .ctx-seg--read, .ctx-key--read { stroke: color-mix(in srgb, var(--st-accent) 65%, black); background: color-mix(in srgb, var(--st-accent) 65%, black); }
@@ -385,93 +160,26 @@ main { flex: 1; min-height: 0; display: flex; }
 .cc-note { margin: 0; }
 .cc-note:empty { display: none; }
 .mcp-card { display: flex; flex-direction: column; gap: var(--st-s-3); }
+/* A row is a help line that wraps and a field that keeps its width.  The help is the server's own words and may be
+   long, so the label column is the one that gives way: sizing it to max-content once let one long help line squeeze
+   every field of the card down to the width of its own spinner arrows. */
 .cfg-form { display: grid; grid-template-columns: minmax(min(180px, 100%), 1fr) minmax(11rem, 360px);
             gap: var(--st-s-3) var(--st-s-4); align-items: center; }
 .cfg-form label { overflow-wrap: anywhere; font-size: var(--st-fs-sm); font-weight: var(--st-fw-medium); }
 .cfg-form label code { font: 400 12px var(--st-font-mono); color: var(--st-ink-muted); display: block; }
-.cfg-form .st-input { height: 38px; width: 100%; max-width: 360px; }
+.cfg-form .st-input { height: 38px; width: 100%; max-width: 360px; min-width: 0; }
 .cfg-actions { display: flex; align-items: center; gap: var(--st-s-3); }
 .mcp-server { display: flex; flex-direction: column; gap: var(--st-s-2); padding-top: var(--st-s-3); border-top: 1px solid var(--st-line-soft); }
 .mcp-server:first-child { padding-top: 0; border-top: 0; }
 .mcp-server__head { display: flex; align-items: center; gap: var(--st-s-2); flex-wrap: wrap; font-size: var(--st-fs-sm); }
 .mcp-server__tools { display: flex; flex-wrap: wrap; gap: 6px; }
 .mcp-server__tools .chip { height: 26px; padding: 0 10px; font-family: var(--st-font-mono); }
-/* a chip that toggles a tool is a button, and an off one reads as off without hiding it (todo #tool-exclude):
-   dimmed and struck through, so it is still visible that the server offers it and the config turned it down */
-.mcp-tool { cursor: pointer; }
-.mcp-tool.off { opacity: .55; text-decoration: line-through; }
-.mcp-server__head .st-toggle { flex: none; }
-/* the composer's MCP button: the same control as the Monitor card's, closer to hand (todo #mcp-chat-picker) */
-#mcp-btn { position: relative; }
 .mcp-note { margin: 0; }
-/* the server form and the two buttons that reach it (todo #mcp-server-add).  A command line is text, so the
-   fields use the page's mono face; the line that says what will run sits under the fields it describes. */
-.mcp-server__actions { margin-left: auto; display: flex; gap: 6px; }
-.mcp-card__add { margin-left: auto; }
-.mcp-form { width: min(92vw, 560px); }
-.mcp-form .st-field { display: flex; flex-direction: column; gap: 4px; }
-.mcp-form .st-input { width: 100%; font-family: var(--st-font-mono); font-size: var(--st-fs-sm); }
-.mcp-form textarea.st-input { height: auto; min-height: 6em; padding: 10px 14px; line-height: 1.5; resize: vertical; }
-/* the system prompt card (todo #system-prompt): a .st-input is 44px tall, which clips any multi-line field,
-   so the textarea needs the same fix the MCP form learned (LESSONS.md).  The chips are the brace words that
-   are filled in once, when a chat starts. */
-#sys-card textarea.st-input { height: auto; min-height: 8em; padding: 10px 14px; line-height: 1.5; resize: vertical; }
-/* the row's own editor: a system prompt is a paragraph, so the box starts like one (the owner: "the textarea
-   is really small").  app.js also grows it to the content as you type. */
-.sysrow__area { height: auto; min-height: 14em; padding: 10px 14px; line-height: 1.5; resize: vertical; width: 100%; }
-/* the wrench marks itself when the open chat's tools are not what Settings says now (todo #prompt-inspector).
-   Blue is the info colour: a state, not a fault (LESSONS.md, one colour per state). */
-#mcp-btn { position: relative; }
-#mcp-btn[data-differs]::after { content: ""; position: absolute; top: 4px; right: 4px; width: 7px; height: 7px;
-                                border-radius: 50%; background: var(--st-info); }
-.sys-vars { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
-.sys-vars__b { border: 1px solid var(--st-line); background: var(--st-surface-2); border-radius: 999px;
-               padding: 3px 9px; font-size: var(--st-fs-sm); color: var(--st-ink-soft); cursor: pointer; }
-.sys-vars__b:hover { color: var(--st-ink); }
-/* a message waiting behind this chat's turn (todo #queue-other-chats): the bubble is the user's own, dimmed
-   because it has not been sent, with a bar that says so and the two things you can do with it */
-.st-msg.queued { opacity: .7; }
-.queued__bar { display: flex; align-items: center; gap: 8px; margin-top: 4px; }
-.queued__bar .st-btn { height: 26px; padding: 0 10px; }
-/* the system prompt of the chat on screen (todo #system-prompt): visible text above the first message, not a
-   fold - you scroll up and read what this conversation was told. Muted so it never competes with the answer. */
-.sysrow { border: 1px solid var(--st-line); border-radius: var(--st-r-md, 10px); background: var(--st-surface-2);
-          padding: 10px 14px; margin-bottom: 14px; }
-.sysrow__head { display: flex; align-items: center; gap: 10px; margin-bottom: 6px; }
-.sysrow__head .st-btn { margin-left: auto; }
-.sysrow__label { font-weight: 700; font-size: var(--st-fs-sm); }
-.sysrow__text { white-space: pre-wrap; font-size: var(--st-fs-sm); color: var(--st-ink-soft); }
-.sysrow__acts { display: flex; align-items: center; gap: 10px; margin-top: 8px; }
-.sys-vars__b { border: 1px solid var(--st-line); background: var(--st-surface-2); border-radius: 999px;
-               padding: 3px 9px; font-size: var(--st-fs-sm); color: var(--st-ink-soft); cursor: pointer; }
-.sys-vars__b:hover { color: var(--st-ink); }
-.mcp-form__runs { margin: 4px 0 0; }
-/* the tool-name aliases (todo #mcp-tool-alias).  A tool name is code, so the box and its rows use the page's
-   mono face like the server form does; a pair whose target routes to nothing reads as off the way a disabled
-   tool chip does, rather than being dropped from the list. */
-.mcp-alias { display: flex; flex-direction: column; gap: var(--st-s-2); padding-top: var(--st-s-3);
-             border-top: 1px solid var(--st-line-soft); }
-.mcp-alias .req-head { display: flex; align-items: baseline; gap: var(--st-s-2); }
-.mcp-alias p { margin: 0; }
-.mcp-alias code { font: 400 12px var(--st-font-mono); }
-.mcp-alias textarea.st-input { height: auto; min-height: 6em; padding: 10px 14px; line-height: 1.5;
-                                resize: vertical; font-family: var(--st-font-mono); font-size: var(--st-fs-sm); }
-.mcp-alias__list { display: flex; flex-wrap: wrap; gap: 6px; }
-.mcp-alias__row { font: 400 12px/1.6 var(--st-font-mono); padding: 2px 8px; border-radius: 999px;
-                  border: 1px solid var(--st-line-soft); }
-.mcp-alias__row.dead { opacity: .55; text-decoration: line-through; }
 
 /* ---------------------------------------------------------------- about */
-.about { max-width: 860px; }
+.about { max-width: min(100%, 1100px); }
 .about .st-card { display: flex; flex-direction: column; gap: var(--st-s-3); }
 .about p { margin: 0; }
-
-/* ---------------------------------------------------------------- settings (todo #mcp-settings-page)
-   the same measure as the Info page: the cards are reading material, not a dashboard, so they stop at the
-   same width instead of stretching across the window */
-.settings { max-width: 860px; }
-.settings .st-card { display: flex; flex-direction: column; gap: var(--st-s-3); }
-.settings p { margin: 0; }
 .facts { display: grid; grid-template-columns: minmax(140px, max-content) 1fr; gap: 10px var(--st-s-6); margin: 0; font-size: var(--st-fs-md); }
 .facts dt { color: var(--st-ink-muted); }
 .facts dd { margin: 0; color: var(--st-ink-soft); font-variant-numeric: tabular-nums; display: flex; align-items: center; gap: 6px;
@@ -486,48 +194,184 @@ main { flex: 1; min-height: 0; display: flex; }
 /* ---------------------------------------------------------------- drawer */
 .st-drawer { z-index: 40; }
 .scrim { position: fixed; inset: 0; background: rgba(15, 23, 42, .18); z-index: 39; }
-/* flex, not a 4-column grid: the control has as many options as it has buttons (Thinking has four, Show
-   thinking has three), and a fixed repeat(4, 1fr) left an empty cell behind for the shorter one.  flex:1 1 0
-   gives equal widths either way, which is what the grid did. */
-.seg { display: flex; gap: 4px; padding: 4px; background: var(--st-surface-2);
+.seg { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; padding: 4px; background: var(--st-surface-2);
        border: 1px solid var(--st-line); border-radius: var(--st-r-md); }
-/* app.js's syncThinkingUI adds `seg--3` to the Thinking control for a hy4 model, which has three levels where
-   the others have four.  Upstream lays .seg out as a grid and needs that rule to re-count the columns; ours is
-   flex with `flex: 1 1 0` on the buttons, so a hidden button leaves the row and the rest share the width by
-   themselves.  The class is applied and does nothing here on purpose - keeping it means app.js stays upstream's. */
-.seg button { flex: 1 1 0; min-width: 0; height: 32px; border: 0; border-radius: 10px; background: transparent; color: var(--st-ink-muted);
+.seg button { height: 32px; border: 0; border-radius: 10px; background: transparent; color: var(--st-ink-muted);
               font: 500 var(--st-fs-sm)/1 var(--st-font); cursor: pointer; }
 .seg button[aria-checked="true"] { background: var(--st-surface); color: var(--st-ink); font-weight: var(--st-fw-bold);
                                    box-shadow: var(--st-sh-card); }
 .drawer-actions { display: grid; grid-template-columns: 1fr 1fr; gap: var(--st-s-3); margin-top: var(--st-s-2); }
 .st-toast { animation: toast-in 180ms var(--st-ease); }
-/* toasts must sit above the modals/popovers (att-viewer 70, chat-menu 60) or warnings like "Nothing to import"
-   are hidden behind the very dialog that triggered them (todo #import-export) */
-.st-toasts { z-index: 200; }
 @keyframes toast-in { from { opacity: 0; transform: translateY(6px); } }
 
 /* ---------------------------------------------------------------- narrow screens */
-@media (max-width: 760px) {
-  /* the list is an overlay here: the chat keeps the whole width when it is closed to its rail */
-  .view--chat { position: relative; }
-  .chat-sidebar[data-open="true"] { position: absolute; top: 0; left: 0; bottom: 0; z-index: 30; box-shadow: var(--st-sh-pop); }
-}
 @media (max-width: 1000px) {
   .metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .monitor-row { grid-template-columns: 1fr; }
   .cc-bars { grid-template-columns: 1fr; }
   .cfg-form { grid-template-columns: 1fr; gap: 4px; }
   .cfg-form .st-input { margin-bottom: var(--st-s-2); }
 }
-@media (max-width: 640px) {
+@media (max-width: 900px) {
+  .monitor-row { grid-template-columns: minmax(0, 1fr); }
+}
+/* The name in the header is a link to the project (#5510); it keeps the look of the name. Focus uses the global ring. */
+a.st-header__brand { color: inherit; text-decoration: none; }
+a.st-header__brand:hover { color: var(--st-accent-text); text-decoration: none; }
+/* The tab strip keeps a width it can scroll. The pill's text hides only when the header row overflows (fitHeader in app.js).
+   Load / Unload (PR #3550) sits in the row: 9rem of tabs plus its 7.75rem fit from 458px; below that the tighter floors keep
+   it and the theme button in the viewport. */
+@media (max-width: 955px) {
   .st-header { padding: 0 var(--st-s-3); gap: var(--st-s-2); }
-  .st-header .st-tabs { margin-left: 0; }
+  .st-header__brand, #theme-btn, #pill, #unload-btn { flex: none; }
+  .st-header .st-tabs { margin-left: 0; flex: 1 1 auto; min-width: 9rem; overflow-x: auto; }
   .st-tab { padding: 0 10px; }
   .st-tab .st-icon { display: none; }
-  #pill-text { display: none; }
+}
+@media (max-width: 457px) {
+  #unload-btn { min-width: 0; padding: 0 8px; }
+  .st-header .st-tabs { min-width: 5.5rem; }
+}
+/* the name plus "Unloading…" still overflows at 374px in Firefox 158 */
+@media (max-width: 382px) {
+  .st-header__brand { display: none; }
+  .st-header .st-tabs { min-width: 4.75rem; }
+}
+@media (max-width: 640px) {
   .chat { padding: var(--st-s-5) var(--st-s-4); }
   .composer-wrap { padding: 0 var(--st-s-3) var(--st-s-3); }
-  .monitor, .about, .settings { padding: var(--st-s-4); }
+  .monitor, .about { padding: var(--st-s-4); }
   .facts { grid-template-columns: 1fr; gap: 2px; }
   .facts dd { margin-bottom: var(--st-s-2); }
+  .cfg-form .st-input { max-width: none; }
+  .st-btn, .st-input, .seg button, .st-tab { min-height: 40px; }
+  .st-btn--icon, .st-composer__bar .st-btn--icon { width: 40px; height: 40px; }
+  .st-btn--send { width: 44px; }
+  .st-msg__meta .st-btn--icon, .facts .st-btn--icon { width: 40px; height: 40px; }
+  .st-composer__bar { flex-wrap: wrap; }
+  .tool-call__pre, .st-code pre, .table-wrap { max-width: 100%; }
 }
+@media (max-width: 560px) {
+  .metrics { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 480px) {
+  .st-header { padding: 0 var(--st-s-2); gap: 6px; }
+  .st-header__brand { font-size: var(--st-fs-md); }
+  .st-tabs { gap: 2px; padding: 3px; }
+  .st-tab { padding: 0 8px; }
+  .composer-hint { display: none; }
+  .chat { padding: var(--st-s-4) var(--st-s-3); }
+  .monitor, .about { padding: var(--st-s-3); }
+  .st-bubble { padding: 10px 12px; }
+}
+/* Images tab (POST /v1/images/generations) */
+.img-form{display:flex;flex-direction:column;gap:12px}
+.img-prompt{height:auto;padding:10px 14px;resize:vertical}
+.img-row{display:flex;gap:12px;align-items:flex-end;flex-wrap:wrap}
+.img-results{display:flex;flex-direction:column;gap:12px}
+.img-results figure{margin:0}
+.img-results img{max-width:100%;border-radius:var(--st-r-lg);display:block}
+.img-results figcaption{font-size:var(--st-fs-sm, 13px);color:var(--st-ink-2, inherit);margin-top:4px}
+
+/* Raster MCP results remain visible outside the collapsed tool details. */
+.tool-image { margin: 16px 0; max-width: 100%; }
+.tool-image img { display: block; width: 100%; max-width: 640px; height: auto; border-radius: var(--st-r-md); }
+.tool-image figcaption { margin-top: 10px; }
+.tool-image a:not([href]) { opacity: .5; pointer-events: none; }
+
+/* Math (serve/web/math.js): a formula never widens the chat; a long display formula scrolls inside its own box. */
+.chat-math { overflow-wrap: normal; }
+.chat-math--display { display: block; text-align: center; overflow-x: auto; max-width: 100%; margin: .6em 0; padding: .25em 0; }
+.chat-math--display > * { margin: 0 !important; }
+.chat-math[data-math-error] { white-space: pre-wrap; }
+.chat-math .katex { font-size: 1.08em; }
+
+/* svg/html preview (serve/web/preview.js): the frame is sandboxed and carries the page's colours, so it is transparent on the
+   theme's surface; the code and the preview swap places inside the same box. */
+.st-code__btns { display: flex; gap: 4px; }
+.st-code .st-btn--icon[aria-pressed="true"] { background: rgba(255, 255, 255, .12); color: #fff; }
+.st-code__preview { display: none; }
+.st-code[data-preview="true"] > pre { display: none; }
+.st-code[data-preview="true"] .st-code__preview { display: block; height: min(340px, 60vh); background: var(--st-surface-2); }
+.st-code [data-preview-scripts] { display: none; }
+.st-code[data-preview="true"] [data-preview-scripts] { display: inline-flex; }
+.st-code .st-btn--icon[data-preview-scripts][aria-pressed="true"] { background: var(--st-warn-tint); color: var(--st-warn-text); }
+.st-code--run .st-code__preview { outline: 2px solid var(--st-warn-text); outline-offset: -2px; }
+.st-code__preview iframe { display: block; width: 100%; height: 100%; border: 0; background: transparent; }
+
+/* ---------------------------------------------------------------- chat history (chats-ui.js)
+   The saved-chats list (PR #1787 by Scotty-Hudson), edit / regenerate / rewind (PR #2615 by uppet) and the Chat settings button. */
+.view--chat { flex-direction: row; }
+.chat-main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.chat-sidebar { flex: none; width: 260px; display: flex; flex-direction: column; gap: var(--st-s-3);
+                padding: var(--st-s-4); background: var(--st-surface); border-right: 1px solid var(--st-line); }
+.sidebar-head { display: flex; align-items: center; gap: var(--st-s-2); }
+.sidebar-head .card-title { flex: 1; }
+#sidebar-toggle .st-icon { transform: rotate(90deg); transition: transform var(--st-dur) var(--st-ease); }
+.chat-sidebar[data-open="false"] { width: 60px; }
+.chat-sidebar[data-open="false"] .sidebar-head { flex-direction: column; }
+.chat-sidebar[data-open="false"] #sidebar-toggle .st-icon { transform: rotate(-90deg); }
+.chat-sidebar[data-open="false"] .sidebar-title, .chat-sidebar[data-open="false"] .sidebar-search,
+.chat-sidebar[data-open="false"] .sidebar-list, .chat-sidebar[data-open="false"] .sidebar-foot { display: none; }
+.sidebar-search { height: 36px; font-size: var(--st-fs-sm); }
+.sidebar-list { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; }
+.sidebar-group { margin: 0; padding: var(--st-s-3) 8px var(--st-s-1); font-size: var(--st-fs-xs);
+                 font-weight: var(--st-fw-bold); letter-spacing: .04em; text-transform: uppercase; color: var(--st-ink-muted); }
+.chat-item { display: flex; align-items: center; gap: 2px; border-radius: var(--st-r-md); }
+.chat-item.on { background: var(--st-surface-2); }
+.chat-item__title { flex: 1; min-width: 0; border: 0; background: transparent; cursor: pointer; text-align: left;
+                    padding: 8px; color: var(--st-ink-soft); font: 500 var(--st-fs-sm)/1.35 var(--st-font);
+                    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.chat-item:hover .chat-item__title { color: var(--st-ink); }
+.chat-item.on .chat-item__title { color: var(--st-ink); font-weight: var(--st-fw-bold); }
+.chat-item__actions { display: flex; gap: 2px; flex: none; opacity: 0; }          /* the buttons come up on hover or focus */
+.chat-item:hover .chat-item__actions, .chat-item:focus-within .chat-item__actions { opacity: 1; }
+.chat-item__actions .st-btn--icon { width: 30px; height: 30px; }
+.chat-item__actions .st-btn--icon .st-icon { width: 16px; height: 16px; }
+.chat-item__input { flex: 1; min-width: 0; height: 34px; font-size: var(--st-fs-sm); }
+.sidebar-empty { margin: 0; padding: var(--st-s-2) 8px; }
+.sidebar-foot { margin: 0; }
+.chat-parent { display: flex; align-items: center; justify-content: center; gap: var(--st-s-3); flex-wrap: wrap; padding: var(--st-s-2) var(--st-s-4);
+               border-bottom: 1px solid var(--st-line-soft); font-size: var(--st-fs-sm); }
+.chat-parent .st-btn { height: 30px; padding: 0 12px; font-size: var(--st-fs-xs); }
+
+/* the buttons under a message, the open panel / editor, and the bars above the box (Undo, a waiting message) */
+.history-actions, .history-editor__actions, .history-undo, .pending { display: flex; flex-wrap: wrap; gap: var(--st-s-2); align-items: center; }
+.history-actions .st-btn, .history-undo .st-btn, .pending .st-btn, .history-panel .st-btn { height: 30px; padding: 0 10px; font-size: var(--st-fs-xs); }
+.history-actions { margin-top: var(--st-s-1); }
+.st-msg--user .history-actions { justify-content: flex-end; }
+.history-panel, .history-editor { width: 100%; display: flex; flex-direction: column; gap: var(--st-s-2); padding: var(--st-s-3);
+                                  border: 1px solid var(--st-line); border-radius: var(--st-r-md); background: var(--st-surface-2); }
+.history-choice { display: flex; align-items: center; gap: var(--st-s-3); flex-wrap: wrap; }
+.history-choice > .muted { flex: 1 1 14rem; min-width: 0; }
+.history-panel > .st-btn { align-self: flex-start; }
+.history-editor textarea { width: 100%; min-height: 140px; max-height: 50vh; resize: vertical; font: inherit; height: auto; padding: 10px 14px; }
+.history-editor p, .history-panel p { margin: 0; }
+.st-msg[data-editing="true"] > .st-bubble { display: none; }
+.history-undo, .pending { max-width: min(100%, 1100px); margin: 0 auto var(--st-s-2); color: var(--st-ink-muted); font-size: var(--st-fs-sm); }
+.pending { justify-content: space-between; padding: 6px 10px; border: 1px solid var(--st-line); border-radius: var(--st-r-md); background: var(--st-surface); }
+.pending__text { flex: 1 1 12rem; min-width: 0; overflow-wrap: anywhere; color: var(--st-ink-soft); }
+.pending__actions { display: flex; gap: var(--st-s-2); }
+
+/* Chat settings: the button says what it is, and the drawer groups the chat switches */
+.chat-settings-button { height: 36px; padding: 0 10px; gap: 6px; white-space: nowrap; font-size: var(--st-fs-sm); }
+.chat-settings-short { display: none; }
+.drawer-group { display: flex; flex-direction: column; gap: var(--st-s-4); padding-top: var(--st-s-4); border-top: 1px solid var(--st-line); }
+.drawer-group__title { margin: 0; font-size: var(--st-fs-base); font-weight: var(--st-fw-bold); color: var(--st-ink); }
+.seg--3 { grid-template-columns: repeat(3, 1fr); }
+.seg--3 button { padding: 0 4px; }
+#lang { width: 100%; }
+@media (max-width: 640px) {
+  .chat-settings-label, .composer-hint { display: none; }
+  .chat-settings-short { display: inline; }
+  .st-btn--send { margin-left: auto; }
+}
+@media (max-width: 760px) {
+  /* the list is an overlay here: the chat keeps the whole width when it is closed to its rail */
+  .view--chat { position: relative; }
+  .chat-sidebar[data-open="true"] { position: absolute; top: 0; left: 0; bottom: 0; z-index: 30; box-shadow: var(--st-sh-pop); }
+  .chat-sidebar { padding: var(--st-s-3); }
+}
+
+/* a message may use the room a wide window gives the chat column (#3176 widened the column; the kit's 720px kept the messages narrow in it) */
+.st-msg { max-width: min(100%, 900px); }
+.st-toast .st-btn { white-space: nowrap; }
