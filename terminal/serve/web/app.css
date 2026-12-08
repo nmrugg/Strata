@@ -60,6 +60,10 @@ main { flex: 1; min-height: 0; display: flex; }
 .tool-call > summary { min-width: 0; padding: 8px 12px; overflow: hidden; }
 .tool-call__name { font: 500 var(--st-fs-sm)/1.2 var(--st-font-mono); color: var(--st-ink); white-space: nowrap;
                    min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* PORT (fork, todo #hide-preview-when-open): the preview line duplicates the arguments and the result that
+   appear right below it once the block is open.  CSS only - the element is still built and still refreshed,
+   so a closed block keeps it.  The thinking block has done this for a while; a tool block did not. */
+.tool-call[open] .tool-call__preview { display: none; }
 .tool-call__preview { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--st-fs-xs); }
 .tool-call .st-badge, .tool-call summary .small { flex: none; }
 .tool-call[data-state="error"] { border-color: color-mix(in srgb, var(--st-danger) 35%, var(--st-line)); }
