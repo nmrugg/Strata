@@ -5,6 +5,7 @@ the fit numbers, the serve gate (not ready: nothing in the argv; ready: `--paral
 """
 from __future__ import annotations
 
+import contextlib
 import sys
 import unittest
 from pathlib import Path
@@ -19,12 +20,25 @@ from strata_control import qwen4_family as F  # noqa: E402
 from strata_control import qwen4_fit as T  # noqa: E402
 
 EXE = "C:/engine/shapes/q4_lite/strata-q4-lite.exe"
+#: the released q4_lite these tests reason about: it exits 2 on --parallel and --vision, so the table holds
+#: those flags back.  Pinned rather than read from the machine, because a locally installed build is not the
+#: engine the released defaults are written for.
+RELEASED_ENGINE = "0.1.74"
 CFG = {"exe": "component:strata-q4-lite/strata-q4-lite", "arch": "qwen4exp_q4_lite", "model_name": "qwen4-35b-a3b-compact", "backend": "cuda",
        "args": ["--model", "C:/m/Qwen4-35B-A3B-Compact.strata", "--ple-gguf", "C:/m/Qwen4-35B-A3B-PLE-Q4.gguf", "--max-ctx", "32768"]}
 
 
 def ready(on: bool):
-    return mock.patch.dict(F.STRATA_BUILD_FLAG_READY, {"parallel": on})
+    """The table's answer, and nothing else.
+
+    strata_parallel_ready() is `table OR engine_has("parallel")`, and engine_has() reads the components folder
+    of whoever runs the suite - so patching the table alone stopped being enough once a 0.1.75 q4-lite was
+    installed here: ready(False) became a no-op and these tests passed or failed depending on the machine.
+    Pinning the installed version to the released one makes "is the flag ready" mean what the test says."""
+    stack = contextlib.ExitStack()
+    stack.enter_context(mock.patch.dict(F.STRATA_BUILD_FLAG_READY, {"parallel": on}))
+    stack.enter_context(mock.patch.object(F, "installed_engine_version", lambda components=None: RELEASED_ENGINE))
+    return stack
 
 
 class Tables(unittest.TestCase):

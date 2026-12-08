@@ -86,7 +86,11 @@ class SevenNineOhFive(unittest.TestCase):
     def test_a_strata_tier_on_the_standalone_host_is_as_before(self):
         cfg = {"exe": "component:strata-q4-lite/strata-q4-lite", "arch": "qwen4exp_q4_lite", "model_name": "qwen4-35b-a3b-compact", "backend": "cuda", "drafting": "off",
                "args": ["--model", "C:/m/Qwen4-35B-A3B-Compact.strata", "--ple-gguf", "C:/m/ple.gguf", "--vision", SHARD, "--ctx", "32768"], "vision": dict(SECTION)}
-        args = K.extra_args(cfg, cfg["args"], None, announce=False)
+        # the RELEASED q4_lite, not whatever is installed on the machine running the suite: vision_ready() is
+        # `table OR engine_has("vision")`, and engine_has() reads the components folder, so pinning the table
+        # alone let a locally installed 0.1.75 build decide the answer here
+        with mock.patch.object(F, "installed_engine_version", lambda components=None: "0.1.74"):
+            args = K.extra_args(cfg, cfg["args"], None, announce=False)
         self.assertNotIn("--vision", args)          # the engine takes no pictures there yet: unchanged, a valid section does not change it
 
     def test_helpers(self):

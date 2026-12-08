@@ -119,7 +119,10 @@ class StartArguments(unittest.TestCase):
         self.assertNotIn(K.NO_IMAGES_NOTE, said)
 
     def test_the_table_can_still_hold_the_flag_back(self):
-        with mock.patch.dict(F.STRATA_BUILD_FLAG_READY, {"vision": False}):
+        # the table's veto, with the installed engine pinned to the released one: engine_has() reads this
+        # machine's components folder, and an installed 0.1.75 build would answer for the table
+        with mock.patch.dict(F.STRATA_BUILD_FLAG_READY, {"vision": False}), \
+                mock.patch.object(F, "installed_engine_version", lambda components=None: "0.1.74"):
             got, _ = self.args(0, "features vision=1\n")
         self.assertNotIn("--vision", got)
 

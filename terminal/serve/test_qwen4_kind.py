@@ -326,7 +326,8 @@ class StrataFlagsComing(unittest.TestCase):
     """A .strata build while the engine takes no --mtp, --vision or --loop: serve never passes them (the engine exits 2 on an unknown flag), with one line each."""
 
     def test_the_sidecar_key_and_the_vision_flag_are_ignored(self):
-        with tempfile.TemporaryDirectory() as d, mock.patch.dict(F.STRATA_BUILD_FLAG_READY, {"mtp": False, "vision": False}):      # (an engine package from before the draft layer and the picture reader: the older behaviour)
+        with tempfile.TemporaryDirectory() as d, mock.patch.dict(F.STRATA_BUILD_FLAG_READY, {"mtp": False, "vision": False}), \
+                mock.patch.object(F, "installed_engine_version", lambda components=None: "0.1.74"):      # (an engine package from before the draft layer and the picture reader: the older behaviour. The version is pinned as well as the table: engine_has() reads the components folder of whoever runs the suite, so a locally installed 0.1.75 build would answer for the table)
             mtp = Path(d) / F.MTP_FILE
             mtp.write_bytes(b"m")
             cfg = dict(CFG, **{F.MTP_CONFIG_KEY: str(mtp), F.MTP_MODE_KEY: "auto"})
@@ -499,8 +500,11 @@ class WddmReserve(unittest.TestCase):
 
     def test_windows_display_card_gets_1536(self):
         args = self.start(windows=True, models=["WDDM"])
-        self.assertEqual(args[-2:], ["--vram-reserve", "1536"])
+        # by value, not by position: which flags come after this one depends on which engine build is
+        # installed here (an engine that takes --parallel gets it appended), and that is not what this
+        # test is about
         self.assertEqual(args.count("--vram-reserve"), 1)
+        self.assertEqual(args[args.index("--vram-reserve") + 1], "1536")
 
     def test_linux_gets_the_engines_default(self):
         args = self.start(windows=False, models=["N/A"])
