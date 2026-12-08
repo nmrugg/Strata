@@ -3724,11 +3724,12 @@ const qlabel = (t) => { const d = new Date(t); return `${d.getFullYear()} Q${Mat
     done.push("prompt-inspector: the card measures this chat's own body and paints what the server counted");
   }
 
-  // 107. prompt-inspector, the editable half (the owner's design): a chat pins the tools it started with and
-  // keeps them when Settings changes; the wrench shows THAT list; the wrench gets a dot when the chat no
-  // longer matches Settings; a chip in the wrench changes this chat and writes the config for the next one.
-  // The pin goes on the wire as strata_mcp_tools, which is what keeps the tools block - and the cached
-  // prompt behind it - stable.
+  // 107. one MCP state (upstream's design, adopted).  This block used to prove the opposite: a chat pinned
+  // the tools it started with, the wrench showed THAT list and got a dot when it disagreed with Settings, and
+  // the pin rode on the request as strata_mcp_tools so the tools block - and the cached prompt behind it -
+  // never moved (todo #prompt-inspector, todo #mcp-chat-tools).  The owner does not use per-chat tool lists,
+  // so the feature is gone rather than carried.  What is still covered here is the half that survives: the
+  // picker reads and writes the ONE config list, and the request carries no per-chat list.
   {
     const posts = [], wire = [];
     const enc = (s) => new TextEncoder().encode(s);
@@ -3736,7 +3737,7 @@ const qlabel = (t) => { const d = new Date(t); return `${d.getFullYear()} Q${Mat
         info: {}, tools: [{name: "easy__a", tool: "a", enabled: true, description: ""},
                           {name: "easy__b", tool: "b", enabled: true, description: ""},
                           {name: "easy__c", tool: "c", enabled: false, description: ""}]}]};
-    const mk = (pinned) => run({fetch: async (u, opt) => {
+    const pg = run({fetch: async (u, opt) => {
         if (u === "health") return {ok: true, json: async () => ({model: "m1", max_context: 4096, loaded: true})};
         if (u === "metrics") return {ok: true, json: async () => ({lite: true, live: {state: "idle"}})};
         if (u === "mcp" && opt && opt.method === "POST") { posts.push(JSON.parse(opt.body));
@@ -3749,33 +3750,31 @@ const qlabel = (t) => { const d = new Date(t); return `${d.getFullYear()} Q${Mat
             : {value: undefined, done: true}})}}; }
         return {ok: true, json: async () => ({})};
       }}, {"strata.chatId": JSON.stringify("cp")},
-      {cp: {id: "cp", title: "pinned", time: Date.now(), tools: pinned,
+      {cp: {id: "cp", title: "one state", time: Date.now(),
             messages: [{id: "m1", role: "user", text: "hi", time: Date.now(),
                         usage: {prompt_tokens: 431207}}]}});
-    const diff = mk(["easy__a"]);                      // this chat keeps one tool; Settings has two on
     await wait();
-    assert.strictEqual(diff.s.el("mcp-btn").attrs["data-differs"], "1",
-                       "the wrench marks a chat whose tools are not what Settings says now");
-    const same = mk(["easy__a", "easy__b"]);           // the chat matches the live list
-    await wait();
-    assert.strictEqual((same.s.el("mcp-btn").attrs || {})["data-differs"], undefined,
-                       "and the mark is gone when they agree - a comparison, not a flag");
-    diff.s.el("input").value = "next question";
-    await diff.s.send(); await wait();
-    assert.deepStrictEqual(wire[wire.length - 1].strata_mcp_tools, ["easy__a"],
-                           "the pin rides on the request, so the tools block does not move");
-    const panel = diff.s.openMcpPicker(diff.s.el("mcp-btn"));
+    assert.strictEqual((pg.s.el("mcp-btn").attrs || {})["data-differs"], undefined,
+                       "no wrench dot: there is one tool list, so a chat cannot disagree with Settings");
+    pg.s.el("input").value = "next question";
+    await pg.s.send(); await wait();
+    const sent = wire[wire.length - 1];
+    assert.strictEqual(sent.strata_mcp, true, "the request still asks for the hub's tools");
+    assert.strictEqual(sent.strata_mcp_tools, undefined,
+                       "and sends no per-chat list - that is the retired contract, deleted not hidden");
+    const panel = pg.s.openMcpPicker(pg.s.el("mcp-btn"));
     const chips = panel.children.flatMap((c) => (c.children || []).filter((x) => (x.className || "").includes("mcp-tool")));
     const onOf = (n) => chips.find((c) => c.attrs["data-mcp-pick"] === n).attrs["aria-checked"];
-    assert.strictEqual(onOf("easy__a"), "true", "the panel shows this chat's list: a is on");
-    assert.strictEqual(onOf("easy__b"), "false", "and b, though Settings has it on, is off here");
-    const chip = chips.find((c) => c.attrs["data-mcp-pick"] === "easy__b");
+    assert.strictEqual(onOf("easy__a"), "true", "the panel shows the config's own list");
+    assert.strictEqual(onOf("easy__b"), "true", "b is on because the config has it on, not because this chat chose it");
+    assert.strictEqual(onOf("easy__c"), "false", "and a tool off in the config reads off here too");
+    const chip = chips.find((c) => c.attrs["data-mcp-pick"] === "easy__c");
     panel._l.click({target: {closest: (sel) => (sel === "[data-mcp-pick]" ? chip : null)}});
-    assert.ok(diff.s.chat.tools.includes("easy__b"), "the chip changed THIS chat");
-    assert.deepStrictEqual(posts[posts.length - 1].mcp, [{server: "easy", tool: "b", enabled: true}],
-                           "and wrote the config, so the next chat starts from the same choice");
-    diff.s.closePopover();
-    done.push("prompt-inspector: a chat pins its tools, the wrench shows and edits that list, and marks the difference");
+    assert.deepStrictEqual(posts[posts.length - 1].mcp, [{server: "easy", tool: "c", enabled: true}],
+                           "a chip writes the one config, which is what every conversation sees next");
+    assert.ok(!Array.isArray(pg.s.chat.tools), "and nothing is written to a per-chat list, because there is none");
+    pg.s.closePopover();
+    done.push("mcp-one-state: the picker reads and writes the single config list, and no per-chat tool list rides on the request");
   }
 
   // 108. sidebar-spinner-states: the gutter mark carries the engine's phase, in the colours the pill and the
