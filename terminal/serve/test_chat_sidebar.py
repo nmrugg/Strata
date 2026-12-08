@@ -306,10 +306,7 @@ class ChatSidebar(unittest.TestCase):
         both = self.js + self.ui
         self.assertIn('side.style.setProperty("--sidebar-w", sidebarW + "px");', both)
         self.assertNotIn('$("sidebar").style.width', both)      # an inline width would beat the rail rule
-        # no width to change on a collapsed rail.  The fork's flag was sidebarOpen; upstream's is listOn, so
-        # the guard is asserted in whichever form the file that owns the sidebar uses.
-        self.assertTrue("if (!sidebarOpen) return;" in both or "if (!listOn) return;" in both,
-                        "the grip must do nothing on a collapsed rail")
+        self.assertIn("if (!sidebarOpen) return;", both)        # no width to change on a collapsed rail
         defaults = re.search(r"const DEFAULTS = \{[^}]*\}", self.js).group(0)
         self.assertNotIn("sidebarw", defaults)                     # not a drawer control, not sent anywhere
         self.assertIn('store.get("sidebarw", null)', both)

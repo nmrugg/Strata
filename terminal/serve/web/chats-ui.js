@@ -70,33 +70,6 @@ function setSidebarW(w, save) {
   grip.setAttribute("aria-valuemax", String(sidebarMaxW()));
   if (save) store.set("sidebarw", sidebarW);
 }
-$("sidebar-resize").addEventListener("pointerdown", (e) => {
-  if (!listOn) return;                       // a collapsed rail has no width to change
-  e.preventDefault();
-  const from = e.clientX, was = sidebarW;
-  const move = (ev) => setSidebarW(was + (ev.clientX - from), false);
-  const up = () => {
-    document.removeEventListener("pointermove", move);
-    document.removeEventListener("pointerup", up);
-    document.removeEventListener("pointercancel", up);
-    $("sidebar-resize").classList.remove("dragging");
-    document.body.style.userSelect = "";
-    setSidebarW(sidebarW, true);            // one write on release, not one per pixel
-  };
-  document.addEventListener("pointermove", move);
-  document.addEventListener("pointerup", up);
-  document.addEventListener("pointercancel", up);
-  $("sidebar-resize").classList.add("dragging");
-  document.body.style.userSelect = "none";
-});
-$("sidebar-resize").addEventListener("keydown", (e) => {
-  const step = e.shiftKey ? 40 : 10;
-  if (e.key === "ArrowLeft") setSidebarW(sidebarW - step, true);
-  else if (e.key === "ArrowRight") setSidebarW(sidebarW + step, true);
-  else if (e.key === "Home") setSidebarW(SIDEBAR_W_DEFAULT, true);
-  else return;
-  e.preventDefault();
-});
 
 // ------------------------------------------------------------------ the saved-chats list (#1787)
 // Turning the list on: the chat on the screen becomes the first record. Only when the switch is flipped in this visit: on a page
@@ -125,7 +98,6 @@ async function openChats(fromScreen) {
 async function setChatList(on, fromScreen) {
   listOn = on;
   $("sidebar").hidden = !on;
-  setSidebarW(storedSidebarW() ?? SIDEBAR_W_DEFAULT, false);   // PORT (fork, #sidebar-resize): the reader's width, when the stored one looks real
   $("new-btn").hidden = on;                              // the list has its own New chat
   if (!on) {                                             // off writes the single chat, so a reload shows the chat you were in
     if (chat) messages = chat.messages;
@@ -512,6 +484,36 @@ function branchHere(i) {
 
 // ------------------------------------------------------------------ wiring (called once by app.js)
 function initChats() {
+  // PORT (fork, #sidebar-resize): wired here, not at file scope - this file loads before app.js, so a
+  // top-level $ here runs before app.js has initialized it.
+  $("sidebar-resize").addEventListener("pointerdown", (e) => {
+    if (!sidebarOpen) return;                 // a collapsed rail has no width to change
+    e.preventDefault();
+    const from = e.clientX, was = sidebarW;
+    const move = (ev) => setSidebarW(was + (ev.clientX - from), false);
+    const up = () => {
+      document.removeEventListener("pointermove", move);
+      document.removeEventListener("pointerup", up);
+      document.removeEventListener("pointercancel", up);
+      $("sidebar-resize").classList.remove("dragging");
+      document.body.style.userSelect = "";
+      setSidebarW(sidebarW, true);            // one write on release, not one per pixel
+    };
+    document.addEventListener("pointermove", move);
+    document.addEventListener("pointerup", up);
+    document.addEventListener("pointercancel", up);
+    $("sidebar-resize").classList.add("dragging");
+    document.body.style.userSelect = "none";
+  });
+  $("sidebar-resize").addEventListener("keydown", (e) => {
+    const step = e.shiftKey ? 40 : 10;
+    if (e.key === "ArrowLeft") setSidebarW(sidebarW - step, true);
+    else if (e.key === "ArrowRight") setSidebarW(sidebarW + step, true);
+    else if (e.key === "Home") setSidebarW(SIDEBAR_W_DEFAULT, true);
+    else return;
+    e.preventDefault();
+  });
+  setSidebarW(storedSidebarW() ?? SIDEBAR_W_DEFAULT, false);   // the reader's width, when the stored one looks real
   $("sidebar-toggle").onclick = () => setSidebar(!sidebarOpen, true);
   $("sidebar-new").onclick = startChat;
   $("sidebar-import").onclick = () => $("sidebar-import-file").click();

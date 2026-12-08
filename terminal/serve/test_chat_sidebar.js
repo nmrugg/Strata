@@ -222,6 +222,11 @@ function makeIdb(hooks, seed) {
 }
 
 // ---------------------------------------------------------------- run app.js as the page would
+// Page functions the tests drive that the loaded scripts do not define yet. On the upstream-frontend
+// branch these are the fork features still to be re-added; the harness reports them and exits non-zero,
+// so a green-looking run can never mean "the page is complete" while they are missing.
+const missingPageFunctions = new Set();
+
 function run(hooks, stored, seed, shared) {
   const byId = {};
   const document = {getElementById: (id) => (byId[id] = byId[id] || makeEl()),
@@ -231,7 +236,12 @@ function run(hooks, stored, seed, shared) {
                     hidden: false,                                    // pollDelay reads it; a test flips it
                     _l: {}, addEventListener(t, f) { (this._l[t] = this._l[t] || []).push(f); },   // recorded so a test can fire the document click/keydown
                     removeEventListener(t, f) { this._l[t] = (this._l[t] || []).filter((g) => g !== f); },   // the sidebar drag takes its move/up listeners off again
-                    querySelectorAll: () => []};
+                    querySelectorAll: () => [],
+                    // upstream's fitHeader() reaches for elements from the document rather than by id. The
+                    // harness has no real tree, so an id selector resolves to the stub element the page
+                    // already made and anything else returns null - which is what a browser would answer,
+                    // rather than inventing a node a test could never have set up.
+                    querySelector: (sel) => (typeof sel === "string" && sel.startsWith("#") ? (byId[sel.slice(1)] || null) : null)};
   const idb = shared || makeIdb(hooks, seed);      // pass one idb twice for two tabs over one database
   // window listeners are recorded so a test can ask "is anything holding the page open right now, and what
   // does it do to the event" - the page's own leave warning is added and removed with the busy flag
@@ -291,7 +301,7 @@ function run(hooks, stored, seed, shared) {
   // the API block below still reaches every function regardless of which file it came from.
   const SCRIPT_ORDER = ["i18n.js", "preview.js", "math.js", "math-adapter.js", "history.js", "chatstore.js",
                         "ime.js", "experts.js", "chats-ui.js", "app.js"];
-  const source = SCRIPT_ORDER.map((f) => fs.readFileSync(path.join(__dirname, "web", f), "utf8")).join("\n") +
+  let source = SCRIPT_ORDER.map((f) => fs.readFileSync(path.join(__dirname, "web", f), "utf8")).join("\n") +
     "\nglobalThis.__api = {get chats() { return chats; }, get chat() { return chat; }, " +
     "get messages() { return messages; }, get db() { return db; }, get attachments() { return attachments; }, chatTitle, groupName, startChat, openChat, markdown, markdownBlocks, inline, highlight, esc, codeBlock, HL, HL_LANG, HL_MAX, hlSplit, hlRun, hlToks, tokHtml, codeSrc, placePopover, " +
     "deleteChat, renameChat, cloneChat, exportChatMd, saveChat, writeChat, renderSidebar, setBusy, send, queuePush, poll, noteLive, deleteAttachmentsOnly, addFiles, msgEl, msgRow, updateAssistant, renderBubble, toolHtml, toolBodyHtml, renderChat, retryTurn, emptyTurn, turnFailed, syncError, " +
@@ -312,6 +322,32 @@ function run(hooks, stored, seed, shared) {
     "loadMcp, renderMcp, mcpServers, get mcpInfo() { return mcpInfo; }, " +
     "aliasPairs, aliasText, renderMcpAliases, mcpAliasSave, " +
     "setQuery: (v) => { sidebarQuery = v; renderSidebar(); }, el: document.getElementById, get chatMenu() { return activePopover; }, get viewerEl() { return viewerEl; }, get modalEl() { return msgModal; }, get lastLive() { return lastLive; }, get settingsModal() { return settingsModal; }, openChatPicker, parseChatsJsonl, chatToJsonl, parseLlamaJsonl, parseImport, unzipEntries, zipTexts, row: (cls) => document.getElementById(\"sidebar-list\").children.find((c) => c.className.includes(cls))};";
+  // The API block below names the page functions the tests drive. On this branch several of them are fork
+  // features that have not been re-added yet, and ONE undefined identifier in an object literal kills the
+  // whole block - which is why the harness died at `chatTitle` and reported nothing at all.
+  // So: find every name the block references that the loaded scripts do not declare, and declare it as a
+  // bare `var` before the block. A test that then calls it fails loudly ("X is not a function") rather than
+  // silently passing, and the count is printed and turned into a non-zero exit below - so the harness can
+  // run the tests whose features exist without ever pretending the others do.
+  const apiStart = source.indexOf("globalThis.__api = {");
+  const apiBody = source.slice(apiStart);
+  const declared = new Set();
+  for (const m of source.slice(0, apiStart).matchAll(/^function\s+([A-Za-z_][A-Za-z_0-9]*)/gm)) declared.add(m[1]);
+  // `let a = [], b = null, c = ""` declares three names; taking only the token after the keyword misses b and
+  // c, and hoisting a var for one of them is then a SyntaxError
+  for (const m of source.slice(0, apiStart).matchAll(/^(?:const|let|var)\s+(.+)$/gm))
+    for (const d of m[1].matchAll(/(?:^|(?:const|let|var)\s|,\s)([A-Za-z_][A-Za-z_0-9]*)\s*(?==|,|$)/g)) declared.add(d[1]);
+  const referenced = [];
+  // lookahead, not a consumed delimiter: shorthand entries share their comma, so matching ", name," would
+  // eat the separator and skip every other name in the list
+  for (const m of apiBody.matchAll(/[{,]\s*([A-Za-z_][A-Za-z_0-9]*)\s*(?=[,(:])/g)) referenced.push(m[1]);
+  // `get name() { ... }` accessors: the name is preceded by `get`, not by a comma, so the pass above misses them
+  for (const m of apiBody.matchAll(/\bget\s+([A-Za-z_][A-Za-z_0-9]*)\s*\(\)/g)) referenced.push(m[1]);
+  const notYet = [...new Set(referenced)].filter((n) => !declared.has(n) && !(n in env));
+  notYet.forEach((n) => missingPageFunctions.add(n));
+  // BEFORE the API block: hoisting a var after the literal that reads it would do nothing
+  source = source.slice(0, apiStart) + notYet.map((n) => `var ${n};`).join("\n") + "\n" + source.slice(apiStart);
+
   // A real global object, not parameters. The page's modules are IIFEs that do `root.StrataHistory = api`
   // on globalThis; passing document/window/fetch as parameters to new Function() shadowed the global, so a
   // module's own `document` reached the Node global instead of the stub. A vm context makes the stubs the
@@ -5064,4 +5100,11 @@ const qlabel = (t) => { const d = new Date(t); return `${d.getFullYear()} Q${Mat
   }
 
   console.log(done.map((d) => "ok - " + d).join("\n"));
+  // The scoreboard for the port: how many page functions the tests still reach for that the page does not
+  // have. It shrinks as features land, and at zero this harness means what it meant before the rewrite.
+  if (missingPageFunctions.size) {
+    console.log(`\npage functions not defined by the loaded scripts: ${missingPageFunctions.size}`);
+    console.log("  " + [...missingPageFunctions].sort().join(", "));
+    process.exitCode = 1;
+  }
 })();
