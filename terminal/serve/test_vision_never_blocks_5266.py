@@ -113,7 +113,11 @@ class ReaderThatDoesNotStart(unittest.TestCase):
 
     def test_main_wraps_the_reader_start_so_a_failure_never_stops_the_engine(self):
         text = (ROOT / "serve" / "server.py").read_text(encoding="utf-8")
-        self.assertRegex(text, r"vision = Vision\(vcfg,[^\n]*\n[^\n]*lazy=lazy\)\n\s+except \(RuntimeError, OSError\) as e:[^\n]*\n\s+cfg = text_only_after_reader_failure\(cfg, e\)\n\s+vision = None")
+        # what this pins is the WRAPPER - a reader that cannot start degrades to text-only instead of taking the
+        # engine down with it (#5266).  The lazy argument is not part of that: item server-before-model builds
+        # the reader lazy always and lets the loader thread start it, so pinning the value here made a behaviour
+        # test fail over an unrelated argument.
+        self.assertRegex(text, r"vision = Vision\(vcfg,[^\n]*\n[^\n]*lazy=\w+\)\n\s+except \(RuntimeError, OSError\) as e:[^\n]*\n\s+cfg = text_only_after_reader_failure\(cfg, e\)\n\s+vision = None")
 
 
 class LogOfTheReader(unittest.TestCase):
