@@ -10907,10 +10907,11 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
                       'engine turns --vram-elastic off); keep its VRAM free with "--vram-reserve-mib" on the '
                       "encoder's GPU, or the first picture may not get it", flush=True)
             try:
+                # PORT: lazy from here on - the loader thread below (or the first request, with --lazy) starts
+                # the real process, so constructing the reader never holds the port back (#5266's wrapper,
+                # which turns a reader that cannot start into text-only, is unchanged).
                 vision = Vision(vcfg, log=appendlog.open_append(cfg["log"]) if cfg.get("log") else None,
-                                env=vision_env(cfg, env), lazy=True)   # PORT: lazy from here on - the loader
-                                                                       # thread (or the first request, with
-                                                                       # --lazy) starts the real process
+                                env=vision_env(cfg, env), lazy=True)
             except (RuntimeError, OSError) as e:             # #5266: a reader that does not start (GPU, then CPU) never stops the engine: text only, one plain line
                 cfg = text_only_after_reader_failure(cfg, e)
                 vision = None
