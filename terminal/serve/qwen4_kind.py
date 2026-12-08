@@ -289,14 +289,14 @@ def strata_engine_args(cfg: dict, exe: str | None = None, *, announce: bool = Tr
     out, dropped, i = [], [], 0
     build = qwen4_family.build_of_model_name(cfg.get("model_name")) or qwen4_family.build_of_file(qwen4_family.model_arg(args)) or qwen4_family.DEFAULT_BUILD
     wants_pictures = "--vision" in args
-    # The engine's own answer comes first, and the version table is the fallback rather than the other way round.
-    # qwen4_family.vision_ready() asks strata_control for the INSTALLED engine's version, which cannot see an
-    # untracked build tree (engine/build-q4lite/strata-q4-lite reports `vision=1` to --features while
-    # engine_has("vision") answers False for it), so a build that can read pictures had the flag stripped and
-    # the model loaded text-only.  Asking the binary is strictly safer than the table: the table exists to stop
-    # an old engine being handed a flag it exits 2 on, and an engine that says vision=1 does not exit 2 on it.
-    reads_pictures = engine_reads_pictures(exe, cfg)
-    pictures_ok = bool(wants_pictures and (reads_pictures or qwen4_family.vision_ready(build, cfg.get("backend"))))
+    # Both must agree, deliberately: the table is a policy gate that can hold the flag back even from an engine
+    # that reports vision=1 (test_qwen4_vision_features.test_the_table_can_still_hold_the_flag_back), because an
+    # engine that does not know the flag exits 2 and takes the whole start down with it.  A build that is not the
+    # installed component therefore reads as not-ready - which is the intended answer for a build this install
+    # has not vetted - and the way to change that answer is to make the build the installed component, not to
+    # overrule the gate here.
+    pictures_ok = bool(wants_pictures and qwen4_family.vision_ready(build, cfg.get("backend"))
+                       and engine_reads_pictures(exe, cfg))
     if wants_pictures and not pictures_ok and announce:
         print(f"[strata] {NO_IMAGES_NOTE}", flush=True)                 # the model loads and answers text: one line, never a refused start
     known = {k: v for k, v in qwen4_family.STRATA_SERVE_FLAGS.items()
