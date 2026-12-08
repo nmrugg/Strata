@@ -134,7 +134,36 @@ $("api-key").onchange = () => { store.set("apikey", $("api-key").value.trim()); 
 // The model name is remembered between visits (todo #offline-web-assets): an exported chat is headed with it,
 // and a page opened with the server down has no /health to ask, so without this the export says "strata" - the
 // built-in default - instead of the model that actually wrote the answers.
-let health = {model: store.get("model", "strata"), images: false, max_context: 0};
+let health = {model: store.get("model", "strata"), family: null, images: false, max_context: 0};
+// PORT (upstream #5723/#6680): the thinking levels a model actually has differ, so the selector is drawn from
+// what /health says the family is rather than from one fixed ladder.  hy4 answers none/high/max (its "high"
+// covers what the others call low and medium, and it has a "max" the others do not); Inkling-2-Mini has its
+// own four (none 0, low 0.2, medium 0.7, high 0.9); Qwen keeps the ladder it always showed.
+function thinkingForFamily(v, family = health && health.family) {
+  if (family === "hy4") {
+    if (v === "none" || v === "no_think" || v === "off") return "none";
+    if (v === "max" || v === "xhigh") return "max";
+    return "high";
+  }
+  if (family === "inkling2") return v === "max" ? "high" : (v || "low");     // the model's own levels: none (0), low (0.2), medium (0.7), high (0.9)
+  return v === "max" ? "high" : (v || "high");
+}
+function syncThinkingUI() {
+  const fam = health && health.family;
+  const isHy4 = fam === "hy4";
+  if ($("thinking-field")) $("thinking-field").hidden = false;
+  if ($("show-thinking-row")) $("show-thinking-row").hidden = false;
+  const seg = $("s-thinking");
+  if (seg) {
+    seg.classList.toggle("seg--3", isHy4);
+    for (const b of seg.children) {
+      const v = b.dataset.v;
+      if (v === "low" || v === "medium") b.hidden = isHy4;
+      else if (v === "max") b.hidden = !isHy4;
+    }
+  }
+}
+// the texts that depend on which model is loaded are set once /health answers, in loadHealth below
 // The server answers the port before the model is up (todo #server-before-model), so loaded:false has three
 // meanings and one boolean cannot tell them apart: still loading, unloaded on purpose, or it failed and why.
 // While it is loading this keeps asking - every 2 s, the same cadence a failed fetch already uses - so the
@@ -153,6 +182,7 @@ async function loadHealth() {
   health = h;
   store.set("model", health.model);                   // remembered for the next visit, online or not
   updateAttachEnabled();
+  syncThinkingUI();                                   // the thinking ladder this model actually has
   // #5723: the Experts tab appears only for a model that actually saves an expert profile, so the tab is
   // hidden until the probe says otherwise - and a #experts link typed in before the answer arrives still
   // lands there once it does.
@@ -1673,6 +1703,15 @@ function migrateShow(s) {
            : DEFAULTS.show;                                                // the old default
   for (const k of ["openthink", "opentools", "autofold"]) delete out[k];
   return out;
+}
+// PORT (upstream #6680): "leave sampling alone" - a browser whose temperature/top_p/top_k are still the ones
+// the page shipped with is not a user who chose them, so sharedDefaults sends no sampling block for them and
+// the model's own defaults win.  OLD_DEFAULT_TEMPERATURE is the value earlier builds used, kept so someone who
+// never touched the slider is still read as untouched after the default moves.
+const OLD_DEFAULT_TEMPERATURE = 0.6;
+function samplingUntouched(s) {
+  const t = +s.temperature;
+  return (t === DEFAULTS.temperature || t === OLD_DEFAULT_TEMPERATURE) && +s.top_p === DEFAULTS.top_p && +s.top_k === DEFAULTS.top_k;
 }
 let settings = {...DEFAULTS, ...migrateShow(store.get("sampling", {}))};
 let attachments = [];                 // {name, url}
@@ -4539,8 +4578,14 @@ async function loadShared() {
   $("s-share").setAttribute("aria-checked", String(sharedOn));
 }
 function sharedDefaults(s) {
-  const d = {reasoning_effort: s.thinking, temperature: +s.temperature};
-  if (+s.temperature > 0) Object.assign(d, {top_p: +s.top_p, top_k: +s.top_k});
+  const fam = typeof health !== "undefined" && health ? health.family : null;
+  const eff = fam === "hy4"
+    ? (s.thinking === "none" || s.thinking === "no_think" || s.thinking === "off" ? "none"
+       : (s.thinking === "max" || s.thinking === "xhigh") ? "max" : "high")
+    : (s.thinking === "max" ? "high" : s.thinking);
+  const d = {reasoning_effort: eff};
+  if (!(+s.temperature > 0)) d.temperature = 0;
+  else if (!samplingUntouched(s)) Object.assign(d, {temperature: +s.temperature, top_p: +s.top_p, top_k: +s.top_k});
   if (s.seed) d.seed = +s.seed;
   if (s.max) d.max_tokens = +s.max;
   if (projectionLoaded()) d.experimental_speed_projection = s.esp !== false;

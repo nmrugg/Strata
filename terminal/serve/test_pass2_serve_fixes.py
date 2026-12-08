@@ -150,6 +150,11 @@ class TestHy4AndInklingEffortAndWebUI6680(unittest.TestCase):
         shared_js = src[shared_start:shared_end]
 
         script = (
+            # PORT: this fork remembers the model name between visits (todo #offline-web-assets), so the region
+            # extracted from app.js opens with `let health = {model: store.get("model", "strata"), ...}` and
+            # evaluating it needs localStorage.  Upstream's line is a plain literal; the invariant under test is
+            # the thinking ladder, not where the name came from, so the double answers with the default.
+            "const store = {get: (k, d) => d, set() {}};\n"
             "function samplingUntouched() { return true; }\n"
             "function projectionLoaded() { return false; }\n"
             "const els = {\n"

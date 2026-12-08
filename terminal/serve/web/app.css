@@ -479,6 +479,10 @@ main { flex: 1; min-height: 0; display: flex; }
    gives equal widths either way, which is what the grid did. */
 .seg { display: flex; gap: 4px; padding: 4px; background: var(--st-surface-2);
        border: 1px solid var(--st-line); border-radius: var(--st-r-md); }
+/* app.js's syncThinkingUI adds `seg--3` to the Thinking control for a hy4 model, which has three levels where
+   the others have four.  Upstream lays .seg out as a grid and needs that rule to re-count the columns; ours is
+   flex with `flex: 1 1 0` on the buttons, so a hidden button leaves the row and the rest share the width by
+   themselves.  The class is applied and does nothing here on purpose - keeping it means app.js stays upstream's. */
 .seg button { flex: 1 1 0; min-width: 0; height: 32px; border: 0; border-radius: 10px; background: transparent; color: var(--st-ink-muted);
               font: 500 var(--st-fs-sm)/1 var(--st-font); cursor: pointer; }
 .seg button[aria-checked="true"] { background: var(--st-surface); color: var(--st-ink); font-weight: var(--st-fw-bold);
