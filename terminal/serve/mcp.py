@@ -610,6 +610,11 @@ class McpHub:
 
     def __init__(self, servers: dict[str, dict], settings: dict | None = None, aliases: dict | None = None):
         self.media_dir = None
+        # Service.has_vision, set by the start.  Whether the LOADED model reads pictures is asked per call
+        # rather than snapshotted at startup: item server-before-model means the port is up before the engine
+        # is, and an in-engine reader (Hy4 / Inkling / Ling / strata-q4-lite) reports images=1 only once it has
+        # started - so a value decided at startup is decided against an engine that has not answered yet.
+        self.vision_reader = None
         self.settings = {**DEFAULTS, **(settings or {})}
         self.servers = {name: McpServer(name, cfg, self.settings) for name, cfg in servers.items()}
         self.threads: list[threading.Thread] = []
@@ -750,9 +755,10 @@ class McpHub:
         if cap > 0 and full > cap:
             text = text[:cap] + (f"\n\n[... truncated: the tool returned {full:,} characters; only the first "
                                  f"{cap:,} are shown]")
-        if ok and out.get("images") and self.settings["image_results"]:
-            # what the MODEL reads, and only when image_results says pictures reach it.  out["images"] above is
-            # the separate question: the page shows the person the picture whether or not this model can see it.
+        if ok and out.get("images") and self.media_dir is not None \
+                and resolve_image_results(self.settings, bool(self.vision_reader and self.vision_reader())):
+            # what the MODEL reads, decided now rather than at startup.  out["images"] above is the separate
+            # question: the page shows the person the picture whether or not this model can see it.
             out["model_content"] = [{"type": "text", "text": text.replace(": not shown to the model]", ": image attached]")}] + [
                 {"type": "image", "source": str(Path(self.media_dir) / im["url"].split("/")[-1])}
                 for im in out["images"]]

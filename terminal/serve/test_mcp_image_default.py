@@ -55,14 +55,18 @@ class Default(unittest.TestCase):
                 self.assertTrue(all(im["url"].startswith("tool-media/") for im in result["images"]),
                                 "the picture reaches the page as a served reference, not inline bytes")
 
-    def test_the_server_decides_it_after_the_picture_reader_is_known(self):
+    def test_the_server_leaves_the_decision_to_the_hub_at_call_time(self):
         src = (ROOT / "serve" / "server.py").read_text(encoding="utf-8")
-        at = src.index('hub.settings["image_results"] = resolve_image_results(hub.settings, svc.has_vision())')
-        self.assertLess(src.index("svc = Service(engine, tok"), at)         # the reader is known before it decides
-        # the cache folder is NOT inside that decision any more: showing a tool picture to the person does not
-        # depend on the model's eyes, and gating the folder here is what hid the image from both of them.
-        self.assertNotIn('if hub.settings["image_results"]:\n            hub.media_dir', src)
+        # The hub is told HOW to ask, not WHAT the answer was at startup.  server-before-model means the port is
+        # up before the engine, and an in-engine reader (Hy4 / Inkling / Ling / strata-q4-lite) answers
+        # images=1 only once it has started - so a value resolved and stored in main() is decided against an
+        # engine that has not answered yet, which is exactly how a Qwen4 with its picture reader installed kept
+        # reporting every tool picture as "not shown to the model".
+        self.assertIn("hub.vision_reader = svc.has_vision", src)
+        self.assertNotIn('hub.settings["image_results"] = resolve_image_results(hub.settings, svc.has_vision())', src)
+        # the cache folder is still not gated on the model's eyes: showing the person a picture is separate
         self.assertIn("hub.media_dir = tool_media_dir(a, cfg)", src)
+        self.assertNotIn('if hub.settings["image_results"]:\n            hub.media_dir', src)
 
 
 if __name__ == "__main__":

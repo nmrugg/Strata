@@ -5106,10 +5106,19 @@ class Service:
 
     def has_vision(self) -> bool:
         """Whether this server can read images: either a separate vision encoder (Flash-Next)
-        or an in-process Hy4-Flash / Inkling-2-Mini engine that reported `images=1`."""
+        or an in-process Hy4-Flash / Inkling-2-Mini engine that reported `images=1`.
+
+        The standalone strata-q4-lite was missing from that list.  It reads pictures in-process through
+        `--vision <Vision.strata>` (serve/qwen4_kind.py gates the flag on the engine's own answer, and
+        q4_serve.hpp prints `images=1` in its INFO line), so a Qwen4 .strata start with the picture reader
+        loaded still reported has_vision() False: mcp.resolve_image_results then turned tool images off, no
+        model_content was built, and every picture a tool returned stayed "[image ...: not shown to the
+        model]" even though the engine could see it."""
         if self.vision is not None:
             return True
-        return bool((self.hy4 or self.inkling or getattr(self, "ling32", False)) and (getattr(self.engine, "info", None) or {}).get("images") == 1)
+        return bool((self.hy4 or self.inkling or getattr(self, "ling32", False)
+                     or getattr(self.engine, "q4s_engine", False))
+                    and (getattr(self.engine, "info", None) or {}).get("images") == 1)
 
     def inkling_default_budget(self, effort) -> int:
         """Inkling's default thinking budget at a level: STRATA_INKLING_THINKING_BUDGET (or the config's inkling_thinking_budget) names one number
@@ -11263,7 +11272,6 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
         # model that has no reader the folder was never made, so the tool's image was never written, never served,
         # and the chat showed only "[image ...: not shown to the model]" - to the human as well as to the model.
         # image_results now decides only what the MODEL is given; you get the picture either way.
-        hub.settings["image_results"] = resolve_image_results(hub.settings, svc.has_vision())
         hub.media_dir = tool_media_dir(a, cfg)
         try:
             hub.media_dir.mkdir(parents=True, exist_ok=True)
@@ -11271,12 +11279,23 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
             # better to say so once at the start than to let every tool picture fail, one request at a time
             print(f"[strata] tool images: the cache folder {hub.media_dir} cannot be used ({e}) - a tool's "
                   "picture is named in the text instead of shown", flush=True)
-            hub.settings["image_results"] = False
             hub.media_dir = None
-        else:
+
+        hub.vision_reader = svc.has_vision          # asked per tool result, not decided here (see McpHub)
+
+        def report_tool_images():
+            """#2343, said once the model is known.  settings["image_results"] is left as what the config said
+            (None / true / false): whether pictures reach the model is resolved per tool result by the hub,
+            because with item server-before-model the engine's images=1 answer does not exist yet at this point.
+            Deciding it here and storing the answer is what left a Qwen4 with its picture reader installed
+            telling every tool picture "not shown to the model"."""
+            reaches = resolve_image_results(hub.settings, svc.has_vision()) and hub.media_dir is not None
             print(f"[strata] tool images are cached in {hub.media_dir}"
-                  + ("" if hub.settings["image_results"]
-                     else " (shown to you; this model reads no pictures, so not to the model)"), flush=True)
+                  + ("" if reaches else " (shown to you; this model reads no pictures, so not to the model)"),
+                  flush=True)
+
+        if not web_first:
+            report_tool_images()                    # an eager start knows the answer now; the loader says it later
         print(f"[strata] starting {len(hub.servers)} MCP server{'s' * (len(hub.servers) != 1)} for the web app's "
               f"chat: {', '.join(hub.servers)}", flush=True)
         hub.start()
@@ -11290,7 +11309,13 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
     # PORT (fork, item server-before-model): with the port already up the model loads on a thread, and the bell
     # belongs to the model being usable (its whole point), not to the port.  The banner keeps its "ready: http"
     # wording - LESSONS.md greps for it to find where one process's log lines end and the next one's begin.
-    loader = start_model_load(svc, bell, post_load_notes) if web_first else None
+    def model_ready():
+        """What only becomes knowable once the engine is up: the INFO warnings, and whether this model reads
+        pictures (report_tool_images above, which #2343 needs the engine's images=1 answer for)."""
+        if hub is not None:
+            report_tool_images()
+        post_load_notes()
+    loader = start_model_load(svc, bell, model_ready) if web_first else None
     print(f"ready: http://{here}:{bound_port}/v1  (OpenAI: /v1/chat/completions, Anthropic: /v1/messages, "
           f"context {engine.max_context} tokens{', images on' if svc.has_vision() else ''}"
           f"{', API key required' if svc.api_key else ''}{', model loading' if web_first else ''})", flush=True)
