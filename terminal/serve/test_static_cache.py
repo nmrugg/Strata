@@ -140,8 +140,10 @@ class SpriteInlined(Server):
         # the page to 42,028 bytes on 2026-11-22, and the five live-code-block icons took it to 43,158 the same
         # day, so the ceiling moved with the reason stated rather than the markup being squeezed to fit a
         # number nobody re-measured.  The tool-name alias box (todo #mcp-tool-alias: a title, one sentence, a
-        # textarea, a chip row and a Save) took it to 44,197 on 2026-12-03.
-        self.assertLess(len(html.encode()), 45000, "the page stayed a sane size")
+        # textarea, a chip row and a Save) took it to 44,197 on 2026-12-03.  Wiring in the Experts view (#5723 -
+        # a tab button, a card with the saved-at line, the error line, a canvas and the tip, and the
+        # experts.js script tag) took it to 45,206 on 2026-12-07; no new symbol joined the 38 already inlined.
+        self.assertLess(len(html.encode()), 46000, "the page stayed a sane size")
 
     def test_the_symbols_come_before_the_first_use(self):
         code, _, body = get(self.conn, "/")

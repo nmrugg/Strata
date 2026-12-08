@@ -415,7 +415,14 @@ class ChatSidebar(unittest.TestCase):
         self.assertIn('id="view-settings"', self.html)
         self.assertIn('id="mcp-set-list"', self.html)
         self.assertIn('id="mcp-set-add"', self.html)
-        self.assertIn('"chat", "monitor", "about", "settings"', self.js)     # showTab knows the fourth view
+        # showTab knows the fourth view.  Not the exact list: the Experts tab (#5723) joined it, and the note
+        # two lines down is precisely why - a grown literal is a stale literal, not a broken page.  Assert the
+        # four names are all known, in any order, with room for more.
+        m = re.search(r'tab = \[([^\]]*)\]\.includes\(name\)', self.js)
+        self.assertIsNotNone(m, "showTab's tab list is gone")
+        known = set(re.findall(r'"([a-z]+)"', m.group(1)))
+        self.assertTrue({"chat", "monitor", "about", "settings"} <= known,
+                        f"showTab lost a view, it knows only {sorted(known)}")
         # the branch, not the whole line: what the view loads when it opens grows, and pinning the exact
         # text made this fail the day a third loader was added (a stale literal, not a broken page)
         self.assertIn('if (tab === "settings") { mcpSnapshot(); loadMcp(); loadConfig();', self.js)
@@ -494,7 +501,7 @@ class ChatSidebar(unittest.TestCase):
         css = (Path(__file__).parent / "web" / "app.css").read_text(encoding="utf-8")
         self.assertIn(".settings { max-width: 860px; }", css)
         self.assertIn(".monitor, .about, .settings {", css)
-        self.assertIn(".view--monitor, .view--about, .view--settings { overflow-y: auto; }", css)
+        self.assertIn(".view--monitor, .view--about, .view--settings, .view--experts { overflow-y: auto; }", css)
         self.assertIn(".settings .st-card { display: flex; flex-direction: column; gap: var(--st-s-3); }", css)
         # a textarea is not a one-line input: .st-input's 44px height and zero vertical padding made every
         # argument list a clipped strip with no padding above the text

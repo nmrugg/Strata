@@ -153,13 +153,17 @@ class Harness:
         while time.time() < deadline:
             try:
                 with urllib.request.urlopen(self.base + "/health", timeout=1.0) as r:
-                    if r.status == 200:
+                    # item server-before-model: the port answers /health before the model is up, so a 200 here
+                    # means only that the server is listening.  These tests read /v1/status and post requests,
+                    # both of which need the engine running, so wait for what changed: "loaded".  A server that
+                    # says it is loading is not a server that is ready.
+                    if r.status == 200 and json.loads(r.read().decode("utf-8")).get("loaded"):
                         return self
             except Exception:
                 if self.proc.poll() is not None:
                     raise RuntimeError(f"server exited early ({self.proc.returncode}):\n{self.proc.stdout.read() if self.proc.stdout else ''}")
                 time.sleep(0.1)
-        raise RuntimeError("server did not become healthy in time")
+        raise RuntimeError("server did not load its model in time")
 
     def __exit__(self, *_exc):
         if self.proc is not None and self.proc.poll() is None:
