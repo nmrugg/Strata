@@ -27,6 +27,7 @@ class ChatSidebar(unittest.TestCase):
         self.js = (web / "app.js").read_text(encoding="utf-8")
         self.preview = (web / "preview.js").read_text(encoding="utf-8")
         self.store = (web / "chatstore.js").read_text(encoding="utf-8")
+        self.history = (web / "history.js").read_text(encoding="utf-8")
         # upstream split the page into modules. Most of these checks are about the page, not about one file,
         # so they read the whole thing; self.js stays for the few that are specifically about app.js.
         self.page = "".join((web / f).read_text(encoding="utf-8") for f in
@@ -698,12 +699,13 @@ console.log(JSON.stringify(bad));
         # and no control could reclaim it.  A thinking block never did that, because its "the reader touched
         # this" lives on the DOM element.  Now both are display state: dropped when the turn ends, and kept out
         # of the record on the way out and on the way back in.
-        self.assertIn("for (const t of m.tools || []) delete t.open;", self.body("startTurn"))
-        self.assertIn("tools: (m.tools || []).map((t) => ({...t, open: undefined}))", self.js)   # cleanMessages
-        self.assertIn("c.messages = dropToolOpen(c.messages || []);", self.body("openChats", self.ui))  # records an
+        self.assertIn("for (const t of m.tools || []) delete t.open;", self.body("send"))
+        # cleanMessages lives in history.js upstream; it keeps the flag out of the record on the way out
+        self.assertIn("open: undefined", self.body("cleanMessages", self.history))
+        self.assertIn("chats = dropToolOpen(await chatStore.all())", self.body("openChats", self.ui))  # records arriving
         self.assertIn("fromScreen ? messages : dropToolOpen(store.get(\"chat\", []))",            # older page wrote
-            self.js)
-        self.assertIn("const dropToolOpen = (list) =>", self.js)
+            self.ui)
+        self.assertIn("const dropToolOpen = (list) =>", self.ui)
         # and the page's own open/close must not be mistaken for the reader's.  This is a comparison, not a
         # consumed flag: a browser queues the toggle event, so with two events in flight the first used to eat
         # the flag and the second - the page's own change - was read as a click, which set t.open and meant the
@@ -736,7 +738,7 @@ console.log(JSON.stringify(bad));
         What still has to be true, and is what the original test was really protecting: a browser that only
         ever had "strata.chat" must not open on an empty list and look like it lost the conversation.
         Upstream reads that key once, when the store is empty, in openChats()."""
-        self.assertIn('const old = fromScreen ? messages : store.get("chat", []);', self.ui)
+        self.assertIn('const old = fromScreen ? messages : dropToolOpen(store.get("chat", []));', self.ui)
         self.assertIn("chats = [c];", self.ui)                       # the migrated chat becomes a record
         self.assertIn("chatStore.put(H.cleanChat(c));", self.ui)     # ... and is written back like any other
 

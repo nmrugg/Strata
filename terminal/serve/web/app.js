@@ -1465,6 +1465,10 @@ async function send(payload) {
   if (panel) return;                                  // something is open above (an edit): finish it first
   if (busy) { park(p, own); return; }
   clearUndo();
+  // PORT (fork, #tool-open-not-persisted): open/closed is display state for the turn being read, not a
+  // property of the conversation. Cleared when a turn starts, so a block opened three chats ago does not
+  // come back already expanded.
+  for (const m of messages) for (const t of m.tools || []) delete t.open;
   const key = draftKey();                            // taken BEFORE the message lands: a blank chat is keyed differently, and after the push it would not be
   messages.push({role: "user", text: p.text, images: p.images, files: p.files, time: Date.now()});
   if (own) {

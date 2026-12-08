@@ -71,15 +71,22 @@ function setSidebarW(w, save) {
   if (save) store.set("sidebarw", sidebarW);
 }
 
+// PORT (fork, todo #tool-open-not-persisted): whether a tool block is open is a reading choice for THIS
+// turn, not part of the conversation. Upstream keeps it on the tool record, so one tap pins a call open
+// through every reload after it - and a chat full of expanded calls is unreadable. Stripped where records
+// arrive from the store, so an old record that already carries it is cleaned on the way in.
+const dropToolOpen = (list) => (list || []).map((m) => (m && m.tools
+  ? {...m, tools: m.tools.map((t) => ({...t, open: undefined}))} : m));
+
 // ------------------------------------------------------------------ the saved-chats list (#1787)
 // Turning the list on: the chat on the screen becomes the first record. Only when the switch is flipped in this visit: on a page
 // load the list is the list, so a fresh chat stays empty and the single chat of before ("strata.chat") is read once, when the
 // store is empty.
 async function openChats(fromScreen) {
   await chatStore.start();
-  chats = await chatStore.all();
+  chats = dropToolOpen(await chatStore.all());   // the array from getAll is ours to clean, in place
   if (!chats.length) {
-    const old = fromScreen ? messages : store.get("chat", []);
+    const old = fromScreen ? messages : dropToolOpen(store.get("chat", []));
     if (old.length) {
       const c = {...H.newChat(), messages: old, time: old[old.length - 1].time || Date.now()};
       chats = [c];
