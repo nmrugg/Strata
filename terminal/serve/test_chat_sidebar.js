@@ -10,6 +10,7 @@
 const assert = require("assert");
 const fs = require("fs");
 const path = require("path");
+const vm = require("vm");
 
 // A rejected promise nobody catches is a bug this harness would otherwise say nothing about: the page keeps
 // working and the failure never surfaces.  Reported the moment it happens, with a non-zero exit - a collector
@@ -291,7 +292,7 @@ function run(hooks, stored, seed, shared) {
   const SCRIPT_ORDER = ["i18n.js", "preview.js", "math.js", "math-adapter.js", "history.js", "chatstore.js",
                         "ime.js", "experts.js", "chats-ui.js", "app.js"];
   const source = SCRIPT_ORDER.map((f) => fs.readFileSync(path.join(__dirname, "web", f), "utf8")).join("\n") +
-    "\nreturn {get chats() { return chats; }, get chat() { return chat; }, " +
+    "\nglobalThis.__api = {get chats() { return chats; }, get chat() { return chat; }, " +
     "get messages() { return messages; }, get db() { return db; }, get attachments() { return attachments; }, chatTitle, groupName, startChat, openChat, markdown, markdownBlocks, inline, highlight, esc, codeBlock, HL, HL_LANG, HL_MAX, hlSplit, hlRun, hlToks, tokHtml, codeSrc, placePopover, " +
     "deleteChat, renameChat, cloneChat, exportChatMd, saveChat, writeChat, renderSidebar, setBusy, send, queuePush, poll, noteLive, deleteAttachmentsOnly, addFiles, msgEl, msgRow, updateAssistant, renderBubble, toolHtml, toolBodyHtml, renderChat, retryTurn, emptyTurn, turnFailed, syncError, " +
     "bubbleParts, toolSync, toolOpen, onTool, render, apiMessages, assistantMessages, turnMarkdown, safeFileName, safeToolMedia, toolImageBlob, " +
@@ -311,7 +312,21 @@ function run(hooks, stored, seed, shared) {
     "loadMcp, renderMcp, mcpServers, get mcpInfo() { return mcpInfo; }, " +
     "aliasPairs, aliasText, renderMcpAliases, mcpAliasSave, " +
     "setQuery: (v) => { sidebarQuery = v; renderSidebar(); }, el: document.getElementById, get chatMenu() { return activePopover; }, get viewerEl() { return viewerEl; }, get modalEl() { return msgModal; }, get lastLive() { return lastLive; }, get settingsModal() { return settingsModal; }, openChatPicker, parseChatsJsonl, chatToJsonl, parseLlamaJsonl, parseImport, unzipEntries, zipTexts, row: (cls) => document.getElementById(\"sidebar-list\").children.find((c) => c.className.includes(cls))};";
-  const api = {s: new Function(...names, source)(...names.map((n) => env[n])), stored, records: idb.records, calls: idb.calls, win, confirms, confirmAnswer, copied,
+  // A real global object, not parameters. The page's modules are IIFEs that do `root.StrataHistory = api`
+  // on globalThis; passing document/window/fetch as parameters to new Function() shadowed the global, so a
+  // module's own `document` reached the Node global instead of the stub. A vm context makes the stubs the
+  // globals the scripts actually see, and lets the modules publish to globalThis as they do in a browser.
+  // A fresh vm context has the JS built-ins but none of the platform ones a browser supplies, so the ones
+  // the page reaches for are handed over from Node - otherwise the first URLSearchParams in i18n.js stops
+  // the whole page from loading. Anything the stubs already provide (fetch, setTimeout, performance) is not
+  // overwritten.
+  const PLATFORM = ["URL", "URLSearchParams", "Blob", "File", "atob", "btoa", "TextEncoder", "TextDecoder",
+                    "AbortController", "AbortSignal", "crypto", "structuredClone", "DOMParser"];
+  const platform = {};
+  for (const k of PLATFORM) if (typeof globalThis[k] !== "undefined") platform[k] = globalThis[k];
+  const ctx = vm.createContext(Object.assign({console}, platform, env));
+  vm.runInContext(source, ctx, {filename: "strata-page.js"});
+  const api = {s: ctx.__api, stored, records: idb.records, calls: idb.calls, win, confirms, confirmAnswer, copied,
                fetches, timers, registers, body: document.body, opened, fireDoc: (t, ev) => (document._l[t] || []).forEach((f) => f(ev)), flush: () => { while (raf.length) raf.shift()(); }};
   return api;
 }
