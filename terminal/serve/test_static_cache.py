@@ -143,7 +143,11 @@ class SpriteInlined(Server):
         # textarea, a chip row and a Save) took it to 44,197 on 2026-12-03.  Wiring in the Experts view (#5723 -
         # a tab button, a card with the saved-at line, the error line, a canvas and the tip, and the
         # experts.js script tag) took it to 45,206 on 2026-12-07; no new symbol joined the 38 already inlined.
-        self.assertLess(len(html.encode()), 46000, "the page stayed a sane size")
+        # Adopting upstream's frontend (sync/upstream-frontend) took it to 50,103: upstream's index.html carries
+        # the header Load/Unload control, the Context gauge's three segments and its legend, and the drawer's
+        # extra rows.  The assertions above this one - no "c2pa:manifest", no "<metadata", exactly 38 symbols -
+        # are what actually detect the blob; this number only catches a jump of the manifest's order of magnitude.
+        self.assertLess(len(html.encode()), 56000, "the page stayed a sane size")
 
     def test_the_symbols_come_before_the_first_use(self):
         code, _, body = get(self.conn, "/")
