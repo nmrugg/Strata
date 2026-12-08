@@ -24,7 +24,10 @@
   "chat.projectionOn": "projection activée",
   "chat.stopped": "Arrêtée",
   "chat.stoppedLower": "arrêtée",
-  "chat.tokens": {"one": "{n} token", "other": "{n} tokens"},
+  "chat.tokens": {
+    "one": "{n} token",
+    "other": "{n} tokens"
+  },
   "chat.toolCalls": {
     "one": "{n} appel d’outil",
     "other": "{n} appels d’outils"
@@ -70,6 +73,8 @@
   "drawer.maxTokens": "Tokens max.",
   "drawer.maxTokensNote": "vide = jusqu’à la fin",
   "drawer.mcp": "Utiliser les outils des serveurs MCP",
+  "drawer.mcpThinking": "Garder le raisonnement entre les appels",
+  "drawer.mcpThinkingNote": "Le modèle conserve ce qu'il a pensé entre les appels d'outils ; cela coûte du contexte et évite une relecture.",
   "drawer.medium": "Moyen",
   "drawer.off": "Désactivé",
   "drawer.random": "Aléatoire",

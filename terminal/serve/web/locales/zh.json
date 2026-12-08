@@ -24,8 +24,12 @@
   "chat.projectionOn": "投影开启",
   "chat.stopped": "已停止",
   "chat.stoppedLower": "已停止",
-  "chat.tokens": {"other": "{n} 个 token"},
-  "chat.toolCalls": {"other": "{n} 次工具调用"},
+  "chat.tokens": {
+    "other": "{n} 个 token"
+  },
+  "chat.toolCalls": {
+    "other": "{n} 次工具调用"
+  },
   "chat.toolLimit": "已在 {n} 轮工具调用的上限处停止 (mcp.max_rounds)",
   "chat.untitled": "新聊天",
   "chat.you": "你",
@@ -67,6 +71,8 @@
   "drawer.maxTokens": "最大 token 数",
   "drawer.maxTokensNote": "留空 = 直到完成",
   "drawer.mcp": "使用 MCP 服务器的工具",
+  "drawer.mcpThinking": "保留工具调用之间的思考",
+  "drawer.mcpThinkingNote": "模型会在工具调用之间保留其思考内容；这会占用上下文，但可以避免重新读取。",
   "drawer.medium": "中",
   "drawer.off": "关",
   "drawer.random": "随机",
@@ -116,15 +122,21 @@
   "hist.editAnswerTitle": "修改回答的文字。不会发送请求。",
   "hist.editLabel": "编辑回答",
   "hist.editNote": "该回答之前的思考过程和工具调用会被移除。不会发送请求。",
-  "hist.editRemoves": {"other": "保存会隐藏其后的 {n} 条消息。"},
+  "hist.editRemoves": {
+    "other": "保存会隐藏其后的 {n} 条消息。"
+  },
   "hist.edited": "已编辑",
-  "hist.editedHidden": {"other": "回答已编辑，隐藏了 {n} 条消息"},
+  "hist.editedHidden": {
+    "other": "回答已编辑，隐藏了 {n} 条消息"
+  },
   "hist.editedOnly": "回答已编辑",
   "hist.empty": "回答是空的",
   "hist.emptyText": "保存前请先写点内容。",
   "hist.finishFirst": "请先完成打开着的内容",
   "hist.finishFirstText": "保存它，或点击取消。",
-  "hist.hidden": {"other": "已隐藏 {n} 条消息"},
+  "hist.hidden": {
+    "other": "已隐藏 {n} 条消息"
+  },
   "hist.lostText": "此浏览器只保留了名称，没有保留内容。请开始新聊天并重新附加。",
   "hist.lostText2": "此浏览器只保留了名称，没有保留内容。请重新附加。",
   "hist.lostTitle": "需要重新添加附件",
@@ -209,7 +221,9 @@
   "sidebar.delete": "删除此聊天",
   "sidebar.deleteShort": "删除",
   "sidebar.expand": "展开聊天列表",
-  "sidebar.foot": {"other": "{n} 个聊天 · 保存在此浏览器中"},
+  "sidebar.foot": {
+    "other": "{n} 个聊天 · 保存在此浏览器中"
+  },
   "sidebar.nameFor": "此聊天的名称",
   "sidebar.noMatch": "没有匹配的聊天",
   "sidebar.none": "还没有聊天",

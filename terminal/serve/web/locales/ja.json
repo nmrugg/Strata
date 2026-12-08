@@ -24,8 +24,12 @@
   "chat.projectionOn": "プロジェクションオン",
   "chat.stopped": "停止しました",
   "chat.stoppedLower": "停止",
-  "chat.tokens": {"other": "{n} トークン"},
-  "chat.toolCalls": {"other": "ツール呼び出し {n} 回"},
+  "chat.tokens": {
+    "other": "{n} トークン"
+  },
+  "chat.toolCalls": {
+    "other": "ツール呼び出し {n} 回"
+  },
   "chat.toolLimit": "ツールのラウンド上限 {n} 回で停止 (mcp.max_rounds)",
   "chat.untitled": "新しいチャット",
   "chat.you": "あなた",
@@ -67,6 +71,8 @@
   "drawer.maxTokens": "最大トークン数",
   "drawer.maxTokensNote": "空欄 = 最後まで",
   "drawer.mcp": "MCP サーバーのツールを使う",
+  "drawer.mcpThinking": "ツール呼び出しの間の思考を保つ",
+  "drawer.mcpThinkingNote": "モデルはツール呼び出しの間の思考を保持します。コンテキストを消費しますが、再読み込みを防ぎます。",
   "drawer.medium": "中",
   "drawer.off": "オフ",
   "drawer.random": "ランダム",
@@ -116,15 +122,21 @@
   "hist.editAnswerTitle": "回答の文章を直します。リクエストは送られません。",
   "hist.editLabel": "回答を編集",
   "hist.editNote": "回答のこれまでの思考とツール呼び出しは削除されます。リクエストは送られません。",
-  "hist.editRemoves": {"other": "保存すると、これ以降の {n} 件のメッセージが非表示になります。"},
+  "hist.editRemoves": {
+    "other": "保存すると、これ以降の {n} 件のメッセージが非表示になります。"
+  },
   "hist.edited": "編集済み",
-  "hist.editedHidden": {"other": "回答を編集しました。{n} 件のメッセージを非表示"},
+  "hist.editedHidden": {
+    "other": "回答を編集しました。{n} 件のメッセージを非表示"
+  },
   "hist.editedOnly": "回答を編集しました",
   "hist.empty": "回答が空です",
   "hist.emptyText": "保存する前に何か入力してください。",
   "hist.finishFirst": "先に開いているものを終えてください",
   "hist.finishFirstText": "保存するか、キャンセルを押してください。",
-  "hist.hidden": {"other": "{n} 件のメッセージを非表示"},
+  "hist.hidden": {
+    "other": "{n} 件のメッセージを非表示"
+  },
   "hist.lostText": "このブラウザーには名前だけが残り、内容は残っていません。新しいチャットを始めて、もう一度添付してください。",
   "hist.lostText2": "このブラウザーには名前だけが残り、内容は残っていません。もう一度添付してください。",
   "hist.lostTitle": "添付をもう一度追加してください",
@@ -209,7 +221,9 @@
   "sidebar.delete": "このチャットを削除",
   "sidebar.deleteShort": "削除",
   "sidebar.expand": "チャット一覧を開く",
-  "sidebar.foot": {"other": "{n} 件のチャット · このブラウザーに保存"},
+  "sidebar.foot": {
+    "other": "{n} 件のチャット · このブラウザーに保存"
+  },
   "sidebar.nameFor": "このチャットの名前",
   "sidebar.noMatch": "一致するチャットはありません",
   "sidebar.none": "チャットはまだありません",

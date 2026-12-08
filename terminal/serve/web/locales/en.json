@@ -76,6 +76,8 @@
   "drawer.maxTokens": "Max tokens",
   "drawer.maxTokensNote": "empty = until done",
   "drawer.mcp": "Use tools from MCP servers",
+  "drawer.mcpThinking": "Keep tool-round thinking",
+  "drawer.mcpThinkingNote": "the model keeps what it thought between tool calls; costs context, saves a re-read",
   "drawer.medium": "Medium",
   "drawer.off": "Off",
   "drawer.random": "Random",
