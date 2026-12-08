@@ -4708,6 +4708,14 @@ class Service:
         self.last_request_at = None                      # when a request last started or finished
         self.started_at = time.time()
         self.instance_id = uuid.uuid4().hex
+        # PORT (fork, item server-before-model): the port listens before the model is up, so a page has to be told
+        # which of three states it is in - still loading, up, or it failed and why.  /health's "loaded" alone cannot
+        # say (it is just "the engine child process has not exited"), and with the port up first it would read as a
+        # plain false forever.  The merge dropped this with start_model_load(); serve/web/app.js still reads
+        # health.loading and health.load_error, so until this came back those two states could never be shown.
+        self.loading = False                            # the background load is running
+        self.load_error = None                          # why the model did not come up, when it did not
+        self.load_seconds = None                        # how long the load took, once it has
         self.status_lock = threading.Lock()
         self.admission_changed = threading.Condition(self.status_lock)
         self.mcp = None                                  # serve/mcp.py's McpHub when MCP servers are configured
@@ -5482,6 +5490,7 @@ class Service:
             if isinstance(e, OSError):
                 raise EngineDied(f"the engine could not be started: {e}") from e
             raise
+        self.load_error = None                        # item server-before-model: a load that worked ends the report
         print("[strata] the engine is running again", flush=True)
         if self.restore_after_load:                      # an image job unloaded it: its conversation comes back
             images_api.restore_session(self)
@@ -8721,11 +8730,19 @@ def make_handler(svc: Service):
                 self._send_static(page, "text/html; charset=utf-8", build=self._page_bytes,
                                   extra={"Content-Security-Policy": PAGE_CSP} if not path else None)
             elif path in ("/health", "/api/health"):
-                self._json(200, {"status": "ok", "max_context": svc.reported_ctx(), "model": svc.model,
-                                 "family": svc.family,
-                                 "images": svc.has_vision(), "api_key": bool(svc.api_key),
-                                 "image_generation": svc.images is not None,
-                                 "loaded": svc.loaded(), "service": "strata"})
+                # PORT (fork, item server-before-model): "loaded" cannot tell still-loading from never-started, and
+                # with the port up before the model it reads a plain false forever.  loading/load_error/load_seconds
+                # are what serve/web/app.js's healthPill() and the "model did not start" text are written against.
+                body = {"status": "ok", "max_context": svc.reported_ctx(), "model": svc.model,
+                        "family": svc.family,
+                        "images": svc.has_vision(), "api_key": bool(svc.api_key),
+                        "image_generation": svc.images is not None,
+                        "loaded": svc.loaded(), "loading": bool(svc.loading), "service": "strata"}
+                if svc.load_seconds:
+                    body["load_seconds"] = round(svc.load_seconds, 1)
+                if svc.load_error:
+                    body["load_error"] = svc.load_error
+                self._json(200, body)
             elif path.startswith("/v1/images/files/"):
                 # response_format url: the name (32 random hex digits) is the access, as an OpenAI image URL is
                 f = svc.images.file(path[len("/v1/images/files/"):]) if svc.images is not None else None
@@ -10112,6 +10129,46 @@ def serve(svc: Service, host="127.0.0.1", port=8095) -> ThreadingHTTPServer:
     return httpd
 
 
+def start_model_load(svc: Service, bell: str = "", when_ready=None) -> threading.Thread:
+    """PORT (fork, item server-before-model): the port is listening already, so the model comes up here, on a thread.
+
+    The FIFO is held for the whole load, because that is the lock a request takes before it calls
+    ensure_loaded() itself - so a request that arrives while the model is starting waits its turn and is then
+    served, the same as one that arrived behind another conversation.  It is not refused: prepare() answers
+    503 "the engine is starting" only when the context is unknown (#344), and a lazy engine already knows its
+    context from --max-context.
+
+    A load that FAILS leaves the server up.  The page, the Monitor and /health are then the only place the
+    owner can read why, and a process that exits at that point takes the answer with it; the next request
+    tries to load again, as it does for an engine that died."""
+    svc.loading, svc.load_error, svc.load_seconds = True, None, None
+    t0 = time.time()
+
+    def go():
+        problem = None
+        try:
+            with svc.fifo:
+                svc.ensure_loaded()
+        except BaseException as e:                        # noqa: BLE001 - a thread that dies quietly is the bug
+            problem = e
+        svc.loading = False
+        if problem is not None:
+            svc.load_error = str(problem) or type(problem).__name__
+            print(f"[strata] the model did not start: {svc.load_error}", flush=True)
+            print("[strata] the page and the API stay up; the next request tries to load the model again",
+                  flush=True)
+            return
+        svc.load_seconds = time.time() - t0
+        if when_ready is not None:                        # the INFO warnings, then anything waiting on the model
+            when_ready()
+        print(f"[strata] model ready: {svc.model}, context {svc.reported_ctx():,} tokens, "
+              f"{svc.load_seconds:.1f} s{bell}", flush=True)
+
+    thread = threading.Thread(target=go, daemon=True)
+    thread.start()
+    return thread
+
+
 def start_engine_or_fallback(cfg: dict, exe: str, effort_end: list[str] | None, env: dict, lazy: bool, tok, *, offline: bool = False,
                              batch_telemetry=None):
     """Start the run config's engine. A config written for the all-cards split engine (strata_control/split_engine.py) carries the
@@ -10804,6 +10861,7 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
         if blocked:
             ap.error("--offline cannot be strict for this profile: " + "; ".join(blocked))
     lazy = False
+    web_first = False                                   # set in the strata branch below; the mock engine has
     if a.engine == "strata":
         if not cfg:
             ap.error("--engine strata needs --config")
@@ -10818,6 +10876,14 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
             pretty = ", ".join(f"{k}={v}" for k, v in sampling_defaults.items())
             print(f"[strata] sampling defaults from the config: {pretty}", flush=True)
         lazy = a.lazy or cfg.get("lazy_load") is True
+        # PORT (fork, item server-before-model).  The engine constructor is what blocks for a minute or two, so
+        # the port cannot listen until the model is up - and a page with nothing to open has one signal ("my
+        # fetch of /health stopped failing"), which cannot tell "still loading" from "never started".  Both
+        # engines are therefore built lazy and started for real by start_model_load() the moment the port is
+        # listening: it takes the FIFO exactly as a request does, so a request that arrives mid-load waits its
+        # turn rather than meeting an engine that has never started.  --lazy is unchanged: nobody loads it
+        # until a request.
+        web_first = not lazy
         for line in card_roles_lines(cfg):             # the card roles: said first; every card Off stops here, before anything touches a card
             print(line, flush=True)
         if cfg.get("vision"):
@@ -10842,11 +10908,14 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
                       "encoder's GPU, or the first picture may not get it", flush=True)
             try:
                 vision = Vision(vcfg, log=appendlog.open_append(cfg["log"]) if cfg.get("log") else None,
-                                env=vision_env(cfg, env), lazy=lazy)
+                                env=vision_env(cfg, env), lazy=True)   # PORT: lazy from here on - the loader
+                                                                       # thread (or the first request, with
+                                                                       # --lazy) starts the real process
             except (RuntimeError, OSError) as e:             # #5266: a reader that does not start (GPU, then CPU) never stops the engine: text only, one plain line
                 cfg = text_only_after_reader_failure(cfg, e)
                 vision = None
         print("model unloaded; the first request loads it ..." if lazy else
+              "the page and the API come up before the model: it loads in the background" if web_first else
               "loading the model (the first start takes a minute or two) ...", flush=True)
         from serve import replicas as rp
         try:
@@ -10906,17 +10975,22 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
             raise SystemExit(f"[strata] config {e}")
         extra_args = [*(effort_end or []), *loop_think]
         if groups:
-            engine = start_replicas(cfg, groups, exe, extra_args, lazy, offline=a.offline)
+            engine = start_replicas(cfg, groups, exe, extra_args, True, offline=a.offline)
         elif split:
-            engine = start_split(cfg, split, exe, extra_args, lazy, offline=a.offline)
+            engine = start_split(cfg, split, exe, extra_args, True, offline=a.offline)
         else:
-            engine = start_engine_or_fallback(cfg, exe, effort_end, env, lazy, tok, offline=a.offline, batch_telemetry=a.batch_telemetry)
+            engine = start_engine_or_fallback(cfg, exe, effort_end, env, True, tok, offline=a.offline, batch_telemetry=a.batch_telemetry)
         engine.silence_s = silence                      # an attribute of its own: restart() keeps it
-        warn_tight_ram(engine.info.get("arena_mib"))
-        note = desktop_vram_note(cfg.get("backend"), engine.info.get("vram_free_mib"), engine.spawn[1],
-                                 linux_desktop()) if not groups and not split else None
-        if note:                                        # #560 #516: before --open starts a browser on that card
-            print(note, flush=True)
+
+        def post_load_notes():
+            """PORT (fork, item server-before-model): the two warnings that can only be made from what the engine
+            reports when it is up (INFO).  Built as a function because the engine no longer runs by the time
+            main() gets here: the loader calls it."""
+            warn_tight_ram(engine.info.get("arena_mib"))
+            note = desktop_vram_note(cfg.get("backend"), engine.info.get("vram_free_mib"), engine.spawn[1],
+                                     linux_desktop()) if not groups and not split else None
+            if note:                                    # #560 #516: before --open starts a browser on that card
+                print(note, flush=True)
     else:
         effort_end = None
         engine, vision, sampling_defaults = MockEngine(tok, a.script or [
@@ -11206,12 +11280,16 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
     svc.start_idle_unload()
     svc.start_vision_idle()
     here = "[::1]" if a.host == "::" else "127.0.0.1" if a.host in ("0.0.0.0", "") else f"[{a.host}]" if ":" in a.host else a.host
+    bell = start_beep(cfg)                              # "start_beep": true in the config; absent is off
+    # PORT (fork, item server-before-model): with the port already up the model loads on a thread, and the bell
+    # belongs to the model being usable (its whole point), not to the port.  The banner keeps its "ready: http"
+    # wording - LESSONS.md greps for it to find where one process's log lines end and the next one's begin.
+    loader = start_model_load(svc, bell, post_load_notes) if web_first else None
     print(f"ready: http://{here}:{bound_port}/v1  (OpenAI: /v1/chat/completions, Anthropic: /v1/messages, "
           f"context {engine.max_context} tokens{', images on' if svc.has_vision() else ''}"
-          f"{', API key required' if svc.api_key else ''})", flush=True)
+          f"{', API key required' if svc.api_key else ''}{', model loading' if web_first else ''})", flush=True)
     print(f"       open http://{here}:{bound_port}/ in a browser to chat; close this window to stop the model", flush=True)
-    bell = start_beep(cfg)                              # "start_beep": true in the config; absent is off
-    if bell:
+    if bell and not web_first:
         print(bell, end="", flush=True)                 # at the end of the ready narration, not before it
     if a.host not in ("127.0.0.1", "localhost", "::1"):
         # issue #26: reachable from other devices - say at which address, and what can still block it
