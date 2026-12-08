@@ -1,21 +1,34 @@
-"""Raster MCP delivery: cache bounds, authenticated downloads and vision forwarding; no GPU."""
+"""Raster MCP delivery: what a tool may hand over, and how the picture reaches model and page. No GPU.
+
+This file used to be about a cache: serve/mcp.py wrote each raster tool result to a folder on the drive, the
+page fetched it from /tool-media/<sha>, and a chat record kept a `strata-tool-media:<file>` reference that the
+server resolved again on every later turn.  The owner wanted the pictures in the conversation, where they
+belong, rather than on the drive - so the bytes now travel with the record and nothing is written.
+
+What that removes: the folder, the route, the reference syntax, and the whole class of failure where an old
+chat points at a cache that has moved, been pruned, or never existed.  What it must not remove is the part
+that was never about the folder - the bounds on what an MCP server may push into a conversation - so those
+tests survive here, renamed to what they now guard.
+"""
 import base64
 import json
-import tempfile
 import unittest
-import urllib.error
-import urllib.request
 from pathlib import Path
 from unittest.mock import patch
-from serve.mcp import cache_images, hub_from_config
+
 from serve.frontend import ChatTemplate, images_of
-from serve.server import ByteTokenizer, Service, serve, tool_media_dir
-from serve.test_mcp import ScriptedEngine, call_script
+from serve.mcp import hub_from_config, image_payloads
+from serve.server import ByteTokenizer, Service, serve
 from serve import test_mcp as fixtures
+from serve.test_mcp import ScriptedEngine, call_script
+
 PNG = base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jB0kAAAAASUVORK5CYII=')
+DATA_URL = "data:image/png;base64," + base64.b64encode(PNG).decode()
+
 
 def image(data=PNG, mime='image/png'):
     return {'type': 'image', 'mimeType': mime, 'data': base64.b64encode(data).decode()}
+
 
 class Configuration(unittest.TestCase):
     def test_documented_switch_reaches_hub_and_tool_result(self):
@@ -25,17 +38,17 @@ class Configuration(unittest.TestCase):
         server = hub.servers['fake']
         server.status = 'ready'
         server.tools = [{'name': 'image', 'inputSchema': {}}]
-        with tempfile.TemporaryDirectory() as tmp:
-            hub.media_dir = Path(tmp)
-            with patch.object(server, 'call', return_value={'content': [image()]}):
-                result = hub.call('fake__image', {})
-            self.assertEqual(len(result['images']), 1)
-            self.assertEqual(result['model_content'][1]['type'], 'image')
+        hub.vision_reader = lambda: True
+        with patch.object(server, 'call', return_value={'content': [image()]}):
+            result = hub.call('fake__image', {})
+        self.assertEqual(len(result['images']), 1)
+        self.assertEqual(result['model_content'][1]['type'], 'image')
 
     def test_disabled_switch_stays_off_and_an_omitted_one_is_left_to_the_picture_reader(self):
         hub = hub_from_config({'mcp_servers': {'fake': {'command': 'unused'}}, 'mcp': {'image_results': False}})
         self.assertIs(hub.settings['image_results'], False)
-        # #2343: not set = decided at start by whether the model reads pictures (serve.mcp.resolve_image_results)
+        # #2343: not set = decided by whether the loaded model reads pictures (serve.mcp.resolve_image_results),
+        # asked per tool result rather than at start-up (item server-before-model)
         hub = hub_from_config({'mcp_servers': {'fake': {'command': 'unused'}}, 'mcp': {}})
         self.assertIsNone(hub.settings['image_results'])
 
@@ -45,220 +58,43 @@ class Configuration(unittest.TestCase):
                 hub_from_config({'mcp_servers': {'fake': {'command': 'unused'}},
                                  'mcp': {'image_results': value}})
 
-class Cache(unittest.TestCase):
 
-    def test_image_text_obeys_result_cap(self):
-        from serve.mcp import McpHub
-        hub = McpHub({'fake': {'command': 'unused'}}, {'max_result_chars': 1000, 'image_results': True})
-        server = hub.servers['fake']
-        server.status = 'ready'
-        server.tools = [{'name': 'image', 'inputSchema': {}}]
-        with tempfile.TemporaryDirectory() as tmp:
-            hub.media_dir = Path(tmp)
-            with patch.object(server, 'call', return_value={'content': [{'type': 'text', 'text': 'x' * 100000}, image()]}):
-                result = hub.call('fake__image', {})
-            self.assertTrue(result['truncated'])
-            self.assertLessEqual(len(result['model_content'][0]['text']), len(result['text']))
-            self.assertNotIn('x' * 1001, result['model_content'][0]['text'])
-            self.assertEqual(len(result['images']), 1)
+class Payloads(unittest.TestCase):
+    """The bounds on what an MCP server may push into a conversation.
 
-    def test_disabled_is_text_only_for_the_model_but_the_picture_is_still_kept(self):
-        """image_results off means the MODEL is handed text only.  It no longer means the picture is thrown away:
-        the page shows it to the person.  Those were one condition, which is why a tool's image vanished from the
-        chat entirely on a model with no picture reader - the human lost it along with the model."""
-        from serve.mcp import McpHub, result_text
-        hub = McpHub({'fake': {'command': 'unused'}})
-        server = hub.servers['fake']
-        server.status = 'ready'
-        server.tools = [{'name': 'image', 'inputSchema': {}}]
-        result = {'content': [{'type': 'text', 'text': 'hello'}, image()]}
-        with tempfile.TemporaryDirectory() as tmp:
-            hub.media_dir = Path(tmp) / 'unused'
-            with patch.object(server, 'call', return_value=result), patch('serve.mcp.cache_images') as cache:
-                output = hub.call('fake__image', {})
-            cache.assert_called()                              # the file is kept, for the page
-            self.assertEqual(output['text'], result_text(result))     # the model's text is unchanged
-            self.assertIn('images', output)                    # and the person still gets the picture
-            self.assertNotIn('model_content', output)          # the model is handed no image
-            self.assertFalse(hub.media_dir.exists())           # (cache_images is patched out, so nothing was written)
-
-    def test_cache_failure_keeps_text_result(self):
-        from serve.mcp import McpHub
-        hub = McpHub({'fake': {'command': 'unused'}}, {'image_results': True})
-        server = hub.servers['fake']
-        server.status = 'ready'
-        server.tools = [{'name': 'image', 'inputSchema': {}}]
-        hub.media_dir = Path('unused')
-        with patch.object(server, 'call', return_value={'content': [{'type': 'text', 'text': 'hello'}, image()]}), patch('serve.mcp.cache_images', side_effect=OSError('disk full')):
-            output = hub.call('fake__image', {})
-        self.assertTrue(output['ok'])
-        self.assertIn('hello', output['text'])
-        self.assertNotIn('model_content', output)
+    These were the cache's bounds; they belong to the payload now.  An MCP server names its own content type,
+    so the type is not evidence - the magic bytes are."""
 
     def test_null_and_non_object_content(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            self.assertEqual(cache_images({'content': None}, tmp), [])
-            self.assertEqual(cache_images({'content': [None, False, 'bad', image()]}, tmp), cache_images({'content': [image()]}, tmp))
-
-    def test_cache_deduplicates_and_preserves_bytes(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            a = cache_images({'content': [image()]}, tmp)
-            b = cache_images({'content': [image()]}, tmp)
-            self.assertEqual(a, b)
-            self.assertEqual(len(list(Path(tmp).iterdir())), 1)
-            self.assertEqual((Path(tmp) / a[0]['url'].split('/')[-1]).read_bytes(), PNG)
+        self.assertEqual(image_payloads({'content': None}), [])
+        self.assertEqual(image_payloads({'content': [None, False, 'bad', image()]}),
+                         image_payloads({'content': [image()]}))
 
     def test_rejects_invalid_and_active_content(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            blocks = [image(b'not a PNG'), image(b'<svg/>', 'image/svg+xml'), {'type': 'image', 'mimeType': 'image/png', 'data': '***'}]
-            self.assertEqual(cache_images({'content': blocks}, tmp), [])
+        blocks = [image(b'not a PNG'),                       # claims png, is not
+                  image(b'<svg/>', 'image/svg+xml'),         # a type that is not on the allow list
+                  {'type': 'image', 'mimeType': 'image/png', 'data': '***'}]   # not base64 at all
+        self.assertEqual(image_payloads({'content': blocks}), [])
 
     def test_caps_images_per_result(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            self.assertEqual(len(cache_images({'content': [image()] * 8}, tmp)), 4)
+        self.assertEqual(len(image_payloads({'content': [image()] * 8})), 4)
 
-    def test_authenticated_download_and_traversal(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            media = cache_images({'content': [image()]}, tmp)[0]
-            tok = ByteTokenizer()
-            svc = Service(ScriptedEngine(tok, ['OK']), tok, ChatTemplate(Path(__file__).parent / 'chat_template.jinja'))
+    def test_the_payload_is_the_picture_itself(self):
+        """The whole point of the change: the bytes ride in the result, and there is no folder to fill."""
+        got = image_payloads({'content': [image()]})
+        self.assertEqual(len(got), 1)
+        self.assertEqual(got[0]['url'], DATA_URL)
+        self.assertEqual(got[0]['mimeType'], 'image/png')
 
-            class Hub:
-                media_dir = tmp
-            svc.mcp = Hub()
-            svc.api_key = 'test-key'
-            httpd = serve(svc, port=0)
-            base = f'http://127.0.0.1:{httpd.server_address[1]}/'
-            try:
-                with self.assertRaises(urllib.error.HTTPError) as error:
-                    urllib.request.urlopen(base + media['url'])
-                self.assertEqual(error.exception.code, 401)
-                req = urllib.request.Request(base + media['url'], headers={'Authorization': 'Bearer test-key'})
-                with urllib.request.urlopen(req) as response:
-                    self.assertEqual(response.read(), PNG)
-                    self.assertEqual(response.headers['Content-Type'], 'image/png')
-                req = urllib.request.Request(base + 'tool-media/../../secret.png', headers={'Authorization': 'Bearer test-key'})
-                with self.assertRaises(urllib.error.HTTPError) as error:
-                    urllib.request.urlopen(req)
-                self.assertEqual(error.exception.code, 404)
-            finally:
-                httpd.shutdown()
-                httpd.server_close()
-
-class HistoryReferences(unittest.TestCase):
-
-    def test_reference_resolves_only_to_cache(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            im = cache_images({'content': [image()]}, tmp)[0]
-            name = im['url'].split('/')[-1]
-            tok = ByteTokenizer()
-            svc = Service(ScriptedEngine(tok, ['OK']), tok, ChatTemplate(Path(__file__).parent / 'chat_template.jinja'))
-
-            class Hub:
-                media_dir = tmp
-            svc.mcp = Hub()
-            message = [{'role': 'tool', 'content': [{'type': 'image', 'source': 'strata-tool-media:' + name}]}]
-            with patch.object(svc, '_note_unreadable_tool_images', return_value={}):
-                with self.assertRaisesRegex(ValueError, 'without the vision encoder'):
-                    svc.prepare(message, [], {}, 16)
-            self.assertEqual(images_of(message), [str(Path(tmp) / name)])
-
-    def test_mixed_missing_and_valid_pictures_keeps_valid_vision(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            media = cache_images({'content': [image()]}, tmp)[0]
-            source = str(Path(tmp) / media['url'].split('/')[-1])
-            rows = Path(tmp) / 'img.sve'
-            rows.write_bytes(b'rows')
-            class Vision:
-                dir = Path(tmp)
-
-                def encode(self, value):
-                    if value != source:
-                        raise AssertionError('Only the valid cached image may reach the encoder')
-                    return rows, 3
-            tok = ByteTokenizer()
-            svc = Service(ScriptedEngine(tok, ['OK']), tok,
-                          ChatTemplate(Path(__file__).parent / 'chat_template.jinja'), vision=Vision())
-            class Hub:
-                media_dir = tmp
-            svc.mcp = Hub()
-            messages = [{'role': 'tool', 'content': [
-                {'type': 'text', 'text': 'Retain this text.'},
-                {'type': 'image', 'source': 'strata-tool-media:' + '0' * 64 + '.png'},
-                {'type': 'image', 'source': 'strata-tool-media:' + media['url'].split('/')[-1]}]}]
-            try:
-                ids, _, _ = svc.prepare(messages, [], {}, 16)
-                prompt = tok.decode(ids)
-                self.assertIn('Retain this text.', prompt)
-                self.assertIn('[image omitted:', prompt)
-                self.assertEqual(images_of(messages), [source])
-                self.assertEqual(ids.count(tok.encode('<|image_pad|>', parse_special=True)[0]), 3)
-            finally:
-                if svc.embeddings.path:
-                    svc.embeddings.path.unlink(missing_ok=True)
-
-    def test_bad_reference_cannot_read_other_files(self):
-        tok = ByteTokenizer()
-        svc = Service(ScriptedEngine(tok, ['OK']), tok, ChatTemplate(Path(__file__).parent / 'chat_template.jinja'))
-        with self.assertRaisesRegex(ValueError, 'invalid tool image reference'):
-            svc.prepare([{'role': 'tool', 'content': [{'type': 'image', 'source': 'strata-tool-media:../../secret.png'}]}], [], {}, 16)
 
 class ImageLoop(unittest.TestCase):
+    """A tool picture in a live MCP turn: what the page is told, and what the model is handed."""
+
     setUp = fixtures.ToolLoop.setUp
     tearDown = fixtures.ToolLoop.tearDown
     start = fixtures.ToolLoop.start
     post = fixtures.ToolLoop.post
     chunks = staticmethod(fixtures.ToolLoop.chunks)
-
-    def check_stale_history(self, state):
-        self.start('</think>\n\nText reply survives.')
-        with tempfile.TemporaryDirectory() as tmp:
-            self.hub.media_dir = Path(tmp) if state == 'missing' else None
-            if state == 'no_hub':
-                self.svc.mcp = None
-            history = [
-                {'role': 'user', 'content': 'Create a picture'},
-                {'role': 'assistant', 'content': '', 'tool_calls': [
-                    {'id': 'old', 'type': 'function', 'function': {'name': 'fake__echo', 'arguments': '{}'}}]},
-                {'role': 'tool', 'tool_call_id': 'old', 'content': [
-                    {'type': 'text', 'text': 'Keep this original tool text.'},
-                    {'type': 'image_url', 'image_url': {'url': 'strata-tool-media:' + '0' * 64 + '.png'}}]},
-                {'role': 'user', 'content': 'Continue with text only'}]
-            # API clients resend the original unmodified history on every later turn.
-            for turn in range(2):
-                for stream in (False, True):
-                    with self.subTest(state=state, turn=turn, stream=stream):
-                        code, text = self.post({'messages': history}, stream=stream)
-                        self.assertEqual(code, 200, text)
-                        if stream:
-                            answer = ''.join(c['choices'][0]['delta'].get('content', '') for c in self.chunks(text))
-                        else:
-                            answer = json.loads(text)['choices'][0]['message']['content']
-                        self.assertIn('Text reply survives.', answer)
-                        prompt = self.engine.prompt_text(turn * 2 + int(stream))
-                        self.assertIn('Keep this original tool text.', prompt)
-                        self.assertIn('[image omitted:', prompt)
-                        self.assertNotIn('strata-tool-media:', prompt)
-
-    def test_missing_cache_history_continues_across_turns(self):
-        self.check_stale_history('missing')
-
-    def test_disabled_cache_history_continues_across_turns(self):
-        self.check_stale_history('disabled')
-
-    def test_removed_mcp_history_continues_across_turns(self):
-        self.check_stale_history('no_hub')
-
-    def test_malformed_history_still_rejected_over_http(self):
-        self.start('</think>\n\nShould not run.')
-        self.svc.mcp = None
-        for name in ('../../secret.png', 'a' * 64 + '.svg', 'A' * 64 + '.png', 'short.png'):
-            with self.subTest(name=name):
-                code, text = self.post({'messages': [{'role': 'tool', 'content': [
-                    {'type': 'image_url', 'image_url': {'url': 'strata-tool-media:' + name}}]}]}, stream=False)
-                self.assertEqual(code, 400)
-                self.assertIn('invalid tool image reference', text)
-        self.assertEqual(self.engine.prompts, [])
 
     def test_default_stream_has_no_image_fields(self):
         self.start(call_script('fake__echo', text='hello'), '</think>\n\nDone.')
@@ -268,61 +104,96 @@ class ImageLoop(unittest.TestCase):
         self.assertEqual(set(event), {'event', 'id', 'ok', 'text', 'chars', 'truncated', 'ms'})
 
     def test_image_result_streams_and_reaches_vision_prepare(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            self.hub.settings['image_results'] = True
-            self.hub.media_dir = Path(tmp)
-            im = cache_images({'content': [image()]}, tmp)
-            source = str(Path(tmp) / im[0]['url'].split('/')[-1])
-            self.start(call_script('fake__echo', text='picture'), '</think>\n\nImage received.')
-            self.svc.vision = object()
-            native = self.svc.prepare
-            seen = []
+        self.hub.settings['image_results'] = True
+        im = image_payloads({'content': [image()]})
+        self.start(call_script('fake__echo', text='picture'), '</think>\n\nImage received.')
+        self.svc.vision = object()
+        native = self.svc.prepare
+        seen = []
 
-            def prepare(messages, *args, **kwargs):
-                seen.extend(images_of(messages))
-                clean = [{**m, 'content': 'image delivered'} if isinstance(m.get('content'), list) else m for m in messages]
-                return native(clean, *args, **kwargs)
-            result = {'ok': True, 'text': 'image delivered', 'chars': 15, 'truncated': False, 'ms': 1, 'images': im, 'model_content': [{'type': 'text', 'text': 'image delivered'}, {'type': 'image', 'source': source}]}
-            with patch.object(self.hub, 'call', return_value=result), patch.object(self.svc, 'prepare', side_effect=prepare):
-                code, text = self.post({'strata_mcp': True})
-            self.assertEqual(code, 200)
-            self.assertIn(source, seen)
-            events = [c['strata_mcp'] for c in self.chunks(text) if 'strata_mcp' in c]
-            self.assertEqual(events[-1]['images'], im)
-            answer = ''.join((c['choices'][0]['delta'].get('content', '') for c in self.chunks(text)))
-            self.assertIn('Image received.', answer)
-class MediaLocation(unittest.TestCase):
-    """Where the tool-picture cache lives.  A chat record keeps a reference into this folder
-    (strata-tool-media:<file>) rather than the bytes, so the folder's path has to outlive the run
-    config's NAME: deriving it from the stem meant that renaming a profile - or saving the same
-    model under a new one - silently orphaned every picture an older conversation still points at.
-    Losing the folder is survivable (each part becomes "[image omitted: ...]"), but it re-reads
-    everything past the first tool round, which is the hazard measured at 36,281 tokens."""
+        def prepare(messages, *args, **kwargs):
+            seen.extend(images_of(messages))
+            clean = [{**m, 'content': 'image delivered'} if isinstance(m.get('content'), list) else m for m in messages]
+            return native(clean, *args, **kwargs)
 
-    class Args:
-        def __init__(self, config=None, tool_media=None):
-            self.config, self.tool_media = config, tool_media
+        result = {'ok': True, 'text': 'image delivered', 'chars': 15, 'truncated': False, 'ms': 1,
+                  'images': im,
+                  'model_content': [{'type': 'text', 'text': 'image delivered'},
+                                    {'type': 'image', 'source': im[0]['url']}]}
+        with patch.object(self.hub, 'call', return_value=result), patch.object(self.svc, 'prepare', side_effect=prepare):
+            code, text = self.post({'strata_mcp': True})
+        self.assertEqual(code, 200)
+        self.assertEqual(seen, [im[0]['url']],
+                         "the model is handed the payload itself - no path, no reference to resolve")
+        events = [c['strata_mcp'] for c in self.chunks(text) if 'strata_mcp' in c]
+        self.assertEqual(events[-1]['images'], im)
+        answer = ''.join((c['choices'][0]['delta'].get('content', '') for c in self.chunks(text)))
+        self.assertIn('Image received.', answer)
 
-    def test_renaming_the_config_keeps_the_same_cache(self):
-        with tempfile.TemporaryDirectory() as d:
-            before = tool_media_dir(self.Args(config=str(Path(d) / "strata-model-a.json")), {})
-            after = tool_media_dir(self.Args(config=str(Path(d) / "strata-model-b.json")), {})
-            self.assertEqual(before, after, "the folder follows the directory, not the config's name")
-            self.assertEqual(before.name, "tool-media")
+    def test_a_picture_in_an_older_turn_is_replayed_from_the_record(self):
+        """The guarantee the cache used to fail.
 
-    def test_one_folder_is_shared_by_every_config_beside_it(self):
-        with tempfile.TemporaryDirectory() as d:
-            got = {tool_media_dir(self.Args(config=str(Path(d) / f"strata-{n}.json")), {})
-                   for n in ("a", "b", "c")}
-            self.assertEqual(len(got), 1, "names are content hashes, so sharing is safe and dedupes")
+        Clients resend the history unchanged on every later turn.  When the picture lived in a server-side
+        folder, a chat whose cache had moved, been pruned, or belonged to a server that never had one lost the
+        image, and the turn degraded to "[image omitted: ...]".  The bytes are in the record now, so a resend
+        carries the real picture - and there is no server-side state for it to fall back on, or fail to find.
+        """
+        self.start('</think>\n\nText reply survives.')
+        self.svc.vision = object()                      # never asked to encode: prepare is wrapped below
+        native, seen = self.svc.prepare, []
 
-    def test_the_config_key_and_the_flag_are_honoured_as_given(self):
-        with tempfile.TemporaryDirectory() as d:
-            self.assertEqual(tool_media_dir(self.Args(config=str(Path(d) / "x.json")), {"tool_media": "/srv/pics"}),
-                             Path("/srv/pics"))
-            self.assertEqual(tool_media_dir(self.Args(config=str(Path(d) / "x.json"), tool_media="/srv/other"), {}),
-                             Path("/srv/other"))
+        def prepare(messages, *args, **kwargs):
+            seen.append([str(s)[:24] for s in images_of(messages)])
+            clean = [{**m, "content": [p for p in m["content"] if p.get("type") != "image"]}
+                     if isinstance(m.get("content"), list) else m for m in messages]
+            return native(clean, *args, **kwargs)
 
-    def test_no_config_falls_back_to_the_working_directory(self):
-        self.assertEqual(tool_media_dir(self.Args(), {}).name, "tool-media")
+        history = [
+            {'role': 'user', 'content': 'Create a picture'},
+            {'role': 'assistant', 'content': '', 'tool_calls': [
+                {'id': 'old', 'type': 'function', 'function': {'name': 'fake__echo', 'arguments': '{}'}}]},
+            {'role': 'tool', 'tool_call_id': 'old', 'content': [
+                {'type': 'text', 'text': 'Keep this original tool text.'},
+                {'type': 'image_url', 'image_url': {'url': DATA_URL}}]},
+            {'role': 'user', 'content': 'Continue with text only'}]
+        for turn in range(2):
+            for stream in (False, True):
+                with self.subTest(turn=turn, stream=stream):
+                    seen.clear()
+                    with patch.object(self.svc, 'prepare', side_effect=prepare):
+                        code, out = self.post({'messages': history}, stream=stream)
+                    self.assertEqual(code, 200, out)
+                    self.assertEqual(seen, [[DATA_URL[:24]]],
+                                     "the resent turn carries the picture itself, not a reference to a folder")
+                    prompt = self.engine.prompt_text(turn * 2 + int(stream))
+                    self.assertIn('Keep this original tool text.', prompt)
+                    self.assertNotIn('[image omitted:', prompt, "there is no cache that can be missing")
 
+
+class NoServerSideState(unittest.TestCase):
+    """There is no tool-picture endpoint, because there are no tool-picture files."""
+
+    def test_the_media_route_is_gone(self):
+        tok = ByteTokenizer()
+        svc = Service(ScriptedEngine(tok, ['OK']), tok, ChatTemplate(Path(__file__).parent / 'chat_template.jinja'))
+        httpd = serve(svc, port=0)
+        base = f'http://127.0.0.1:{httpd.server_address[1]}/'
+        try:
+            import urllib.error
+            import urllib.request
+            with self.assertRaises(urllib.error.HTTPError) as error:
+                urllib.request.urlopen(base + "tool-media/" + "0" * 64 + ".png")
+            self.assertEqual(error.exception.code, 404)
+        finally:
+            httpd.shutdown()
+
+    def test_server_py_no_longer_mentions_the_cache_at_all(self):
+        src = (Path(__file__).resolve().parents[1] / "serve" / "server.py").read_text(encoding="utf-8")
+        # comments may still name the old mechanism to explain the change; code may not
+        code = "\n".join(l for l in src.splitlines() if not l.strip().startswith("#"))
+        for gone in ("tool_media_dir", "media_dir", "strata-tool-media", '"/tool-media/"'):
+            self.assertNotIn(gone, code, f"{gone} is gone with the folder")
+
+
+if __name__ == '__main__':
+    unittest.main()

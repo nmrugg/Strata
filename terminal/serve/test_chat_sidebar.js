@@ -287,7 +287,7 @@ function run(hooks, stored, seed, shared) {
     "\nreturn {get chats() { return chats; }, get chat() { return chat; }, " +
     "get messages() { return messages; }, get db() { return db; }, get attachments() { return attachments; }, chatTitle, groupName, startChat, openChat, markdown, markdownBlocks, inline, highlight, esc, codeBlock, HL, HL_LANG, HL_MAX, hlSplit, hlRun, hlToks, tokHtml, codeSrc, placePopover, " +
     "deleteChat, renameChat, cloneChat, exportChatMd, saveChat, writeChat, renderSidebar, setBusy, send, queuePush, poll, noteLive, deleteAttachmentsOnly, addFiles, msgEl, msgRow, updateAssistant, renderBubble, toolHtml, toolBodyHtml, renderChat, retryTurn, emptyTurn, turnFailed, syncError, " +
-    "bubbleParts, toolSync, toolOpen, onTool, render, apiMessages, assistantMessages, turnMarkdown, safeFileName, " +
+    "bubbleParts, toolSync, toolOpen, onTool, render, apiMessages, assistantMessages, turnMarkdown, safeFileName, safeToolMedia, toolImageBlob, " +
     "pollUrl, pollDelay, renderPill, renderLite, hoverTab, prefetchFull, " +
     "get TURN_QUIET_S() { return TURN_QUIET_S; }, " +
     "loadHealth, healthPill, get health() { return health; }, " +
@@ -3460,7 +3460,7 @@ const qlabel = (t) => { const d = new Date(t); return `${d.getFullYear()} Q${Mat
   const shot = {role: "assistant", text: "", reasoning: "", tools: [], time: Date.now()};
   s97.s.onTool(shot, {event: "start", id: "c1", name: "easy__shot"});
   s97.s.onTool(shot, {event: "call", id: "c1", name: "easy__shot", server: "easy", tool: "shot", arguments: {}, round: 1});
-  const MEDIA97 = "tool-media/" + "a".repeat(64) + ".png";
+  const MEDIA97 = "data:image/png;base64," + "A".repeat(64);
   s97.s.onTool(shot, {event: "result", id: "c1", ok: true, text: "a screenshot", chars: 12, truncated: false, ms: 5,
                       images: [{name: "shot.png", url: MEDIA97}], vision: true});
   assert.strictEqual((shot.tools[0].images || []).length, 1, "the page keeps the picture with the call");
@@ -3470,9 +3470,11 @@ const qlabel = (t) => { const d = new Date(t); return `${d.getFullYear()} Q${Mat
   assert.ok(/data-tool-name="easy__shot"/.test(body97), "and the viewer header names the tool, not the obvious");
   const toolMsg97 = s97.s.assistantMessages({...shot, text: "here"}, false).find((x) => x.role === "tool");
   assert.deepStrictEqual(toolMsg97.content, [{type: "text", text: "a screenshot"},
-                                             {type: "image_url", image_url: {url: "strata-tool-media:" + "a".repeat(64) + ".png"}}],
-                         "replayed by REFERENCE, the way the loop built it: serve resolves strata-tool-media:<file> " +
-                         "back to the bytes, so the round's prompt matches what the engine already read");
+                                             {type: "image_url", image_url: {url: MEDIA97}}],
+                         "replayed as the payload the record holds: the round's prompt is the same one the " +
+                         "engine already read, and there is no folder on the server for it to resolve");
+  assert.strictEqual(s97.s.safeToolMedia("tool-media/" + "a".repeat(64) + ".png"), false,
+                     "and a reference to a file that no longer exists is not accepted");
   // the default path, untouched: a round with no picture is still a plain string
   const plain = {role: "assistant", text: "", reasoning: "", tools: [], time: Date.now()};
   s97.s.onTool(plain, {event: "call", id: "c2", name: "easy__noop", server: "easy", tool: "noop", arguments: {}, round: 1});

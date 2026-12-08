@@ -6195,24 +6195,9 @@ class Service:
         prompt; with thinking, Service.run writes it once the thinking is over."""
         # `cancel` (#1999): set when the client hangs up; the downloads, the wait for the turn and the encodes stop
         # between pictures and raise ClientGone
-        # Cached tool images are references in browser history, never arbitrary file paths or huge base64 strings.
-        for message in messages:
-            for part in message.get("content", []) if isinstance(message.get("content"), list) else []:
-                source = part.get("source", "") if isinstance(part, dict) else ""
-                if isinstance(part, dict) and part.get("type") == "image" and isinstance(source, str) and source.startswith("strata-tool-media:"):
-                    name = source[len("strata-tool-media:"):]
-                    if not re.fullmatch(r"[0-9a-f]{64}\.(png|jpg|webp)", name):
-                        raise ValueError("invalid tool image reference")
-                    # Clients resend old tool results. A removed cache or disabled feature must not poison
-                    # every later turn; keep the other text and replace only the unavailable picture.
-                    media_dir = self.mcp.media_dir if self.mcp is not None else None
-                    image = Path(media_dir) / name if media_dir is not None else None
-                    if image is None or not image.is_file():
-                        why = "tool image cache is disabled" if image is None else "cached tool image is no longer available"
-                        part.clear()
-                        part.update(type="text", text=f"[image omitted: {why}]")
-                    else:
-                        part["source"] = str(image)
+        # Tool pictures used to come back as `strata-tool-media:<file>` and be resolved to a file in a server-side
+        # cache.  They now come back as the data: URL the browser is holding - the same shape a user's own picture
+        # arrives in - so there is nothing to translate, and no cache that can go missing under an old chat.
         if getattr(self, "ling32", False):   # the thinking switch is always explicit (the template's own default is ON): the request's, else the config's `thinking`
             kwargs = {**kwargs, "enable_thinking": ling32_dialect.wants_thinking(kwargs)}
         fetched = self._note_unreadable_tool_images(messages, cancel)
@@ -8416,28 +8401,6 @@ def make_handler(svc: Service):
             path = self.path.split("?")[0].rstrip("/")
             if path.startswith("/v1/") and self._foreign_page(body=False):
                 return
-            if path.startswith("/tool-media/"):
-                if not self._authorized():
-                    return
-                name = path[len("/tool-media/"):]
-                hub = svc.mcp
-                if not re.fullmatch(r"[0-9a-f]{64}\.(png|jpg|webp)", name) or not hub or not hub.media_dir:
-                    self._json(404, {"error": {"message": "not found"}})
-                    return
-                file = Path(hub.media_dir) / name
-                if not file.is_file():
-                    self._json(404, {"error": {"message": "not found"}})
-                    return
-                body = file.read_bytes()
-                self.send_response(200)
-                self.send_header("Content-Type", {".png": "image/png", ".jpg": "image/jpeg", ".webp": "image/webp"}[file.suffix])
-                self.send_header("Content-Length", str(len(body)))
-                self.send_header("X-Content-Type-Options", "nosniff")
-                self.send_header("Cache-Control", "private, max-age=86400")
-                self.send_header("Cross-Origin-Resource-Policy", "same-origin")
-                self.end_headers()
-                self.wfile.write(body)
-                return
             if path.startswith("/fonts/"):
                 # the web app's font (Outfit, OFL: serve/web/fonts); the page falls back to the system font
                 name = path[len("/fonts/"):]
@@ -9275,6 +9238,7 @@ def make_handler(svc: Service):
                 else:
                     import atexit
                     svc.mcp = hub
+                    hub.vision_reader = svc.has_vision      # the rebuilt hub must ask the same question (McpHub)
                     hub.start()
                     atexit.register(hub.close)            # what Strata started ends with it, as at start-up
             if svc.mcp is not None:
@@ -10485,27 +10449,6 @@ def start_beep(cfg: dict) -> str:
     return chr(7) if cfg.get("start_beep") is True else ""
 
 
-def tool_media_dir(a, cfg: dict) -> Path:
-    """Where cached tool pictures live (serve/mcp.py writes them, /tool-media/ serves them).
-
-    Pinned to the run config's DIRECTORY, not its stem: a chat record keeps a reference into this folder
-    (strata-tool-media:<file>) instead of the bytes, so deriving the folder from the config's name meant that
-    renaming a profile - or saving it under a new one - silently orphaned every picture an older conversation
-    still points at.  The cost of losing the folder is bounded (each part becomes "[image omitted: ...]", so the
-    server and the page converge on the same prompt), but it is a re-read of everything past the first tool
-    round, which is the hazard this item measured at 36,281 tokens.
-
-    Names are content hashes, so one shared folder is safe and dedupes across profiles.  Config key
-    "tool_media" or --tool-media DIR overrides; both are honoured as given."""
-    if a.tool_media:
-        return Path(a.tool_media)
-    from_cfg = cfg.get("tool_media") if isinstance(cfg, dict) else None
-    if from_cfg:
-        return Path(str(from_cfg))
-    base = Path(a.config).resolve().parent if a.config else Path.cwd()
-    return base / "tool-media"
-
-
 def _ensure_shape_tokenizer(cfg: dict, tpath: Path) -> bool:
     """Auto-generate missing `vocab.json` on the fly locally for Hy4-Flash or Inkling-2-Mini (`.strata`/`.gguf`) models
     before failing with 'the model's tokenizer is missing'. Local-only (zero network calls on the start path)."""
@@ -10631,12 +10574,6 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
     ap.add_argument("--engine", choices=["mock", "strata"], default="mock")
     ap.add_argument("--config", help="strata engine config (JSON: exe, args, cwd, tokenizer, model_name), "
                                      "written by setup.py")
-    ap.add_argument("--tool-media", default=None,
-                    help="where cached tool pictures live.  The default is ONE tool-media folder in the run "
-                         "config's own directory, shared by every config beside it: the files are named by their "
-                         "SHA-256, so they cannot collide and one picture is stored once however many profiles "
-                         "return it.  Chat history keeps a reference into this folder rather than the bytes, so a "
-                         "path that outlives the config's NAME is what keeps old pictures readable after a rename")
     ap.add_argument("--host", default=None,
                     help="the address to listen on: 127.0.0.1 = this PC only (the default), 0.0.0.0 = also other devices "
                          "on your network, :: = all IPv6 interfaces (set an API key); also \"host\" in the config")
@@ -11272,15 +11209,6 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
         # model that has no reader the folder was never made, so the tool's image was never written, never served,
         # and the chat showed only "[image ...: not shown to the model]" - to the human as well as to the model.
         # image_results now decides only what the MODEL is given; you get the picture either way.
-        hub.media_dir = tool_media_dir(a, cfg)
-        try:
-            hub.media_dir.mkdir(parents=True, exist_ok=True)
-        except OSError as e:
-            # better to say so once at the start than to let every tool picture fail, one request at a time
-            print(f"[strata] tool images: the cache folder {hub.media_dir} cannot be used ({e}) - a tool's "
-                  "picture is named in the text instead of shown", flush=True)
-            hub.media_dir = None
-
         hub.vision_reader = svc.has_vision          # asked per tool result, not decided here (see McpHub)
 
         def report_tool_images():
@@ -11289,10 +11217,11 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
             because with item server-before-model the engine's images=1 answer does not exist yet at this point.
             Deciding it here and storing the answer is what left a Qwen4 with its picture reader installed
             telling every tool picture "not shown to the model"."""
-            reaches = resolve_image_results(hub.settings, svc.has_vision()) and hub.media_dir is not None
-            print(f"[strata] tool images are cached in {hub.media_dir}"
-                  + ("" if reaches else " (shown to you; this model reads no pictures, so not to the model)"),
-                  flush=True)
+            if resolve_image_results(hub.settings, svc.has_vision()):
+                print("[strata] tool pictures reach the model, and are kept in the chat record", flush=True)
+            else:
+                print("[strata] tool pictures are shown to you and kept in the chat record; this model reads "
+                      "none, so they do not reach it", flush=True)
 
         if not web_first:
             report_tool_images()                    # an eager start knows the answer now; the loader says it later

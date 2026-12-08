@@ -3118,10 +3118,12 @@ function toolImagesHtml(t) {
                                      `data-tool-name="${esc(t.name || t.tool || "")}" data-tool-src="${esc(p.url)}" ` +
                                      `alt="Image returned by the tool" title="Enlarge" loading="lazy">`).join("");
 }
-// Raster tool results are same-origin cached files that serve/mcp.py writes and /tool-media/ serves; the
-// credentials stay in request headers, so the picture is fetched as a blob and shown from an object URL.
-// The blob is cached per url: a chat that paints the same picture in ten frames fetches it once, and the saved
-// record keeps a short url instead of a megabyte of base64 (item ai-image-visible).
+// A tool's picture arrives as the payload itself - a data: URL - because it belongs to the conversation:
+// serve/mcp.py writes nothing to the drive any more, so there is no url to fetch and no cache that can move,
+// get pruned, or never have existed under an old chat.  That is the same shape a user's own attached picture
+// already has in the record, so one representation covers both.
+// It is still reduced to ONE object URL per picture: a chat that paints the same image in ten frames would
+// otherwise carry the base64 ten times in the DOM (item ai-image-visible).
 const mediaBlobs = new Map();
 let mediaEpoch = 0;
 function clearToolMedia() {
@@ -3131,15 +3133,25 @@ function clearToolMedia() {
 }
 window.addEventListener("pagehide", clearToolMedia);
 window.addEventListener("pageshow", (event) => { if (event.persisted) hydrateToolImages(document); });
-const safeToolMedia = (url) => typeof url === "string" && /^tool-media\/[0-9a-f]{64}\.(png|jpg|webp)$/.test(url);
+const safeToolMedia = (url) => typeof url === "string" && /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(url);
+function toolImageBlob(dataUrl) {
+  const comma = dataUrl.indexOf(",");
+  const mime = dataUrl.slice(5, comma).split(";")[0];
+  const bin = atob(dataUrl.slice(comma + 1));
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return new Blob([bytes], {type: mime});
+}
 function hydrateToolImages(root) {
   root.querySelectorAll("[data-tool-src]").forEach((img) => {
     const url = img.getAttribute("data-tool-src"), epoch = mediaEpoch;
     if (!safeToolMedia(url) || img.src) return;
-    if (!mediaBlobs.has(url)) mediaBlobs.set(url, fetch(url, {headers: headers()}).then((r) => {
-      if (!r.ok) throw new Error("Image unavailable");
-      return r.blob();
-    }).then((b) => URL.createObjectURL(b)).catch((e) => { if (epoch === mediaEpoch) mediaBlobs.delete(url); throw e; }));
+    if (!mediaBlobs.has(url)) {
+      let one;
+      try { one = Promise.resolve(URL.createObjectURL(toolImageBlob(url))); }
+      catch (e) { one = Promise.reject(e); }
+      mediaBlobs.set(url, one);
+    }
     mediaBlobs.get(url).then((blob) => {
       if (epoch !== mediaEpoch || !img.isConnected) return;
       img.src = blob;                                   // the enlarge handler reads src, so this is all it needs
@@ -4028,15 +4040,16 @@ function assistantMessages(m, keepThinking) {
     // the text makes the next request stop matching the tokens the engine already holds at this message, so the
     // chat re-reads everything after it and the model forgets what it saw (item ai-image-visible).
     for (const t of calls) {
-      // replayed by REFERENCE, the way the loop built it: serve resolves strata-tool-media:<file> back to the
-      // bytes, so the round's prompt is the same one the engine already read and the prefix keeps matching.
+      // replayed as the payload, the way the loop built it: the bytes are in this record, so the round's prompt
+      // is the same one the engine already read and the prefix keeps matching.  It used to send
+      // strata-tool-media:<file> and let serve resolve the file - which only worked while that folder still
+      // existed, and only on a server that had ever had one.
       // Gated on t.vision because that is what decided whether the picture went to the model at all.
       const pics = t.vision ? (t.images || []).filter((p) => safeToolMedia(p.url)) : [];
       out.push({role: "tool", tool_call_id: t.id,
                 content: pics.length
                          ? [{type: "text", text: t.result},
-                            ...pics.map((p) => ({type: "image_url",
-                                                 image_url: {url: "strata-tool-media:" + p.url.split("/").pop()}}))]
+                            ...pics.map((p) => ({type: "image_url", image_url: {url: p.url}}))]
                          : t.result});
     }
     pos = at;

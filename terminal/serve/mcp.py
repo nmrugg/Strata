@@ -32,7 +32,6 @@ if sys.platform == "win32":
 
 import collections
 import base64
-import hashlib
 from pathlib import Path
 import json
 import os
@@ -559,16 +558,22 @@ def result_text(result: dict) -> str:
     return "\n".join(parts)
 
 
-# The largest base64 payload cache_images will take from a tool, in characters of base64 (about 18 MB decoded).
-# A server must not be able to hand the conversation a picture of any size.  Named rather than a literal so the
-# cap is checkable without editing the function (item ai-image-visible).
+# The largest base64 payload a tool may hand over (about 18 MB decoded).  A server must not be able to give the
+# conversation a picture of any size.  Named rather than a literal so the cap is checkable without editing the
+# function (item ai-image-visible).
 MAX_IMAGE_B64_CHARS = 24_000_000
 
 
-def cache_images(result, directory):
-    """Keep raster tool outputs outside chat history; never expose arbitrary tool paths."""
+def image_payloads(result):
+    """A tool's raster outputs as inline data URLs.
+
+    The bytes belong to the conversation, so they go into the chat record rather than into a folder on the
+    drive: nothing is written, nothing is served back later, and there is no cache to prune or to go stale
+    under an old chat.  The limits are the ones this function always had - at most four per result, a cap on
+    the payload, and the magic bytes must match the mime type the server claimed, because an MCP server gets
+    to name its own content type and that is not evidence.  A tool's own file names are still never exposed.
+    """
     images = []
-    directory = Path(directory)
     types = {"image/png": ("png", b"\x89PNG\r\n\x1a\n"), "image/jpeg": ("jpg", b"\xff\xd8\xff"),
              "image/webp": ("webp", b"RIFF")}
     for block in result.get("content") or []:
@@ -587,17 +592,8 @@ def cache_images(result, directory):
         ext, magic = types[mime]
         if not data.startswith(magic) or (ext == "webp" and data[8:12] != b"WEBP"):
             continue
-        directory.mkdir(parents=True, exist_ok=True)
-        name = hashlib.sha256(data).hexdigest() + "." + ext
-        target = directory / name
-        if not target.exists():
-            temporary = directory / (name + "." + os.urandom(8).hex() + ".tmp")
-            try:
-                temporary.write_bytes(data)
-                os.replace(temporary, target)
-            finally:
-                temporary.unlink(missing_ok=True)
-        images.append({"url": "tool-media/" + name, "mimeType": mime, "name": "tool-image." + ext})
+        images.append({"url": f"data:{mime};base64,{encoded}", "mimeType": mime,
+                       "name": f"tool-image.{ext}"})
     return images
 
 
@@ -609,11 +605,10 @@ class McpHub:
     """Every configured server, and the merged, namespaced tool list the model sees."""
 
     def __init__(self, servers: dict[str, dict], settings: dict | None = None, aliases: dict | None = None):
-        self.media_dir = None
-        # Service.has_vision, set by the start.  Whether the LOADED model reads pictures is asked per call
-        # rather than snapshotted at startup: item server-before-model means the port is up before the engine
-        # is, and an in-engine reader (Hy4 / Inkling / Ling / strata-q4-lite) reports images=1 only once it has
-        # started - so a value decided at startup is decided against an engine that has not answered yet.
+        # Whether the LOADED model reads pictures is asked per call rather than snapshotted at startup: item
+        # server-before-model means the port is up before the engine is, and an in-engine reader (Hy4 / Inkling /
+        # Ling / strata-q4-lite) reports images=1 only once it has started - so a value decided at startup is
+        # decided against an engine that has not answered yet.
         self.vision_reader = None
         self.settings = {**DEFAULTS, **(settings or {})}
         self.servers = {name: McpServer(name, cfg, self.settings) for name, cfg in servers.items()}
@@ -736,14 +731,10 @@ class McpHub:
                 res = server.call(tool, arguments if isinstance(arguments, dict) else {},
                                   float(self.settings["timeout_s"]), cancel)
                 text, ok = result_text(res), not res.get("isError")
-                if ok and self.media_dir is not None:      # cached for the page whether or not the model can see it
-                    try:
-                        images = cache_images(res, self.media_dir)
-                    except OSError as e:
-                        print(f"[strata] MCP image cache unavailable: {e}", file=sys.stderr, flush=True)
-                    else:
-                        if images:
-                            out["images"] = images
+                if ok:                                    # the bytes ride with the conversation; nothing hits the disk
+                    images = image_payloads(res)
+                    if images:
+                        out["images"] = images
                 if not ok:
                     text = "error: " + (text or "the tool reported an error")
             except McpCancelled:
@@ -755,13 +746,20 @@ class McpHub:
         if cap > 0 and full > cap:
             text = text[:cap] + (f"\n\n[... truncated: the tool returned {full:,} characters; only the first "
                                  f"{cap:,} are shown]")
-        if ok and out.get("images") and self.media_dir is not None \
-                and resolve_image_results(self.settings, bool(self.vision_reader and self.vision_reader())):
-            # what the MODEL reads, decided now rather than at startup.  out["images"] above is the separate
-            # question: the page shows the person the picture whether or not this model can see it.
-            out["model_content"] = [{"type": "text", "text": text.replace(": not shown to the model]", ": image attached]")}] + [
-                {"type": "image", "source": str(Path(self.media_dir) / im["url"].split("/")[-1])}
-                for im in out["images"]]
+        # Can this model read a picture at all?  Asked now, not at startup (item server-before-model).  It is a
+        # hard requirement, not just the default: an explicit "image_results": true must not hand the model a
+        # picture the server has no encoder for, nor tell the person it was attached when it was not.
+        can_receive = bool(self.vision_reader and self.vision_reader())
+        reaches_model = bool(ok and out.get("images") and can_receive
+                             and resolve_image_results(self.settings, can_receive))
+        if reaches_model:
+            # The note result_text() writes describes the MODEL's view.  It used to be the only text there was, so
+            # the page showed it to the person as well - and once the model genuinely could see the picture that
+            # sentence was simply false on screen ("it worked, but it still says not shown to the model").
+            # Rewritten in `text` itself, so the person and the model read the same claim about one picture.
+            text = text.replace(": not shown to the model]", ": image attached]")
+            out["model_content"] = [{"type": "text", "text": text}] + [
+                {"type": "image", "source": im["url"]} for im in out["images"]]
         out.update(ok=ok, text=text, chars=full, truncated=cap > 0 and full > cap,
                    ms=int((time.monotonic() - t0) * 1000))
         return out

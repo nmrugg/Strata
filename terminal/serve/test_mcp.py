@@ -85,15 +85,14 @@ class Client(unittest.TestCase):
         cls.hub = McpHub({"fake": stdio(), "paged": stdio("--page", "4"), "broken": stdio("--crash-at-start"),
                           "missing": {"command": "strata-no-such-program"}},
                          {"timeout_s": 1.5, "max_result_chars": 1000, "image_results": True})
-        # a hub with no cache folder takes the text-only path, so the picture assertions below would be checking a
-        # branch nothing runs (serve/mcp.py, item ai-image-visible)
-        cls.media = tempfile.mkdtemp(prefix="strata-tool-media-")
-        cls.hub.media_dir = Path(cls.media)
+        # the hub asks the server whether the loaded model can read pictures; a double that leaves that out takes
+        # the text-only branch, and the picture assertions below would be checking a path nothing exercises
+        # (serve/mcp.py, item ai-image-visible)
+        cls.hub.vision_reader = lambda: True
         cls.hub.start(wait=True)
 
     @classmethod
     def tearDownClass(cls):
-        shutil.rmtree(cls.media, ignore_errors=True)
         cls.hub.close()
         del os.environ["FAKE_MCP_LOG"]
         os.unlink(cls.log.name)
@@ -141,34 +140,32 @@ class Client(unittest.TestCase):
         self.hub.routes()
         r = self.hub.call("fake__image", {"n": 2})
         self.assertTrue(r["ok"])
-        # this hub has no media_dir, so nothing is cached and the note says the picture was not shown - which is
-        # the honest answer, and the whole point of the cache existing.  With a media_dir the note becomes
-        # ": image attached]" inside model_content; test_mcp_media.py covers that path end to end.
-        named = f"[image (image/png, {len(fake.PNG) * 3 // 4:,} bytes): not shown to the model]"
+        # The bytes ride with the conversation now, so the model is handed the picture - and the note that says it
+        # was not shown is rewritten in the text the PERSON reads too.  That note describes the model's view; left
+        # as it was, it read as "the picture is missing" on a model that had just described it.
+        named = f"[image (image/png, {len(fake.PNG) * 3 // 4:,} bytes): image attached]"
         self.assertEqual(r["text"], f"a picture\n{named}\n{named}")            # the text still says one came
-        self.assertIn("model_content", r, "a cache folder is set, so the picture is handed over, not just noted")
+        self.assertIn("model_content", r, "the picture is handed over, not just noted")
         self.assertNotIn("not shown to the model", r["model_content"][0]["text"],
                          "and what the model reads says it was attached")
         self.assertEqual(r["model_content"][1]["type"], "image")
         urls = [i["url"] for i in r["images"]]
-        # serve/mcp.py writes the raster to the cache folder under its content hash and hands back a same-origin
-        # reference.  Asserted by shape rather than exact hash: the hash IS the picture, so pinning the string
-        # would only record that fake.PNG changed one day.
-        self.assertEqual(len(urls), 2, "one reference per picture")
+        # The payload itself, in the record - no folder on the drive, no reference to resolve later, and nothing
+        # that can go missing under an old chat.
+        self.assertEqual(len(urls), 2, "one payload per picture")
         for u in urls:
-            self.assertRegex(u, r"^tool-media/[0-9a-f]{64}\.png$", "a content-addressed reference, not a data URL")
-            self.assertNotIn("base64", u, "no bytes in the event")
+            self.assertTrue(u.startswith("data:image/png;base64,"), f"the bytes, not a reference: {u[:40]}")
+        self.assertEqual(r["model_content"][1]["source"], urls[0], "the model reads the same payload the page holds")
 
     def test_a_picture_over_the_limit_is_only_named(self):
         """A server must not be able to hand the conversation a picture of any size.
 
-        Upstream's contract, not the fork's old one: result_text returns text only and the pictures are cached by
-        cache_images, so the cap is checked where the bytes are written to disk.  The text still names the picture
-        either way - the model knows something came, which is the point of the assertion."""
+        The cap is checked where the payload is taken from the tool's result, because that is the only place the
+        bytes are now held at all.  The text still names the picture either way - the model knows something came,
+        which is the point of the assertion."""
         with mock.patch.object(mcp_mod, "MAX_IMAGE_B64_CHARS", 10):
-            with tempfile.TemporaryDirectory() as d:
-                images = mcp_mod.cache_images(fake.image_result(1), d)
-        self.assertEqual(images, [], "over the cap: nothing is cached, nothing is handed to the model")
+            images = mcp_mod.image_payloads(fake.image_result(1))
+        self.assertEqual(images, [], "over the cap: nothing is taken, nothing is handed to the model")
         self.assertIn("[image (image/png,", mcp_mod.result_text(fake.image_result(1)),
                       "and the text still says a picture came")
 
@@ -433,12 +430,10 @@ class LoopFixture(unittest.TestCase):
         os.environ["FAKE_MCP_LOG"] = self.log.name
         self.hub = McpHub({"fake": stdio(), "broken": stdio("--crash-at-start")},
                           {"timeout_s": 10, "max_result_chars": 500, "max_rounds": 2, "image_results": True})
-        # serve/mcp.py caches a raster tool result to disk and hands the model and the page a reference into this
-        # folder (item ai-image-visible).  A hub with no media_dir takes the text-only path, so the picture tests
-        # below would assert against a code path nothing runs.  In production the path is set at start
-        # (tool_media_dir); here it is a temp folder that goes away with the test.
-        self.media = tempfile.mkdtemp(prefix="strata-tool-media-")
-        self.hub.media_dir = Path(self.media)
+        # A tool's picture now travels as the payload itself, in the conversation, with no folder behind it.  The
+        # hub still asks the server whether the loaded model can read pictures, so the double has to answer that
+        # question or every picture test below asserts the text-only branch (item ai-image-visible).  Production
+        # wires it at the start and on every MCP config reload (serve/server.py).
         self.hub.start(wait=True)
         self.httpd = None
 
@@ -449,7 +444,6 @@ class LoopFixture(unittest.TestCase):
         self.hub.close()
         del os.environ["FAKE_MCP_LOG"]
         os.unlink(self.log.name)
-        shutil.rmtree(self.media, ignore_errors=True)
 
     #: whether a well-formed call for a name the request did not declare is a call at all (#4622).
     #: Upstream's default is "text"; the fork's unknown-call recovery needs "call", so the class that tests
@@ -464,6 +458,7 @@ class LoopFixture(unittest.TestCase):
         # than inheriting the class, so it has no class attribute to find
         self.svc.undeclared_tool_calls = getattr(self, "undeclared", "text")
         self.svc.mcp = self.hub
+        self.hub.vision_reader = self.svc.has_vision      # the same wiring serve/server.py does at start
         self.httpd = serve(self.svc, port=0)
         self.base = f"http://127.0.0.1:{self.httpd.server_address[1]}"
 
@@ -1459,6 +1454,7 @@ class UpstreamToolLoopRounds(unittest.TestCase):
         self.engine = ScriptedEngine(tok, list(scripts), delay_s=delay_s)
         self.svc = Service(self.engine, tok, ChatTemplate(ROOT / "serve/chat_template.jinja"))
         self.svc.mcp = self.hub
+        self.hub.vision_reader = self.svc.has_vision      # the same wiring serve/server.py does at start
         self.httpd = serve(self.svc, port=0)
         self.base = f"http://127.0.0.1:{self.httpd.server_address[1]}"
 
