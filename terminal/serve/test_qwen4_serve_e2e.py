@@ -130,8 +130,8 @@ class Harness:
         env["Q4S_MOCK_END_IDS"] = f"{self.ids['<|im_end|>']},{self.ids['<|endoftext|>']}"
         env.update(self.env)
         server_cmd = [str(TERMINAL / "serve" / "server.py")]
-        wrapper = self.tmp / "run_ready.py"                              # the engine's --parallel flag (STRATA_BUILD_FLAG_READY["parallel"]) as this test wants it, and no card read (this computer's card is not the test's: one request unless asked)
-        wrapper.write_text("import runpy, sys\nsys.path.insert(0, %r)\nfrom strata_control import qwen4_family\nqwen4_family.STRATA_BUILD_FLAG_READY['parallel'] = %r\nqwen4_family.card_vram_gib = lambda *a, **k: None\n"
+        wrapper = self.tmp / "run_ready.py"                              # the engine's --parallel flag (STRATA_BUILD_FLAG_READY["parallel"]) as this test wants it, and no card read (this computer's card is not the test's: one request unless asked).  The installed engine version is pinned too: strata_parallel_ready() is `table OR engine_has("parallel")`, and engine_has() reads the components folder, so a locally installed 0.1.75 build would answer for the table and "not ready" would mean nothing
+        wrapper.write_text("import runpy, sys\nsys.path.insert(0, %r)\nfrom strata_control import qwen4_family\nqwen4_family.STRATA_BUILD_FLAG_READY['parallel'] = %r\nqwen4_family.installed_engine_version = lambda *a, **k: '0.1.74'\nqwen4_family.card_vram_gib = lambda *a, **k: None\n"
                            "runpy.run_path(%r, run_name='__main__')\n" % (str(TERMINAL), bool(self.parallel_ready), server_cmd[0]), encoding="utf-8")
         server_cmd = [str(wrapper)]
         self.proc = subprocess.Popen([sys.executable, *server_cmd, "--engine", "strata", "--config", str(self.cfg_path), "--host", "127.0.0.1",
