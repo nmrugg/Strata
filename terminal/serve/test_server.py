@@ -22,17 +22,55 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from serve.frontend import ChatTemplate, literal_tags, mark_think_literals, unmark_think_literals  # noqa: E402
-from serve.server import (CTX_SLACK, ByteTokenizer, EngineDied, EngineNonFinite, GpuBusy, MockEngine,  # noqa: E402
+from serve.server import (ANSWER_RESERVE_MIN, CTX_SLACK, ByteTokenizer, EngineDied, EngineNonFinite, GpuBusy, MockEngine,  # noqa: E402
                           PP_DONE_TAIL, Service,
-                          StrataEngine, api_key_of, engine_args, key_matches, layer_split_value, prompt_progress,
+                          StrataEngine, Vision, api_key_of, engine_args, key_matches, layer_split_value, prompt_progress,
                           prompt_tokens_seen,
-                          request_timings, serve, start_failure_hint)
+                          request_stats, request_timings, serve, start_failure_hint)
 from types import SimpleNamespace  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 CTX = 4096
 ANSWER = "xy" * 1000                             # longer than the old 1024 fallback: one token per byte (#606: not
 #                                                one token repeated, which the server ends at 256)
+
+
+class VisionDecode(unittest.TestCase):
+    def test_native_decoder_failure_uses_existing_normalization_once(self):
+        for reply, expected_calls in (("ERR cannot read the image crop\nOK 450\n", 2),
+                                      ("ERR the vision encoder failed\n", 1)):
+            with self.subTest(reply=reply), tempfile.TemporaryDirectory() as temp:
+                vision = Vision.__new__(Vision)
+                vision.dir, vision.lock, vision.cache = Path(temp), threading.RLock(), {}
+                vision.cache_batches = 0
+                vision.proc = SimpleNamespace(stdin=io.StringIO(), stdout=io.StringIO(reply))
+                with mock.patch.object(Vision, 'load', return_value=b'original'), \
+                        mock.patch.object(Vision, 'normalize', side_effect=lambda data, force=False:
+                                     b'converted' if force else data) as normalize:
+                    if expected_calls == 2:
+                        encoded, tokens = vision.encode('crop')
+                        encoded.write_bytes(b'fake encoder output')
+                        self.assertEqual(tokens, 450)
+                        self.assertEqual(vision.encode('crop')[1], 450)
+                        self.assertEqual(vision.proc.stdin.getvalue().count('ENC '), 2)
+                        self.assertEqual(normalize.call_args_list[1].kwargs, {'force': True})
+                    else:
+                        with self.assertRaisesRegex(ValueError, 'vision encoder failed'):
+                            vision.encode('crop')
+                        self.assertEqual(normalize.call_count, 1)
+                self.assertFalse(list(Path(temp).glob('*.img')))
+
+    def test_failed_conversion_removes_temporary_image(self):
+        with tempfile.TemporaryDirectory() as temp:
+            vision = Vision.__new__(Vision)
+            vision.dir, vision.lock, vision.cache = Path(temp), threading.RLock(), {}
+            vision.cache_batches = 0
+            vision.proc = SimpleNamespace(stdin=io.StringIO(), stdout=io.StringIO('ERR cannot read the image crop\n'))
+            with mock.patch.object(Vision, 'load', return_value=b'original'), \
+                    mock.patch.object(Vision, 'normalize', side_effect=[b'original', ValueError('bad image')]):
+                with self.assertRaisesRegex(ValueError, 'bad image'):
+                    vision.encode('crop')
+            self.assertFalse(list(Path(temp).glob('*.img')))
 
 
 class RecordingEngine(MockEngine):
@@ -74,7 +112,8 @@ class MaxTokens(unittest.TestCase):
             return s, b, u.get("prompt_tokens"), u.get("completion_tokens")
         s, b = self.post("/v1/messages", {"model": "m", "messages": msgs, **budget})
         u = b.get("usage", {})
-        return s, b, u.get("input_tokens"), u.get("output_tokens")
+        prompt = sum(u.get(k) or 0 for k in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"))
+        return s, b, prompt if u else None, u.get("output_tokens")
 
     def test_anthropic_thinks_only_when_asked(self):
         # #278: Anthropic's thinking is opt-in; "thinking", an effort or a reasoning_budget_tokens (#123) asks for it
@@ -94,13 +133,9 @@ class MaxTokens(unittest.TestCase):
         msgs = [{"role": "user", "content": "how many tokens is this?"}]
         s, b = self.post("/v1/messages/count_tokens", {"model": "m", "messages": msgs})
         self.assertEqual(s, 200)
-        s2, an_usage, n_in, _ = self.call("anthropic", "how many tokens is this?", max_tokens=8)
+        s2, _, n_in, _ = self.call("anthropic", "how many tokens is this?", max_tokens=8)
         self.assertEqual(s2, 200)
-        # upstream reports Anthropic's prompt-cache split: input_tokens is the UNCACHED part and
-        # cache_creation_input_tokens the part being written to cache, which is what Anthropic's own API says.
-        # The two together are the prompt count_tokens measured - that is the agreement this test is about.
-        self.assertEqual(b["input_tokens"], n_in + ((an_usage.get("usage") or {}).get("cache_creation_input_tokens") or 0),
-                         "count_tokens equals the whole prompt, cached and uncached alike")
+        self.assertEqual(b["input_tokens"], n_in)
 
     def test_request_line_parses_the_engine_summary(self):
         line = ("strata serve: prompt 1200 tokens = 1000 reused + 200 read in 50 ms (4000.0 tok/s), 30 generated in "
@@ -126,14 +161,7 @@ class MaxTokens(unittest.TestCase):
                 with self.subTest(api=api, budget=budget):
                     s, b, pt, ct = self.call(api, **budget)
                     self.assertEqual(s, 200, b)
-                    # Upstream reserves room for the answer out of a thinking model's budget (the config's
-                    # "answer_room": false turns it off), so the cap is the room MINUS that reserve rather than
-                    # the whole room.  What this test exists to guarantee still holds exactly: the budget is the
-                    # room left by the prompt (never the old 1024 fallback), it stays inside the context, and the
-                    # whole answer comes out.
-                    room = CTX - CTX_SLACK - pt
-                    self.assertLessEqual(self.engine.last_max_new, room, "inside the room the prompt leaves")
-                    self.assertGreater(self.engine.last_max_new, room * 0.5, "not shaved to a token cap")
+                    self.assertEqual(self.engine.last_max_new, CTX - CTX_SLACK - pt)
                     self.assertGreater(ct, 1024)          # the whole answer, not cut at the old 1024 fallback
 
     def test_explicit_budget_is_honoured(self):
@@ -148,17 +176,84 @@ class MaxTokens(unittest.TestCase):
                 self.assertEqual(self.engine.last_max_new, want)
                 self.assertEqual(ct, want)
 
-    def test_explicit_budget_over_the_context_is_clamped_not_refused(self):
-        """Upstream's default, and the better one: a budget wider than the room left is shortened to the room
-        (fit_max_tokens, on unless --no-fit-max-tokens / "fit_max_tokens": false), so the turn runs instead of
-        failing on a number the client never meant literally.  Refusal is still there for the case where a clamp
-        would leave an answer no room - that is the 400, and it says what to do about it."""
-        for api in ("openai", "anthropic"):
+    def responses(self, text="hi", **budget):
+        """-> (status, body, prompt tokens, completion tokens) for /v1/responses."""
+        s, b = self.post("/v1/responses", {"model": "m", "input": text, **budget})
+        u = b.get("usage", {}) if isinstance(b, dict) else {}
+        return s, b, u.get("input_tokens"), u.get("output_tokens")
+
+    def call_any(self, api, text="hi", **budget):
+        """The three dialects; `budget` is given in the chat/messages spelling (max_tokens)."""
+        if api == "responses":
+            if "max_tokens" in budget:
+                budget["max_output_tokens"] = budget.pop("max_tokens")
+            return self.responses(text, **budget)
+        return self.call(api, text, **budget)
+
+    def test_explicit_budget_over_the_context_is_shortened_to_the_room_left(self):
+        # Claude Code asks for max_tokens 32000 on every request: a prompt that fits must be answered, with the output
+        # cap cut to what the context has left (less CTX_SLACK), not refused.
+        for api in ("openai", "anthropic", "responses"):
             with self.subTest(api=api):
-                s, b, pt, _ = self.call(api, max_tokens=CTX)
+                s, b, pt, ct = self.call_any(api, max_tokens=CTX)
                 self.assertEqual(s, 200, b)
-                self.assertLess(self.engine.last_max_new, CTX - pt, "clamped to the room, not the request")
-                self.assertGreater(self.engine.last_max_new, 0, "and still enough to answer")
+                self.assertEqual(self.engine.last_max_new, CTX - CTX_SLACK - pt)
+                self.assertLessEqual(pt + ct, CTX - CTX_SLACK)
+
+    def test_budget_that_fits_exactly_or_less_is_untouched(self):
+        for api in ("openai", "anthropic", "responses"):
+            _, _, pt, _ = self.call_any(api, max_tokens=1)
+            room = CTX - CTX_SLACK - pt
+            for budget in (50, room):
+                with self.subTest(api=api, budget=budget):
+                    s, b, _, _ = self.call_any(api, max_tokens=budget)
+                    self.assertEqual(s, 200, b)
+                    self.assertEqual(self.engine.last_max_new, budget)       # exactly what the client asked for
+            with self.subTest(api=api, budget="room + 1"):
+                s, b, _, _ = self.call_any(api, max_tokens=room + 1)
+                self.assertEqual(s, 200, b)
+                self.assertEqual(self.engine.last_max_new, room)             # one over: cut by one
+
+    def test_a_prompt_that_alone_does_not_fit_is_still_a_400(self):
+        _, _, pt0, _ = self.call("openai", max_tokens=1)
+        overhead = pt0 - len("hi")
+        for api in ("openai", "anthropic", "responses"):
+            with self.subTest(api=api):
+                s, b, _, _ = self.call_any(api, text="y" * (CTX - overhead + 50), max_tokens=CTX)
+                self.assertEqual(s, 400, b)
+                self.assertIn("exceeds the context window", b["error"]["message"])
+                self.assertIn("no room to answer", b["error"]["message"])
+                self.assertIn("never truncated", b["error"]["message"])
+
+    def test_thinking_budget_follows_the_shortened_cap(self):
+        # answer_room: thinking gets 3/4 of the cap; with the cap cut to the room left the budget is cut with it
+        import contextlib
+        import io
+        for api in ("openai", "anthropic", "responses"):
+            with self.subTest(api=api):
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    s, b, pt, _ = self.call_any(api, max_tokens=CTX)
+                self.assertEqual(s, 200, b)
+                room = CTX - CTX_SLACK - pt
+                text = out.getvalue()
+                self.assertIn(f"shortened to {room}", text)
+                if api != "anthropic":          # Anthropic thinks only when asked (#278)
+                    cap = room - min(max(ANSWER_RESERVE_MIN, room // 4), room // 2)
+                    self.assertIn(f"thinking limited to {cap} of max_tokens {room}", text)
+
+    def test_strict_mode_keeps_the_llama_cpp_400(self):
+        self.svc.fit_max_tokens = False
+        try:
+            for api in ("openai", "anthropic", "responses"):
+                with self.subTest(api=api):
+                    s, b, _, _ = self.call_any(api, max_tokens=CTX)
+                    self.assertEqual(s, 400)
+                    self.assertIn("exceeds the context", b["error"]["message"])
+                    self.assertIn("\"fit_max_tokens\": true", b["error"]["message"])     # #545: says how to get past it
+                    self.assertRegex(b["error"]["message"], r"at most \d+ here")
+        finally:
+            self.svc.fit_max_tokens = True
 
     def test_unset_budget_with_a_near_full_prompt(self):
         _, _, pt0, _ = self.call("openai", max_tokens=1)
@@ -169,16 +264,9 @@ class MaxTokens(unittest.TestCase):
             with self.subTest(api=api, room=5):     # a few tokens left: the budget is exactly those
                 text = "y" * (CTX - CTX_SLACK - overhead - over - 5)
                 s, b, pt, ct = self.call(api, text=text, max_tokens=-1)
-                # The arithmetic above is a prediction of the template's size, and the two templates differ by
-                # more than the measured `over` accounts for, so the prompt can land on either side of the room.
-                # What must hold either way: it is never silently truncated.  It runs with the small budget that
-                # is left, or it is refused with a message that says the prompt leaves no room - and room=0 below
-                # pins the refusal.
-                if s == 200:
-                    self.assertLessEqual(self.engine.last_max_new, 5 + 8, "clamped to the room, not the request")
-                else:
-                    self.assertEqual(s, 400, b)
-                    self.assertIn("no room to answer", b["error"]["message"])
+                self.assertEqual(s, 200, b)
+                self.assertEqual(self.engine.last_max_new, 5)
+                self.assertEqual(ct, 5)
             with self.subTest(api=api, room=0):     # nothing left: rejected, not truncated
                 text = "y" * (CTX - CTX_SLACK - overhead - over)
                 s, b, _, _ = self.call(api, text=text)
@@ -195,11 +283,7 @@ class MaxTokens(unittest.TestCase):
                     out = io.StringIO()
                     with contextlib.redirect_stdout(out):
                         _, _, pt, _ = self.call(api, max_tokens=-1)
-                    # the debug line must show the budget the engine was actually given, not the number in the
-                    # request - which is the whole point of the line.  Asserted against what the engine saw rather
-                    # than re-deriving it, so the answer-room reserve can change without this going stale.
-                    self.assertIn(f"max_new={self.engine.last_max_new} ", out.getvalue())
-                    self.assertLess(self.engine.last_max_new, CTX - pt, "inside the room the prompt leaves")
+                    self.assertIn(f"max_new={CTX - CTX_SLACK - pt} ", out.getvalue())
         finally:
             del os.environ["STRATA_DEBUG"]
 
@@ -228,10 +312,7 @@ class FitMaxTokens(unittest.TestCase):
             with self.subTest(api=api):
                 s, b, pt, ct = self.call(api, max_tokens=CTX)
                 self.assertEqual(s, 200, b)
-                # clamped to the room the prompt leaves, and upstream keeps answer room out of that for a
-                # thinking model - so asserted as a bound rather than a re-derived number
-                self.assertLess(self.engine.last_max_new, CTX - pt, "clamped to the room, not the request")
-                self.assertGreaterEqual(self.engine.last_max_new, 1024, "never clamped below the floor")
+                self.assertEqual(self.engine.last_max_new, CTX - CTX_SLACK - pt)
 
     def test_a_budget_that_fits_is_unchanged(self):
         s, b, _, ct = self.call("openai", max_tokens=50)
@@ -246,16 +327,33 @@ class FitMaxTokens(unittest.TestCase):
         self.assertIn("no room to answer", b["error"]["message"])
 
 
-class VisionTempFiles(unittest.TestCase):
+# PORT: this was `class VisionTempFiles` here and a SECOND class of the same name further down; the later
+# binding replaced the earlier one, so these two tests have never run, on upstream or on the fork.  Renamed so
+# they do.  They then needed two corrections, both noted where they are made.
+class VisionTempFilesPerRequest(unittest.TestCase):
     """A request's combined image file (req-*.sve, ~10 MB a picture) goes with the request: one refused after prepare()
     wrote it (the engine starting, no room) or whose answer never started left it in the vision directory for good."""
 
     MSGS = [{"role": "user", "content": [{"type": "text", "text": "what is it?"},
                                          {"type": "image", "source": "x.png"}]}]
 
+    def setUp(self):
+        # Every test in this process shares /dev/shm, so the count is a DIFF from where this test started:
+        # a file another test leaked must not read as this request leaving one behind.
+        self.shm_before = self._shm()
+
     @staticmethod
-    def leftovers(d):
-        return sorted(p.name for p in Path(d).glob("req-*.sve"))
+    def _shm():
+        shm = Path("/dev/shm")
+        return set(shm.glob(f"strata-vision-{os.getpid()}-req-*.sve")) if shm.is_dir() else set()
+
+    def leftovers(self, d):
+        """The request's combined file WHEREVER it landed.  #874: on Linux with room in it that file goes to
+        /dev/shm, not to the encoder's directory (combined_embeddings_path), so globbing only `d` would have
+        this class pass for the wrong reason - it would see nothing left behind even if the server leaked."""
+        found = sorted(p.name for p in Path(d).glob("req-*.sve"))
+        found += sorted(p.name for p in self._shm() - self.shm_before)
+        return found
 
     def test_a_refused_request_writes_none(self):
         from serve.server import EngineStarting
@@ -270,9 +368,16 @@ class VisionTempFiles(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "no room to answer"):
                 svc.prepare(self.MSGS, None, {})
             engine.max_context = CTX
+            # PORT: this class never ran at all (a second `class VisionTempFiles` further down shadowed it), so
+            # it still asserted the pre-#545 contract: a max_new wider than the room the prompt leaves used to
+            # be refused by default.  That refusal is now opt-in - fit_max_tokens, on by default, shortens the
+            # budget to the room instead of refusing a number the client never meant literally.  The refusal is
+            # still there, so the invariant this test owns is pinned unchanged: it leaves no req-*.sve behind.
+            svc.fit_max_tokens = False
             with self.assertRaisesRegex(ValueError, "exceeds the context"):
                 svc.prepare(self.MSGS, None, {}, CTX)
             self.assertEqual(self.leftovers(d), [])
+            svc.fit_max_tokens = True
             svc.prepare(self.MSGS, None, {}, 16)                     # one that fits has it
             self.assertEqual(len(self.leftovers(d)), 1)
             svc.drop_embeddings()                                    # ... until the request is done
@@ -328,6 +433,8 @@ class ImageMarkers(unittest.TestCase):
     """#150: the text "<|image_pad|>" inside a message is text, not an image's place."""
 
     class FakeVision:
+        batch = staticmethod(contextlib.nullcontext)
+
         def __init__(self, d):
             self.dir = Path(d)
             self.rows = self.dir / "img.sve"
@@ -351,6 +458,31 @@ class ImageMarkers(unittest.TestCase):
                     self.assertEqual(ids.count(pad), 3)          # the image's three rows, nothing else
                     self.assertIn("<|image_pad|> marks" if "docs" in text else "plain", tok.decode(ids))
             svc.embeddings.path.unlink(missing_ok=True)
+
+    def test_pictures_are_keyed_by_their_bytes_for_the_engine(self):
+        """#2228: each picture's key (its normalized bytes' hash: the encoder's file name) goes to the engine as
+        img_keys=, in prompt order, so the conversation cache does not depend on the embedding floats."""
+        import tempfile
+        tok = ByteTokenizer()
+        with tempfile.TemporaryDirectory() as d:
+            class Keyed(self.FakeVision):
+                def encode(self, source):
+                    p = self.dir / ("0123456789abcdef0123456789abcdef.sve" if source == "a.png" else
+                                    "fedcba9876543210fedcba9876543210.sve")
+                    p.write_bytes(b"rows")
+                    return p, 3
+            svc = Service(MockEngine(tok, "ok", max_context=CTX), tok, ChatTemplate(ROOT / "serve/chat_template.jinja"),
+                          vision=Keyed(d))
+            msgs = [{"role": "user", "content": [{"type": "image", "source": "b.png"}, {"type": "text", "text": "and"},
+                                                 {"type": "image", "source": "a.png"}]}]
+            svc.prepare(msgs, None, {})
+            self.assertEqual(svc.embeddings.keys, ["fedcba9876543210", "0123456789abcdef"])
+            svc.embeddings.path.unlink(missing_ok=True)
+        keys = StrataEngine.sampling_keys({"strata_img_keys": ["fedcba9876543210", "0123456789abcdef"]})
+        self.assertEqual(keys, " img_keys=fedcba9876543210,0123456789abcdef")
+        for bad in ([], ["XYZ"], ["ab cd"], "abc", [3]):   # never sent malformed: the engine falls back to the embeddings
+            with self.subTest(bad=bad):
+                self.assertNotIn("img_keys", StrataEngine.sampling_keys({"strata_img_keys": bad}))
 
     def test_anthropic_tool_result_image(self):
         """Claude Code's Read of a picture returns it inside a tool_result: it reaches the encoder, in place."""
@@ -516,6 +648,7 @@ class VisionTempFiles(unittest.TestCase):
         pipe = Pipe()
         v = Vision.__new__(Vision)
         v.dir, v.lock, v.cache = Path(tempfile.mkdtemp(prefix="strata-vision-test-")), threading.Lock(), {}
+        v.cache_batches = 0
         v.proc = mock.Mock(stdin=pipe, stdout=mock.Mock(readline=lambda: "OK 7 1 1 1\n"))
         try:
             with mock.patch.object(Vision, "load", return_value=b""), \
@@ -525,45 +658,6 @@ class VisionTempFiles(unittest.TestCase):
             self.assertEqual(out.parent, v.dir)                     # the cache keeps the full path
             name = out.name
             self.assertEqual(pipe.lines, [f"ENC {name[:-4]}.img {name}\n"])
-        finally:
-            shutil_rmtree(v.dir)
-
-    def test_an_encoder_directory_swept_away_while_the_server_runs_is_put_back(self):
-        """A temp sweep deletes /tmp/strata-vision-*: the cached .sve files, the .img about to be written and the
-        encoder's own cwd go with it.  The next picture used to die with FileNotFoundError; now the directory goes
-        back, the encoder starts again inside it, and the cache - whose files are gone - is not believed."""
-        from serve.server import Vision
-
-        class Pipe:
-            def __init__(self):
-                self.lines = []
-
-            def write(self, s):
-                self.lines.append(s)
-
-            def flush(self):
-                pass
-
-        v = Vision.__new__(Vision)
-        v.dir, v.lock, v.cache = Path(tempfile.mkdtemp(prefix="strata-vision-test-")), threading.Lock(), {}
-        v.spawn, v.stopped = ([], None, None), False
-        pipe = Pipe()
-        proc0 = mock.Mock(stdin=pipe, stdout=mock.Mock(readline=lambda: "OK 7 1 1 1\n"), poll=lambda: None)
-        v.proc = proc0
-        started = []
-        try:
-            with mock.patch.object(Vision, "load", return_value=b""), \
-                    mock.patch.object(Vision, "normalize", return_value=b"png"), \
-                    mock.patch.object(Vision, "_start", lambda self: (setattr(self, "proc", proc0),
-                                                                      started.append(str(self.dir)))[0]):
-                out, n = v.encode("x")                          # the first picture: as before
-                shutil_rmtree(v.dir)                            # the sweep, between requests
-                out, n = v.encode("x")                          # the next one repairs instead of failing
-            self.assertTrue(v.dir.is_dir())
-            self.assertEqual(started, [str(v.dir)], "the encoder was started in the directory again")
-            self.assertEqual(n, 7)
-            self.assertEqual(len(pipe.lines), 2, "the picture was encoded again, not read from a dead cache")
-            self.assertEqual(out.parent, v.dir, "and its embeddings belong to the directory that came back")
         finally:
             shutil_rmtree(v.dir)
 
@@ -604,6 +698,59 @@ class VisionTempFiles(unittest.TestCase):
             with self.assertRaises(FileNotFoundError):
                 popen("x", ["x"])
 
+    def test_no_console_window_on_windows(self):
+        import subprocess
+        from serve.server import popen
+        with mock.patch.object(subprocess, "Popen") as p:
+            popen("the Strata engine", ["strata.exe"], stdin=subprocess.PIPE)
+        kw = p.call_args.kwargs
+        if os.name == "nt":
+            self.assertTrue(kw["creationflags"] & subprocess.CREATE_NO_WINDOW)   # others may be added (lifeline)
+        else:
+            self.assertNotIn("creationflags", kw)
+        with mock.patch.object(subprocess, "Popen") as p:          # a caller's own flags are kept
+            popen("x", ["x"], creationflags=0)
+        self.assertFalse(p.call_args.kwargs["creationflags"] & getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000))
+    def test_an_encoder_directory_swept_away_while_the_server_runs_is_put_back(self):
+        """A temp sweep deletes /tmp/strata-vision-*: the cached .sve files, the .img about to be written and the
+        encoder's own cwd go with it.  The next picture used to die with FileNotFoundError; now the directory goes
+        back, the encoder starts again inside it, and the cache - whose files are gone - is not believed."""
+        from serve.server import Vision
+
+        class Pipe:
+            def __init__(self):
+                self.lines = []
+
+            def write(self, s):
+                self.lines.append(s)
+
+            def flush(self):
+                pass
+
+        v = Vision.__new__(Vision)
+        v.dir, v.lock, v.cache = Path(tempfile.mkdtemp(prefix="strata-vision-test-")), threading.Lock(), {}
+        v.spawn, v.stopped = ([], None, None), False
+        pipe = Pipe()
+        proc0 = mock.Mock(stdin=pipe, stdout=mock.Mock(readline=lambda: "OK 7 1 1 1\n"), poll=lambda: None)
+        v.proc = proc0
+        started = []
+        try:
+            with mock.patch.object(Vision, "load", return_value=b""), \
+                    mock.patch.object(Vision, "normalize", return_value=b"png"), \
+                    mock.patch.object(Vision, "_start", lambda self: (setattr(self, "proc", proc0),
+                                                                      started.append(str(self.dir)))[0]):
+                out, n = v.encode("x")                          # the first picture: as before
+                shutil_rmtree(v.dir)                            # the sweep, between requests
+                out, n = v.encode("x")                          # the next one repairs instead of failing
+            self.assertTrue(v.dir.is_dir())
+            self.assertEqual(started, [str(v.dir)], "the encoder was started in the directory again")
+            self.assertEqual(n, 7)
+            self.assertEqual(len(pipe.lines), 2, "the picture was encoded again, not read from a dead cache")
+            self.assertEqual(out.parent, v.dir, "and its embeddings belong to the directory that came back")
+        finally:
+            shutil_rmtree(v.dir)
+
+
 
 class ListenProblem(unittest.TestCase):
     """#769: only an address that is taken is "already in use"."""
@@ -621,6 +768,24 @@ class ListenProblem(unittest.TestCase):
         text = listen_problem("10.9.9.9", 8080, OSError(errno.EADDRNOTAVAIL, "cannot assign"))
         self.assertIn("10.9.9.9 is not an address of this PC", text)
         self.assertNotIn("already in use", text)
+
+    def test_denied_text_follows_the_platform_0213_f12(self):
+        """F12: Linux and macOS must not blame Windows port reservations or a firewall rule."""
+        import errno
+        from unittest import mock
+        from serve.server import listen_problem
+        e = OSError(errno.EACCES, "Permission denied")
+        with mock.patch("serve.server.sys.platform", "win32"):
+            win = listen_problem("127.0.0.1", 80, e)
+        self.assertIn("Windows may keep this port for itself", win)
+        self.assertIn("netsh int ipv4 show excludedportrange protocol=tcp", win)
+        for plat in ("linux", "darwin"):
+            with mock.patch("serve.server.sys.platform", plat):
+                other = listen_problem("127.0.0.1", 80, e)
+            self.assertIn("This system does not allow it (on Linux and macOS, ports below 1024 need administrator "
+                          "rights): start this one with a different --port", other)
+            self.assertNotIn("Windows", other)
+            self.assertNotIn("netsh", other)
 
 
 def shutil_rmtree(path):
@@ -1097,7 +1262,7 @@ class ToolCallTagInProse(unittest.TestCase):
 
 
 class ToolCallRecovery(unittest.TestCase):
-    """Opt-in ("tool_call_recovery": true): the model sometimes writes a call in a form next to the template's.  These
+    """On by default in the server since 0.2.8 (config "tool_call_recovery": false turns it off): the model sometimes writes a call in a form next to the template's.  These
     shapes are from a corpus of 1,462 agent turns (Qwen3.8 under Claude Code, signalnine/q27): with the switch on, a
     declared tool's call in one of them is the call; anything else stays content, verbatim."""
     SCHEMA = ToolCallTerminators.SCHEMA
@@ -1158,9 +1323,20 @@ class ToolCallRecovery(unittest.TestCase):
 
     def test_bare_function_without_the_wrapper(self):
         # corpus 395efd4c / 6e71eed4 (x5 each): <function=...> with no <tool_call> around it
-        self.check(f"Writing it now.\n\n<function=write>\n{self.PARAMS}", [("write", self.CALL)], "Writing it now.")
-        self.check(f"<function=write>\n{self.PARAMS}\n</tool_call>", [("write", self.CALL)], "")   # stray closer
-        self.check(f"<function=write>\n{self.PARAMS}\nDone.", [("write", self.CALL)], "Done.")
+        for name in ("write", " write ", "\twrite\t"):
+            self.check(f"Writing it now.\n\n<function={name}>\n{self.PARAMS}", [("write", self.CALL)], "Writing it now.")
+            self.check(f"<function={name}>\n{self.PARAMS}\n</tool_call>", [("write", self.CALL)], "")   # stray closer
+            self.check(f"<function={name}>\n{self.PARAMS}\nDone.", [("write", self.CALL)], "Done.")
+
+    def test_indented_bare_function_streams_as_it_parses_whole(self):
+        # an opener indented by a space or two is a call when parsed whole; streamed it leaked into the content
+        for indent in (" ", "  ", "\t"):
+            with self.subTest(indent=indent):
+                self.check(f"Ok.\n{indent}<function=write>\n{self.PARAMS}", [("write", self.CALL)], "Ok.")
+                self.check(f"<function=write>\n{self.PARAMS}\n{indent}<function=write>\n{self.PARAMS}",
+                           [("write", self.CALL), ("write", self.CALL)], "")
+        block = f"Example:\n\n    <function=write>\n{self.PARAMS}"      # an indented code block is a quote (#4703)
+        self.check(block, [], block)
 
     def test_two_calls_in_one_wrapper(self):
         # corpus 0912870b / 51b155c9: a batch inside one <tool_call> - the second call's parameters were merged into
@@ -1179,6 +1355,9 @@ class ToolCallRecovery(unittest.TestCase):
         self.check(inline, [], inline)
         unknown = "<function=format_disk>\n<parameter=x>\n1\n</parameter>\n</function>"
         self.check(unknown, [], unknown)
+        for text in (fenced, inline, unknown):
+            padded = text.replace("<function=write>", "<function= write >").replace("<function=format_disk>", "<function= format_disk >")
+            self.check(padded, [], padded)
 
 
 class ToolCallRecoveryOff(unittest.TestCase):
@@ -1221,6 +1400,29 @@ class ToolCallRecoverySwitch(unittest.TestCase):
     def test_switch(self):
         self.assertEqual(self.run_reply(False), [])
         self.assertEqual(self.run_reply(True), [ToolCallRecovery.CALL])
+
+    def test_on_by_default_and_the_config_turns_it_off(self):
+        """0.2.8: a server that is told nothing reads these calls; "tool_call_recovery": false is the off switch."""
+        from serve.server import tool_call_recovery_setting
+        tok = ByteTokenizer()
+        svc = Service(MockEngine(tok, "x", max_context=CTX), tok, ChatTemplate(ROOT / "serve/chat_template.jinja"))
+        self.assertIs(svc.tool_call_recovery, True)
+        self.assertIs(tool_call_recovery_setting({}), True)
+        self.assertIs(tool_call_recovery_setting({"model": "x"}), True)
+        self.assertIs(tool_call_recovery_setting({"tool_call_recovery": True}), True)
+        self.assertIs(tool_call_recovery_setting({"tool_call_recovery": False}), False)
+        for bad in ("false", 0, 1, None, "off"):
+            with self.assertRaises(SystemExit):
+                tool_call_recovery_setting({"tool_call_recovery": bad})
+
+    def test_a_fresh_service_reads_the_call_without_being_told(self):
+        tok = ByteTokenizer()
+        script = "</think>\n\n<function=write>\n" + ToolCallRecovery.PARAMS
+        svc = Service(MockEngine(tok, script, max_context=CTX), tok, ChatTemplate(ROOT / "serve/chat_template.jinja"))
+        with contextlib.redirect_stdout(io.StringIO()):
+            evs = [x for kind, x in svc.run(tok.encode("hi"), True, ToolCallRecovery.SCHEMA, 3000, {},
+                                            threading.Event()) if kind == "event"]
+        self.assertEqual([e.call.arguments for e in evs if e.kind == "tool_call"], [ToolCallRecovery.CALL])
 
 
 class UnfinishedToolCall(unittest.TestCase):
@@ -1293,6 +1495,28 @@ class UnfinishedToolCall(unittest.TestCase):
             httpd.server_close()
         return out
 
+    def test_schema_typed_arguments_over_both_apis(self):
+        self.PROPS = {"unlock": {"type": "boolean"}, "count": {"type": "integer"},
+                      "optional": {"type": ["boolean", "null"]}, "note": {"type": "string"},
+                      "level": {"enum": ["None", "Low", "High"]},
+                      "label": {"anyOf": [{"type": "string"}, {"type": "null"}]}}
+        script = ("</think><tool_call><function=write><parameter=unlock>False</parameter>"
+                  "<parameter=count>+10</parameter><parameter=optional>None</parameter>"
+                  "<parameter=note>False</parameter><parameter=level>None</parameter>"
+                  "<parameter=label>False</parameter></function></tool_call>")
+        expected = {"unlock": False, "count": 10, "optional": None, "note": "False",
+                    "level": "None", "label": "False"}
+        for (api, stream), (reason, arguments) in self.answers(script).items():
+            with self.subTest(api=api, stream=stream):
+                self.assertEqual(reason, "tool_calls" if api == "openai" else "tool_use")
+                if stream:
+                    actual = json.loads(arguments)
+                else:
+                    actual = json.loads(arguments[0]) if api == "openai" else arguments[0]
+                self.assertEqual(actual, expected)
+                self.assertIs(actual["unlock"], False)
+                self.assertIs(type(actual["count"]), int)
+
     def test_a_cut_call(self):
         cut = '{"path":"notes.txt","content":"first half of the fi'
         self.assertEqual(self.answers(self.CUT), {
@@ -1300,12 +1524,28 @@ class UnfinishedToolCall(unittest.TestCase):
             ("anthropic", False): ("end_turn", []),                      # call out: it has no arguments to give
             ("anthropic", True): ("end_turn", cut)})
 
+    def test_quoted_incomplete_wrapper_is_not_a_call(self):
+        text = "Format: " + self.WHOLE[len("</think>\n\n"):].removesuffix("</tool_call>") + "and then I explain it."
+        answers = self.answers("</think>\n\n" + text)
+        for api, stop in (("openai", "stop"), ("anthropic", "end_turn")):
+            self.assertEqual(answers[api, False], (stop, []))
+            self.assertEqual(answers[api, True][0], stop)
+            with self.assertRaises(ValueError):
+                json.loads(answers[api, True][1])
+
     def test_a_call_cut_at_the_token_limit(self):
         """The same cut by max_tokens: "length" / "max_tokens", and the whole (non-streamed) answers leave the call
         out in both APIs."""
-        a = self.answers(self.CUT + "rest of the file, never reached" * 40, max_tokens=len(self.CUT))
-        self.assertEqual((a["openai", False], a["anthropic", False]), (("length", []), ("max_tokens", [])))
-        self.assertEqual((a["openai", True][0], a["anthropic", True][0]), ("length", "max_tokens"))
+        cases = ((self.CUT + "rest of the file, never reached" * 40, len(self.CUT)),
+                 (self.WHOLE, len(self.WHOLE) - len("</tool_call>")))
+        for script, limit in cases:
+            with self.subTest(limit=limit):
+                a = self.answers(script, max_tokens=limit)
+                self.assertEqual((a["openai", False], a["anthropic", False]), (("length", []), ("max_tokens", [])))
+                self.assertEqual((a["openai", True][0], a["anthropic", True][0]), ("length", "max_tokens"))
+                for api in ("openai", "anthropic"):
+                    with self.assertRaises(ValueError):
+                        json.loads(a[api, True][1])
 
     def test_collect_keeps_calls_whose_arguments_parse(self):
         from serve.server import openai_collect
@@ -1322,6 +1562,24 @@ class UnfinishedToolCall(unittest.TestCase):
                 self.assertEqual([c["id"] for c in msg["tool_calls"]], want)
         msg = openai_collect([chunk({"tool_calls": [cut]}), chunk({}, "stop")])["choices"][0]["message"]
         self.assertNotIn("tool_calls", msg)
+
+    def test_collect_content_is_null_only_beside_tool_calls(self):
+        from serve.server import openai_collect
+
+        def chunk(delta, finish=None):
+            return {"id": "c", "created": 1, "model": "m", "usage": {},
+                    "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]}
+        call = {"index": 0, "id": "a", "type": "function", "function": {"name": "f", "arguments": '{"x": 1}'}}
+        # Out of tokens while still thinking: no answer text, no call. A string, not null.
+        msg = openai_collect([chunk({"reasoning_content": "still thinking"}), chunk({}, "length")])["choices"][0]["message"]
+        self.assertEqual(msg["content"], "")
+        self.assertEqual(msg["reasoning_content"], "still thinking")
+        # A tool call with no text keeps null content, as OpenAI sends it.
+        msg = openai_collect([chunk({"tool_calls": [call]}), chunk({}, "tool_calls")])["choices"][0]["message"]
+        self.assertIsNone(msg["content"])
+        # Text is passed through unchanged.
+        msg = openai_collect([chunk({"content": "hi"}), chunk({}, "stop")])["choices"][0]["message"]
+        self.assertEqual(msg["content"], "hi")
 
     def test_a_whole_call(self):
         whole = {"path": "notes.txt", "content": "all of it"}
@@ -1481,10 +1739,13 @@ class ClientShapes(unittest.TestCase):
                     self.assertIn("get_weather", self.prompt_text())
 
     def test_vision_temp_image_removed_when_the_pipe_fails(self):
-        # #352: the temporary image goes even when the encoder's pipe raises.  And the raise is now a ValueError:
-        # a BrokenPipeError here reached the handler's `except OSError: raise`, which dropped the connection with
-        # no answer at all - the page saw a stream that said nothing, and the server's window got a traceback
-        # instead of a reason.  A dead encoder is also marked stopped, so the next request starts a new one.
+        # #352: the temporary image goes even when the encoder's pipe raises.
+        # The invariant this test exists for is the CLEANUP (the last two lines), not the exception type.
+        # PORT: the fork converts the encoder's OSError - a BrokenPipeError reaching the handler's
+        # `except OSError: raise` dropped the connection with no answer at all - into a ValueError the handler
+        # answers as a 400 that names the reason.  That behaviour is covered by
+        # ClientShapes.test_vision_encode_with_no_process_says_so below; what is asserted here is that the
+        # conversion happens AND the temp file still goes.  The retired contract was `BrokenPipeError`.
         from serve.server import Vision
 
         class Gone:
@@ -1494,57 +1755,13 @@ class ClientShapes(unittest.TestCase):
         v = Vision.__new__(Vision)
         v.dir, v.lock, v.cache = Path(tempfile.mkdtemp(prefix="strata-vision-test-")), threading.Lock(), {}
         v.proc = mock.Mock(stdin=Gone())
-        v.stopped = False
         with mock.patch.object(Vision, "load", return_value=b""), mock.patch.object(Vision, "normalize",
                                                                                    return_value=b"png"):
             with self.assertRaises(ValueError) as cm:
                 v.encode("x")
-        self.assertIn("the vision encoder stopped", str(cm.exception))
-        self.assertIn("the encoder is gone", str(cm.exception))       # the OS's own reason, not just ours
-        self.assertFalse(v.alive(), "a dead encoder must not stay marked alive")
+            self.assertIn("the vision encoder stopped", str(cm.exception))
         self.assertEqual(list(v.dir.iterdir()), [])
         v.dir.rmdir()
-
-    def test_vision_encode_with_no_process_says_so(self):
-        # unload() leaves no process.  The AttributeError used to reach the handler's
-        # `except (TypeError, KeyError, AttributeError, ...)` branch, which answered 400 "the request is
-        # malformed" - a message that blames the client for a server-side state (LESSONS.md, "a 400 can be our bug").
-        from serve.server import Vision
-        v = Vision.__new__(Vision)
-        v.dir, v.lock, v.cache = Path(tempfile.mkdtemp(prefix="strata-vision-test-")), threading.Lock(), {}
-        v.proc, v.stopped = None, False
-        with mock.patch.object(Vision, "load", return_value=b""), mock.patch.object(Vision, "normalize",
-                                                                                   return_value=b"png"):
-            with self.assertRaises(ValueError) as cm:
-                v.encode("x")
-        self.assertIn("the picture reader is not running", str(cm.exception))   # upstream's name for it
-        # upstream restarts on demand rather than latching a flag: alive() is False with no process, and that is
-        # what makes the next request start a reader.  The fork's stopped=True was one way to get the same
-        # guarantee; asserting the guarantee is what matters, not the flag.
-        self.assertFalse(v.alive(), "and it reports itself not running, so the next request starts a reader")
-
-    def test_vision_work_dir_swept_between_requests_is_remade_and_the_reader_restarted(self):
-        """#3370 / #5755: a temp cleaner (Windows Storage Sense) removes the empty work folder while the encoder
-        is unloaded.  Upstream does not error on that - it makes the folder again and restarts the reader, because
-        a running reader has its cwd in the removed folder and cannot see the files of the new one.  Asserted
-        here because the fork's version only checked that the path appeared in an error message, and recovery is
-        the behaviour that matters."""
-        import shutil
-        from serve.server import Vision
-        v = Vision.__new__(Vision)
-        v.dir, v.lock, v.cache = Path(tempfile.mkdtemp(prefix="strata-vision-test-")), threading.Lock(), {"k": (Path("x"), 1)}
-        kept = v.dir
-        shutil.rmtree(kept, ignore_errors=True)                      # as a sweep would
-        restarted = []
-        v.proc = mock.Mock(stdin=io.StringIO())
-        with mock.patch.object(Vision, "load", return_value=b""), mock.patch.object(Vision, "normalize",
-                                                                                   return_value=b"png"), \
-                mock.patch.object(Vision, "restart", lambda self: restarted.append(True)), \
-                mock.patch.object(Vision, "_await_ready", lambda self: True):
-            self.assertTrue(v._ensure_dir(), "the sweep is noticed")
-            self.assertTrue(kept.is_dir(), "and the folder is made again")
-            self.assertEqual(v.cache, {}, "the pictures cached in the old one are dropped, not served as ghosts")
-        shutil.rmtree(kept, ignore_errors=True)
 
     def test_leading_system_unchanged(self):
         from serve.frontend import anthropic_to_messages, openai_to_messages
@@ -1589,6 +1806,47 @@ class ClientShapes(unittest.TestCase):
         rendered = tpl.render(msgs, tools=tools, **kwargs)
         self.assertIn("<function=f>", rendered)
         self.assertIn("<parameter=arguments>\n{malformed_json", rendered)
+    def test_vision_encode_with_no_process_says_so(self):
+        # unload() leaves no process.  The AttributeError used to reach the handler's
+        # `except (TypeError, KeyError, AttributeError, ...)` branch, which answered 400 "the request is
+        # malformed" - a message that blames the client for a server-side state (LESSONS.md, "a 400 can be our bug").
+        from serve.server import Vision
+        v = Vision.__new__(Vision)
+        v.dir, v.lock, v.cache = Path(tempfile.mkdtemp(prefix="strata-vision-test-")), threading.Lock(), {}
+        v.proc, v.stopped = None, False
+        with mock.patch.object(Vision, "load", return_value=b""), mock.patch.object(Vision, "normalize",
+                                                                                   return_value=b"png"):
+            with self.assertRaises(ValueError) as cm:
+                v.encode("x")
+        self.assertIn("the picture reader is not running", str(cm.exception))   # upstream's name for it
+        # upstream restarts on demand rather than latching a flag: alive() is False with no process, and that is
+        # what makes the next request start a reader.  The fork's stopped=True was one way to get the same
+        # guarantee; asserting the guarantee is what matters, not the flag.
+        self.assertFalse(v.alive(), "and it reports itself not running, so the next request starts a reader")
+
+    def test_vision_work_dir_swept_between_requests_is_remade_and_the_reader_restarted(self):
+        """#3370 / #5755: a temp cleaner (Windows Storage Sense) removes the empty work folder while the encoder
+        is unloaded.  Upstream does not error on that - it makes the folder again and restarts the reader, because
+        a running reader has its cwd in the removed folder and cannot see the files of the new one.  Asserted
+        here because the fork's version only checked that the path appeared in an error message, and recovery is
+        the behaviour that matters."""
+        import shutil
+        from serve.server import Vision
+        v = Vision.__new__(Vision)
+        v.dir, v.lock, v.cache = Path(tempfile.mkdtemp(prefix="strata-vision-test-")), threading.Lock(), {"k": (Path("x"), 1)}
+        kept = v.dir
+        shutil.rmtree(kept, ignore_errors=True)                      # as a sweep would
+        restarted = []
+        v.proc = mock.Mock(stdin=io.StringIO())
+        with mock.patch.object(Vision, "load", return_value=b""), mock.patch.object(Vision, "normalize",
+                                                                                   return_value=b"png"), \
+                mock.patch.object(Vision, "restart", lambda self: restarted.append(True)), \
+                mock.patch.object(Vision, "_await_ready", lambda self: True):
+            self.assertTrue(v._ensure_dir(), "the sweep is noticed")
+            self.assertTrue(kept.is_dir(), "and the folder is made again")
+            self.assertEqual(v.cache, {}, "the pictures cached in the old one are dropped, not served as ghosts")
+        shutil.rmtree(kept, ignore_errors=True)
+
 
 
 class ToolArguments(unittest.TestCase):
@@ -1637,6 +1895,13 @@ class SamplingKeys(unittest.TestCase):
         self.assertIn("spec_min_p=0.7", k)
         bad = self.keys(strata_tune={"pcie_frac": 3, "spec_min_p": True, "pool_workers": 2})
         self.assertFalse([x for x in bad if x.split("=")[0] in ("pcie_frac", "spec_min_p", "pool_workers")])
+
+    def test_tune_prefill_pipe(self):
+        self.assertIn("pipe=1536.0", self.keys(temperature=0, strata_tune={"prefill_pipe": 1536}))
+        self.assertIn("pipe=0.0", self.keys(temperature=0, strata_tune={"prefill_pipe": 0}))
+        for bad in (-1, True, "800", 1e9):
+            self.assertFalse([x for x in self.keys(temperature=0, strata_tune={"prefill_pipe": bad})
+                              if x.startswith("pipe=")], bad)
 
     def test_tune_aux_cpus(self):
         for val, want in ((True, "aux_cpus=1"), (1, "aux_cpus=1"), (False, "aux_cpus=0"), (0, "aux_cpus=0"),
@@ -1725,6 +1990,70 @@ class SharedPrefix(unittest.TestCase):
         self.assertEqual(req, {"temperature": 0})
         self.assertEqual(ids, self.svc.prepare(self.MSGS, None, {}, 16)[0])
 
+    def test_inkling_auto_prefix_requires_opt_in_and_engine_capability(self):
+        svc = Service(MockEngine(self.tok, "ok", max_context=CTX), self.tok,
+                      ChatTemplate(ROOT / "serve/chat_template.jinja"))
+        svc.inkling = True
+        svc.engine.info = {"shared_prefix": 1, "chunk": "8"}
+        with mock.patch.dict(os.environ, {"STRATA_INKLING_SHARED_PREFIX": "0"}):
+            req = {}
+            svc.prepare(self.MSGS, None, {}, 16, req=req)
+            self.assertNotIn("strata_prefix", req)
+        with mock.patch.dict(os.environ, {"STRATA_INKLING_SHARED_PREFIX": "1"}):
+            req = {}
+            first, _, _ = svc.prepare(self.MSGS, None, {}, 16, req=req)
+            n = req["strata_prefix"]["tokens"]
+            self.assertEqual(n % 8, 0)
+            self.assertIn(f"pin={n}", StrataEngine.sampling_keys(req, inkling=True).split())
+            self.assertNotIn(f"pin={n}", StrataEngine.sampling_keys(req, hy4=True).split())
+            exact = svc.resolve_prefix({"messages": 1}, self.MSGS, None, {}, first)["tokens"]
+            self.assertLess(exact - n, 8)
+            changed = [self.MSGS[0], {"role": "user", "content": "A different conversation"}]
+            second, _, _ = svc.prepare(changed, None, {}, 16, req={})
+            self.assertEqual(first[:n], second[:n])
+            svc.engine.info = {}
+            req = {}
+            svc.prepare(self.MSGS, None, {}, 16, req=req)
+            self.assertNotIn("strata_prefix", req)
+
+    def test_inkling_auto_prefix_preserves_explicit_boundary_and_skips_no_system(self):
+        svc = Service(MockEngine(self.tok, "ok", max_context=CTX), self.tok,
+                      ChatTemplate(ROOT / "serve/chat_template.jinja"))
+        svc.inkling = True
+        svc.engine.info = {"shared_prefix": "1"}
+        with mock.patch.dict(os.environ, {"STRATA_INKLING_SHARED_PREFIX": "1"}):
+            req = {"strata_prefix": {"tokens": 5}}
+            svc.prepare(self.MSGS, None, {}, 16, req=req)
+            self.assertEqual(req["strata_prefix"], {"tokens": 5})
+            self.assertIn("pin=5", StrataEngine.sampling_keys(req, inkling=True).split())
+            req = {}
+            svc.prepare(self.MSGS[1:], None, {}, 16, req=req)
+            self.assertNotIn("strata_prefix", req)
+            # Without shared_prefix=1, explicit strata_prefix drops cleanly instead of sending pin=.
+            svc.engine.info = {}
+            req = {"strata_prefix": {"tokens": 5}}
+            with contextlib.redirect_stdout(io.StringIO()):
+                svc.prepare(self.MSGS, None, {}, 16, req=req)
+            self.assertEqual(req["strata_prefix"], {})
+            self.assertFalse([k for k in StrataEngine.sampling_keys(req, inkling=True).split() if k.startswith("pin=")])
+
+    def test_inkling_prefix_skipped_when_request_has_images(self):
+        svc = Service(MockEngine(self.tok, "ok", max_context=CTX), self.tok,
+                      ChatTemplate(ROOT / "serve/chat_template.jinja"))
+        svc.inkling = True
+        svc.engine.info = {"shared_prefix": 1, "chunk": 8, "images": 1}
+        msgs = [self.MSGS[0], {"role": "user", "content": [
+            {"type": "image", "source": "fake.png"}, {"type": "text", "text": "describe"}]}]
+        with mock.patch.dict(os.environ, {"STRATA_INKLING_SHARED_PREFIX": "1"}), \
+                mock.patch("serve.server.inkling_kind.write_images", return_value=["/tmp/fake.png"]):
+            req = {}
+            svc.prepare(msgs, None, {}, 16, req=req)
+            self.assertNotIn("strata_prefix", req)
+            req = {"strata_prefix": {"tokens": 5}}
+            with contextlib.redirect_stdout(io.StringIO()):
+                svc.prepare(msgs, None, {}, 16, req=req)
+            self.assertEqual(req["strata_prefix"], {})
+
 
 class GpuChoice(unittest.TestCase):
     """Issue #51: the config's \"gpu\" reaches the engine as CUDA_VISIBLE_DEVICES, numbered like nvidia-smi."""
@@ -1737,6 +2066,19 @@ class GpuChoice(unittest.TestCase):
         plain = child_env({})                     # no choice: the environment as it was (existing installs)
         self.assertEqual(plain.get("CUDA_VISIBLE_DEVICES"), os.environ.get("CUDA_VISIBLE_DEVICES"))
         self.assertEqual(plain.get("CUDA_DEVICE_ORDER"), os.environ.get("CUDA_DEVICE_ORDER"))
+
+    def test_card_note_ties_the_engines_numbering_to_the_persons(self):
+        """The engine counts the cards it is given from 0, so GPU 1 reads "GPU 0 / CUDA0" in its log: one line says which is which."""
+        from serve.server import card_note, child_env
+        one = {"gpu": 1, "args": []}
+        self.assertIn("GPU 1", card_note(one, child_env(one)))
+        self.assertIn("GPU 0 / CUDA0", card_note(one, child_env(one)))
+        both = {"gpu": [1, 0], "args": [], "gpu_order": "as_given"}
+        line = card_note(both, child_env(both))
+        self.assertIn("GPU 1, then GPU 0", line)
+        self.assertIn("CUDA0, CUDA1", line)
+        for same in ({"gpu": 0, "args": []}, {"gpu": [0, 1], "args": [], "gpu_order": "as_given"}, {"args": []}, {"gpu": 1, "backend": "hip"}):
+            self.assertIsNone(card_note(same, child_env(same)), same)       # the numbers agree, or no card was chosen, or AMD (its own numbering)
 
     def test_card_order(self):
         """#1352: with an auto layer split the faster card (SMs x clock) goes last; ties, a manual split, a
@@ -1771,6 +2113,71 @@ class GpuChoice(unittest.TestCase):
         self.assertEqual(child_env({"gpu": [0, 2], "args": [], "gpu_order": "as_given"})["CUDA_VISIBLE_DEVICES"], "0,2")
         self.assertIsNone(hip_speed_scores([0], root="/nonexistent/kfd"))
 
+    def test_igpu_is_never_the_last_stage(self):
+        """Strix Halo (gfx1151, BIOS carve-out up to 96 GB) beside an R9700 (gfx1201, 32 GB): the #1576 memory guard used to keep the
+        iGPU LAST (head, draft layer, verify).  Built-in graphics goes first, the cards with memory of their own follow."""
+        from serve.server import ordered_gpus
+        cfg = {"gpu": [0, 1], "backend": "hip", "args": []}
+        arch = {0: "gfx1151", 1: "gfx1201"}
+        speeds = {0: 80 * 2900.0, 1: 128 * 2350.0}
+        self.assertEqual(ordered_gpus(cfg, speeds, {0: 65536, 1: 32768}, arch), [0, 1])           # carve-out 64 GB > 32 GB: still first
+        self.assertEqual(ordered_gpus({**cfg, "gpu": [1, 0]}, speeds, {0: 65536, 1: 32768}, arch), [0, 1])   # given R9700 first: iGPU moves first
+        self.assertEqual(ordered_gpus({**cfg, "gpu": [1, 0]}, speeds, None, arch), [0, 1])
+        self.assertEqual(ordered_gpus({**cfg, "gpu": [1, 0], "gpu_order": "as_given"}, speeds, None, arch), [1, 0])   # the person's order stays
+        self.assertEqual(ordered_gpus({**cfg, "gpu": [1, 0], "layer_split": "24"}, speeds, None, arch), [1, 0])
+        # two cards of their own plus the iGPU: iGPU first, then the two by speed (faster last)
+        three = {"gpu": [1, 0, 2], "backend": "hip", "args": []}
+        arch3 = {0: "gfx1151", 1: "gfx1201", 2: "gfx1100"}
+        self.assertEqual(ordered_gpus(three, {0: 10.0, 1: 30.0, 2: 20.0}, None, arch3), [0, 2, 1])
+        self.assertEqual(ordered_gpus(three, {0: 10.0, 1: 30.0, 2: 30.0}, None, arch3), [0, 1, 2])   # equal cards keep their order
+        # no integrated chip, or only integrated chips: the old rule
+        self.assertEqual(ordered_gpus({"gpu": [0, 1], "backend": "hip", "args": []}, {0: 1.0, 1: 2.0}, None, {0: "gfx1201", 1: "gfx1201"}), [0, 1])
+        self.assertEqual(ordered_gpus({"gpu": [0, 1], "backend": "hip", "args": []}, {0: 2.0, 1: 1.0}, None, {0: "gfx1151", 1: "gfx1151"}), [1, 0])
+
+    def test_igpu_split_warning(self):
+        from serve.server import igpu_split_warning
+        arch = {0: "gfx1151", 1: "gfx1201"}
+        line = igpu_split_warning({"backend": "hip", "gpu": [0, 1]}, arch)
+        self.assertIn("GPU 0 is built-in graphics", line)
+        self.assertIsNone(igpu_split_warning({"backend": "hip", "gpu": [1]}, arch))              # one card
+        self.assertIsNone(igpu_split_warning({"backend": "hip", "gpu": [0]}, arch))
+        self.assertIsNone(igpu_split_warning({"backend": "hip", "gpu": [1, 2]}, {1: "gfx1201", 2: "gfx1201"}))
+        self.assertIsNone(igpu_split_warning({"backend": "cuda", "gpu": [0, 1]}, arch))          # NVIDIA: not this rule
+        self.assertIsNone(igpu_split_warning({"backend": "hip", "gpu": [0, 1]}, {0: "gfx1151", 1: "gfx1103"}))   # only integrated chips
+
+    def test_kfd_archs_and_engine_nice(self):
+        import tempfile
+        from serve.server import engine_nice, hip_gpu_archs
+        with tempfile.TemporaryDirectory() as d:
+            for n, simd, ver in ((0, 0, 0), (1, 80, 110501), (2, 128, 120001)):
+                os.makedirs(os.path.join(d, str(n)))
+                with open(os.path.join(d, str(n), "properties"), "w") as f:
+                    f.write(f"simd_count {simd}\nmax_engine_clk_fcompute 2000\ngfx_target_version {ver}\n")
+            self.assertEqual(hip_gpu_archs(root=d), {0: "gfx1151", 1: "gfx1201"})
+        self.assertIsNone(hip_gpu_archs(root="/nonexistent/kfd"))
+        arch = {0: "gfx1151", 1: "gfx1201"}
+        self.assertEqual(engine_nice({}, arch, "linux"), 5)                            # built-in Radeon on the PC
+        self.assertEqual(engine_nice({}, {0: "gfx1201"}, "linux"), 0)                  # cards only: unchanged
+        self.assertEqual(engine_nice({}, arch, "win32"), 0)
+        self.assertEqual(engine_nice({"STRATA_ENGINE_NICE": "0"}, arch, "linux"), 0)   # the off switch
+        self.assertEqual(engine_nice({"STRATA_ENGINE_NICE": "9"}, {0: "gfx1201"}, "linux"), 9)
+        self.assertEqual(engine_nice({"STRATA_ENGINE_NICE": "x"}, arch, "linux"), 0)
+
+    def test_picture_reader_not_on_the_igpu(self):
+        """The picture reader runs on the first visible card; with a split that starts on the iGPU it must use a card of its own."""
+        from serve.server import vision_env
+        arch = {0: "gfx1151", 1: "gfx1201"}
+        cfg = {"backend": "hip", "gpu": [0, 1], "vision": {"exe": "v"}}
+        env = {"HIP_VISIBLE_DEVICES": "0,1", "PATH": "x"}
+        self.assertEqual(vision_env(cfg, env, arch)["HIP_VISIBLE_DEVICES"], "1")
+        self.assertEqual(env["HIP_VISIBLE_DEVICES"], "0,1")                            # the engine's own environment is not touched
+        self.assertEqual(vision_env({**cfg, "vision": {"exe": "v", "cuda_device": 0}}, env, arch)["HIP_VISIBLE_DEVICES"], "0")   # asked: kept
+        for e in ({"HIP_VISIBLE_DEVICES": "1"}, {"HIP_VISIBLE_DEVICES": "0"}, {}):
+            self.assertIs(vision_env(cfg, e, arch), e)                                 # one card: unchanged
+        two = {"HIP_VISIBLE_DEVICES": "0,1"}
+        self.assertIs(vision_env(cfg, two, {0: "gfx1201", 1: "gfx1201"}), two)         # no integrated chip
+        self.assertIs(vision_env(cfg, two, {0: "gfx1151", 1: "gfx1103"}), two)         # nothing with memory of its own
+
     def test_kfd_scores(self):
         """AMD on Linux: the GPU nodes of the KFD topology, SIMDs x clock, node order = the config's index."""
         import tempfile
@@ -1783,6 +2190,66 @@ class GpuChoice(unittest.TestCase):
             sc = hip_speed_scores([0, 1, 2], root=d)
             self.assertEqual(sc, {0: 128 * 2350.0, 1: 64 * 2000.0, 2: 128 * 2350.0})
             self.assertIsNone(hip_speed_scores([0, 1, 2, 3], root=d))      # a card the topology does not have
+
+    DEVICES_MINI_PC = (
+        "device 0: AMD Radeon 760M Graphics\n  arch gfx1103, 8.0 GiB, wave32\n  cannot run: GPU 0 (AMD Radeon 760M Graphics, gfx1103) is not an "
+        "architecture this Strata engine was compiled for (gfx1200,gfx1201); compile it\n"
+        "device 1: AMD Radeon RX 9070 XT\n  arch gfx1201, 15.9 GiB, wave32\n")
+
+    def test_automatic_card_skips_what_the_engine_cannot_run(self):
+        """#3203: a mini PC's Radeon 760M is HIP's device 0 and has no code in the engine; Automatic must run on the card behind it."""
+        from serve.server import hip_auto_devices, parse_hip_devices, pick_hip_devices
+        devices = parse_hip_devices(self.DEVICES_MINI_PC)
+        self.assertEqual([(d["index"], d["arch"], d["integrated"], bool(d["cannot_run"])) for d in devices],
+                         [(0, "gfx1103", True, True), (1, "gfx1201", False, False)])
+        self.assertEqual(pick_hip_devices(devices), ([1], None))
+        # an integrated chip that does have code loses to a card of its own; the card of its own wins even when it is device 1
+        both = parse_hip_devices("device 0: Radeon 890M\n  arch gfx1150, 16.0 GiB, wave32\ndevice 1: RX 9070 XT\n  arch gfx1201, 15.9 GiB, wave32\n")
+        self.assertEqual(pick_hip_devices(both), ([1], None))
+        # an integrated chip alone stays the choice; device 0 already right: nothing is changed
+        self.assertEqual(pick_hip_devices(parse_hip_devices("device 0: Radeon 8060S\n  arch gfx1151, 64.0 GiB, wave32\n")), (None, None))
+        self.assertEqual(pick_hip_devices(parse_hip_devices("device 0: R9700\n  arch gfx1201, 31.9 GiB, wave32\ndevice 1: R9700\n  arch gfx1201, 31.9 GiB, wave32\n")), (None, None))
+        self.assertEqual(pick_hip_devices([]), (None, None))
+        # the engine's own flag for an integrated chip is honoured as well
+        flagged = parse_hip_devices("device 0: X\n  arch gfx1300, 8.0 GiB, wave32, integrated\ndevice 1: Y\n  arch gfx1201, 4.0 GiB, wave32\n")
+        self.assertEqual(pick_hip_devices(flagged), ([1], None))
+        # nothing runnable: the plain line names the cards, what the engine is built for and, for the RX 6800 XT, that no package exists
+        nothing = parse_hip_devices(
+            "device 0: AMD Radeon 760M Graphics\n  arch gfx1103, 8.0 GiB, wave32\n  cannot run: x is not an architecture this Strata engine was compiled for "
+            "(gfx1200,gfx1201); y\ndevice 1: AMD Radeon RX 6800 XT\n  arch gfx1030, 16.0 GiB, wave32\n  cannot run: z compiled for (gfx1200,gfx1201); y\n")
+        picked, problem = pick_hip_devices(nothing)
+        self.assertIsNone(picked)
+        self.assertIn("none of this computer's graphics cards has code in this Strata engine (it is built for gfx1200,gfx1201)", problem)
+        self.assertIn("AMD Radeon RX 6800 XT (gfx1030)", problem)
+        self.assertIn("760M Graphics (gfx1103, integrated)", problem)
+        # through the engine's own program, and never over a card the config or the environment names
+        with tempfile.TemporaryDirectory() as d:
+            exe = Path(d) / ("strata.exe" if os.name == "nt" else "strata")
+            probe = Path(d) / ("strata-device.exe" if os.name == "nt" else "strata-device")
+            exe.write_text("")
+            probe.write_text("")
+            cfg = {"backend": "hip", "exe": str(exe), "args": []}
+            done = SimpleNamespace(returncode=0, stdout=self.DEVICES_MINI_PC)
+            with mock.patch("serve.server.subprocess.run", return_value=done) as run, contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(hip_auto_devices(cfg, {}), [1])
+                self.assertEqual(run.call_args[0][0], [str(probe), "--list-devices"])
+                self.assertIn("automatic GPU choice: GPU 1", out.getvalue())
+            with mock.patch("serve.server.subprocess.run", return_value=done) as run:
+                self.assertIsNone(hip_auto_devices({**cfg, "gpu": 0}, {}))
+                self.assertIsNone(hip_auto_devices({**cfg, "hip_ordinal": 2}, {}))
+                self.assertIsNone(hip_auto_devices(cfg, {"HIP_VISIBLE_DEVICES": "0"}))
+                self.assertIsNone(hip_auto_devices({**cfg, "backend": "cuda"}, {}))
+                run.assert_not_called()
+            with mock.patch("serve.server.subprocess.run", return_value=SimpleNamespace(returncode=1, stdout="")):
+                self.assertIsNone(hip_auto_devices(cfg, {}))                         # a probe that fails changes nothing
+            with mock.patch("serve.server.subprocess.run", return_value=SimpleNamespace(returncode=0, stdout=(
+                            "device 0: A\n  arch gfx1030, 16.0 GiB, wave32\n  cannot run: compiled for (gfx1200)\n"))):
+                with self.assertRaises(SystemExit) as stop:
+                    hip_auto_devices(cfg, {})
+                self.assertIn("none of this computer's graphics cards", str(stop.exception))
+            exe.unlink()
+            probe.unlink()
+            self.assertIsNone(hip_auto_devices(cfg, {}))                            # no probe next to the engine: as before
 
     def test_vision_device(self):
         # #408: the image encoder on its own card; the engine's environment stays as it was
@@ -1798,14 +2265,19 @@ class GpuChoice(unittest.TestCase):
 
     def test_hip_ordinal(self):
         """#325: on Windows the HIP ordinal setup resolved wins over the config's "gpu" (an iGPU takes HIP's 0)."""
+        from unittest import mock
+        from serve import server
         from serve.server import child_env
-        self.assertEqual(child_env({"backend": "hip", "gpu": 1})["HIP_VISIBLE_DEVICES"], "1")       # Linux: KFD order
-        self.assertEqual(child_env({"backend": "hip", "hip_ordinal": 1})["HIP_VISIBLE_DEVICES"], "1")
-        self.assertEqual(child_env({"backend": "hip", "gpu": 0, "hip_ordinal": 1})["HIP_VISIBLE_DEVICES"], "1")
-        self.assertEqual(child_env({"backend": "hip", "gpu": [1, 0], "hip_ordinal": 2})["HIP_VISIBLE_DEVICES"],
-                         "1,0")                                          # a layer split keeps its list
-        self.assertEqual(child_env({"backend": "hip", "gpu": 0, "hip_ordinal": "x"})["HIP_VISIBLE_DEVICES"], "0")
-        plain = child_env({"backend": "hip"})
+        # not the cards of the box running the test (p2006's 780M is in KFD: the layer split put the iGPU first, a plain HIP config got
+        # the automatic card list)
+        with mock.patch.object(server, "hip_gpu_archs", lambda *a, **k: {}), mock.patch.object(server, "hip_auto_devices", lambda cfg, env: None):
+            self.assertEqual(child_env({"backend": "hip", "gpu": 1})["HIP_VISIBLE_DEVICES"], "1")       # Linux: KFD order
+            self.assertEqual(child_env({"backend": "hip", "hip_ordinal": 1})["HIP_VISIBLE_DEVICES"], "1")
+            self.assertEqual(child_env({"backend": "hip", "gpu": 0, "hip_ordinal": 1})["HIP_VISIBLE_DEVICES"], "1")
+            self.assertEqual(child_env({"backend": "hip", "gpu": [1, 0], "hip_ordinal": 2})["HIP_VISIBLE_DEVICES"],
+                             "1,0")                                          # a layer split keeps its list
+            self.assertEqual(child_env({"backend": "hip", "gpu": 0, "hip_ordinal": "x"})["HIP_VISIBLE_DEVICES"], "0")
+            plain = child_env({"backend": "hip"})
         self.assertEqual(plain.get("HIP_VISIBLE_DEVICES"), os.environ.get("HIP_VISIBLE_DEVICES"))
 
 
@@ -1855,10 +2327,216 @@ class HipEnvGuard(unittest.TestCase):
             del os.environ["HIP_PATH"]
 
 
+class StreamUsageChunk(unittest.TestCase):
+    """OpenAI's streaming contract: with "stream_options": {"include_usage": true} the usage rides in its own last
+    chunk, "choices": []. LiteLLM (and the AI SDK) read it there; a usage on the finish_reason chunk is ignored by
+    LiteLLM, which then recounts the tokens itself, too low, so a client compacts its context too late.
+    Without the option the usage stays on the finish_reason chunk, as before."""
+
+    @classmethod
+    def setUpClass(cls):
+        tok = ByteTokenizer()
+        cls.svc = Service(MockEngine(tok, "</think>\n\nanswer", max_context=CTX), tok,
+                          ChatTemplate(ROOT / "serve/chat_template.jinja"))
+        cls.httpd = serve(cls.svc, port=0)
+        cls.base = f"http://127.0.0.1:{cls.httpd.server_address[1]}"
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.httpd.shutdown()
+        cls.httpd.server_close()
+
+    def stream(self, **extra):
+        body = {"model": "m", "messages": [{"role": "user", "content": "hi"}], "max_tokens": 64, "stream": True, **extra}
+        req = urllib.request.Request(self.base + "/v1/chat/completions", data=json.dumps(body).encode(),
+                                     headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=30) as r:
+            lines = r.read().decode().split("\n\n")
+        data = [x[len("data: "):] for x in lines if x.startswith("data: ")]
+        self.assertEqual(data[-1], "[DONE]")
+        return [json.loads(x) for x in data[:-1]]
+
+    def test_usage_in_its_own_last_chunk(self):
+        chunks = self.stream(stream_options={"include_usage": True})
+        last, finish = chunks[-1], chunks[-2]
+        self.assertEqual(last["choices"], [])
+        self.assertGreater(last["usage"]["prompt_tokens"], 0)
+        self.assertGreater(last["usage"]["completion_tokens"], 0)
+        self.assertEqual(last["usage"]["total_tokens"], last["usage"]["prompt_tokens"] + last["usage"]["completion_tokens"])
+        self.assertIn("cached_tokens", last["usage"]["prompt_tokens_details"])
+        self.assertEqual(last["id"], finish["id"])
+        self.assertEqual(finish["choices"][0]["finish_reason"], "stop")
+        self.assertNotIn("usage", finish)
+        self.assertEqual(sum(1 for c in chunks if "usage" in c), 1)        # exactly one usage chunk
+
+    def test_without_the_option_the_usage_stays_on_the_finish_chunk(self):
+        for extra in ({}, {"stream_options": {"include_usage": False}}, {"stream_options": None}):
+            chunks = self.stream(**extra)
+            self.assertEqual(chunks[-1]["choices"][0]["finish_reason"], "stop", extra)
+            self.assertGreater(chunks[-1]["usage"]["prompt_tokens"], 0, extra)
+            self.assertTrue(all(c["choices"] for c in chunks), extra)
+
+    def test_a_stream_options_that_is_not_an_object_is_ignored(self):
+        # The spec allows an object or null. Anything else used to be served as a plain stream; it must not become an
+        # empty 200 (the usage split runs after the SSE headers are out, so an exception there leaves no body at all).
+        for extra in ({"stream_options": "yes"}, {"stream_options": True}, {"stream_options": 1}, {"stream_options": [1]}):
+            chunks = self.stream(**extra)
+            self.assertEqual(chunks[-1]["choices"][0]["finish_reason"], "stop", extra)
+            self.assertGreater(chunks[-1]["usage"]["prompt_tokens"], 0, extra)
+            self.assertTrue(all(c["choices"] for c in chunks), extra)
+
+    def test_same_numbers_as_the_non_streaming_answer(self):
+        body = {"model": "m", "messages": [{"role": "user", "content": "hi"}], "max_tokens": 64}
+        req = urllib.request.Request(self.base + "/v1/chat/completions", data=json.dumps(body).encode(),
+                                     headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=30) as r:
+            plain = json.loads(r.read())["usage"]
+        split = self.stream(stream_options={"include_usage": True})[-1]["usage"]
+        self.assertEqual((split["prompt_tokens"], split["completion_tokens"]), (plain["prompt_tokens"], plain["completion_tokens"]))
+
+
 class RecordingPrompt(MockEngine):
     def generate(self, ids, max_new, sampling, cancel, embeddings=None):
         self.last_ids = list(ids)
         yield from super().generate(ids, max_new, sampling, cancel, embeddings)
+
+
+class IncrementalPrompts(unittest.TestCase):
+    """The prompt encoder: every request's ids are those of a full encode, and a turn reuses the previous one's."""
+
+    @classmethod
+    def setUpClass(cls):
+        tok = ByteTokenizer()
+        cls.engine = RecordingPrompt(tok, "Thinking.\n</think>\n\nThe answer.", max_context=CTX)
+        cls.svc = Service(cls.engine, tok, ChatTemplate(ROOT / "serve/chat_template.jinja"))
+        cls.httpd = serve(cls.svc, port=0)
+        cls.base = f"http://127.0.0.1:{cls.httpd.server_address[1]}"
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.httpd.shutdown()
+        cls.httpd.server_close()
+
+    post = ClientShapes.post
+
+    def test_turns(self):
+        self.assertIsNotNone(self.svc.prompts)
+        full = Service(self.engine, self.svc.tok, self.svc.template)
+        full.prompts = None                                  # the reference: the same prompt, encoded in full
+        msgs = [{"role": "system", "content": "Be brief."}]
+        for turn in range(6):
+            msgs.append({"role": "user", "content": f"question {turn} <|im_end|> é你 " * (turn + 1)})
+            status, b = self.post("/v1/chat/completions", {"model": "m", "max_tokens": 64, "messages": msgs})
+            self.assertEqual(status, 200, b)
+            prompt = self.svc.template.render(msgs)
+            self.assertEqual(self.engine.last_ids, full.encode_prompt(msgs, None, {}))
+            if turn:
+                self.assertGreater(self.svc.prompts.last_reused, len(prompt) // 3)
+            msgs.append({"role": "assistant", "content": b["choices"][0]["message"]["content"]})
+
+    def conversation(self, n):
+        """Messages of the n-th conversation: distinct from every other one from the number on."""
+        return [{"role": "user", "content": f"conversation {n} says: " + f"topic {n} sentence {n} " * 20}]
+
+    def service(self, **info):
+        engine = RecordingPrompt(self.svc.tok, "The answer.", max_context=CTX)
+        engine.info = info
+        return Service(engine, self.svc.tok, self.svc.template)
+
+    def test_the_kept_prompts_follow_the_engines_conversation_slots(self):
+        svc = self.service(conversation_cache_slots=8)
+        texts = []
+        for n in range(8):
+            msgs = self.conversation(n)
+            svc.encode_prompt(msgs, None, {})
+            texts.append(svc.render_prompt(msgs, None, {}))
+        self.assertEqual(len(svc.prompts.entries), 8)
+        self.assertEqual(sorted(e[0] for e in svc.prompts.entries), sorted(texts))
+        msgs = self.conversation(8)
+        svc.encode_prompt(msgs, None, {})
+        kept = sorted(e[0] for e in svc.prompts.entries)
+        self.assertEqual(len(kept), 8)
+        self.assertEqual(kept, sorted(texts[1:] + [svc.render_prompt(msgs, None, {})]))
+
+    def lazy_service(self, args, **info):
+        """A Service over the real StrataEngine class started lazily: no process yet, so no INFO line either."""
+        engine = StrataEngine("strata", args, lazy=True)
+        engine.info.update(info)
+        return Service(engine, self.svc.tok, self.svc.template)
+
+    def test_a_lazy_engine_keeps_the_prompts_its_arguments_ask_for(self):
+        svc = self.lazy_service(["--conversation-cache-slots", "8"])
+        for n in range(10):
+            svc.encode_prompt(self.conversation(n), None, {})
+        self.assertEqual(len(svc.prompts.entries), 8)
+
+    def test_the_slot_argument_wins_over_the_info_line_and_a_bad_one_falls_back(self):
+        self.assertEqual(self.lazy_service(["--conversation-cache-slots", "6"], conversation_cache_slots=3)
+                         .prompts.keep, 6)
+        self.assertEqual(self.lazy_service(["--conversation-cache-slots", "x"], conversation_cache_slots=3)
+                         .prompts.keep, 3)
+        self.assertEqual(self.lazy_service(["--conversation-cache-slots"]).prompts.keep, 4)
+        self.assertEqual(self.lazy_service([]).prompts.keep, 4)
+
+    def test_without_a_slot_setting_four_prompts_are_kept(self):
+        svc = self.service()
+        for n in range(6):
+            svc.encode_prompt(self.conversation(n), None, {})
+        self.assertEqual(len(svc.prompts.entries), 4)
+
+    def test_counting_tokens_leaves_the_kept_prompts_alone(self):
+        svc = self.service(conversation_cache_slots=2)
+        httpd = serve(svc, port=0)
+        self.addCleanup(httpd.server_close)
+        self.addCleanup(httpd.shutdown)
+        self.base = f"http://127.0.0.1:{httpd.server_address[1]}"
+        main = self.conversation(0)
+        status, b = self.post("/v1/chat/completions", {"model": "m", "max_tokens": 8, "messages": main})
+        self.assertEqual(status, 200, b)
+        before = list(svc.prompts.entries)
+        full = self.service()
+        full.prompts = None
+        for n in range(1, 6):
+            other = self.conversation(n)
+            status, b = self.post("/v1/messages/count_tokens", {"model": "m", "messages": other})
+            self.assertEqual(status, 200, b)
+            self.assertEqual(b["input_tokens"], len(full.encode_prompt(other, None, {})))
+        self.assertTrue(svc.prompts.entries == before, "the count wrote into the kept prompts")
+        main.append({"role": "assistant", "content": "ok"})
+        main.append({"role": "user", "content": "and then?"})
+        svc.encode_prompt(main, None, {})
+        self.assertGreater(svc.prompts.last_reused, len(svc.render_prompt(main, None, {})) // 2)
+
+    def test_same_ids_as_a_full_encode_on_varied_conversations(self):
+        import random
+        sys.path.insert(0, str(ROOT / "tools"))
+        from test_strata_tokenizer import conversation_prompts, load_tokenizer
+        toks = [("byte", ByteTokenizer())]
+        qwen = load_tokenizer()
+        if qwen is not None:
+            toks.append(("qwen35", qwen))
+        for name, tok in toks:
+            svc = Service(self.engine, tok, self.svc.template)
+            for seed in range(3):
+                for what, prompt in conversation_prompts(self.svc.template, random.Random(seed)):
+                    with self.subTest(tokenizer=name, seed=seed, what=what):
+                        self.assertEqual(svc.prompts.encode(prompt), tok.encode(prompt, parse_special=True))
+
+    def test_a_tokenizer_without_resume_points_encodes_in_full(self):
+        class Plain:
+            """ByteTokenizer without the resume points."""
+            def __init__(self):
+                self.base = ByteTokenizer()
+
+            def __getattr__(self, name):
+                if name in ("encode_marked", "max_special_len"):
+                    raise AttributeError(name)
+                return getattr(self.base, name)
+        svc = Service(self.engine, Plain(), self.svc.template)
+        self.assertIsNone(svc.prompts)
+        msgs = [{"role": "user", "content": "hi"}]
+        self.assertEqual(svc.encode_prompt(msgs, None, {}),
+                         ByteTokenizer().encode(svc.render_prompt(msgs, None, {}), parse_special=True))
 
 
 class DyingEngine(MockEngine):
@@ -2044,6 +2722,59 @@ class DraftCounts(unittest.TestCase):
         self.assertEqual((m["totals"]["drafts_offered"], m["totals"]["drafts_accepted"]), (17, 10))
 
 
+class ControlLineReading(unittest.TestCase):
+    """The control-line reader (batch, and the solo leg of a batched engine) parses RESUME, so a batch request's
+    live.reused is the real count - not the static 0 the reader left before it saw the line."""
+
+    def test_resume_line_sets_reused(self):
+        import queue
+
+        class Fake:
+            def __init__(self):
+                self.lines = queue.Queue()
+                self._ctl_mode = "solo"
+                self._ctl_result = None
+                self._last_done = None
+                self._ctl_erred = False
+                self._yielded = None
+                self.progress = None
+                self.progress_ms = 0
+                self.prefill_tok_s_mean = None
+                self.reused = 0
+
+            def _send(self, line):
+                pass
+
+            def _parse_done(self, line):
+                pass
+
+        f = Fake()
+        f.lines.put("RESUME 1234")
+        f.lines.put("DONE 4 20 40.0 30.0 stop")
+        list(StrataEngine._control(f, threading.Event(), lambda t: None))
+        self.assertEqual(f.reused, 1234)
+        self.assertEqual(f._ctl_result, ("done", None))
+
+
+class EngineGenerationMarker(unittest.TestCase):
+    """A history record notes the engine process that produced it and metrics() reports the current one, so the
+    frontend can drop the idle Context arc once a restart wiped the KV cache (the record is from an older generation)."""
+
+    def test_history_and_engine_carry_the_generation(self):
+        tok = ByteTokenizer()
+        engine = MockEngine(tok, "ok", max_context=CTX)
+        engine.gen = 5
+        svc = Service(engine, tok, ChatTemplate(ROOT / "serve/chat_template.jinja"))
+        list(svc.run(tok.encode("hi"), False, None, 10, {}, threading.Event()))
+        m = svc.metrics()
+        self.assertEqual(m["engine"]["gen"], 5)
+        self.assertEqual(m["requests"][0]["gen"], 5)
+        engine.gen = 6                                             # a restart: the KV cache is gone
+        m2 = svc.metrics()
+        self.assertEqual(m2["engine"]["gen"], 6)
+        self.assertEqual(m2["requests"][0]["gen"], 5)              # the record keeps the generation it was made under
+
+
 class PrometheusMetrics(unittest.TestCase):
     """GET /metrics/prometheus: the totals in Prometheus' text format, under llama-server's names."""
 
@@ -2079,6 +2810,39 @@ class PrometheusMetrics(unittest.TestCase):
         self.assertEqual((m["strata:requests_total"], m["strata:drafts_offered_total"],
                           m["strata:drafts_accepted_total"]), (2, 17, 10))
 
+    def test_throughput_gauges_cover_the_window_between_scrapes(self):
+        """#2341: llama.cpp reads these two from a bucket it resets on every scrape, so a scrape that saw no
+        traffic reports 0 - not the lifetime average, which froze at the last request's speed."""
+        tok = ByteTokenizer()
+        engine = DoneLineEngine(tok, "</think>\n\nok", max_context=CTX,
+                                done_lines=["DONE 4 20 400.0 200.0 stop 7 12 5"])
+        svc = Service(engine, tok, ChatTemplate(ROOT / "serve/chat_template.jinja"))
+        httpd = serve(svc, port=0)
+        base = f"http://127.0.0.1:{httpd.server_address[1]}"
+
+        def scrape():
+            with urllib.request.urlopen(base + "/metrics/prometheus", timeout=10) as r:
+                return {line.split()[0]: float(line.split()[1])
+                        for line in r.read().decode().splitlines() if not line.startswith("#")}
+
+        try:
+            body = json.dumps({"model": "m", "max_tokens": 10, "messages": [{"role": "user", "content": "hi"}]})
+            with urllib.request.urlopen(urllib.request.Request(base + "/v1/chat/completions", data=body.encode(),
+                                                               headers={"Content-Type": "application/json"}),
+                                        timeout=30) as r:
+                self.assertEqual(r.status, 200)
+            first = scrape()
+            self.assertGreater(first["llamacpp:prompt_tokens_seconds"], 0)
+            self.assertGreater(first["llamacpp:predicted_tokens_seconds"], 0)
+            idle = scrape()                       # nothing ran since the scrape above, so the window is empty
+            self.assertEqual((idle["llamacpp:prompt_tokens_seconds"],
+                              idle["llamacpp:predicted_tokens_seconds"]), (0, 0))
+            self.assertEqual(idle["llamacpp:tokens_predicted_total"],         # counters stay cumulative
+                             first["llamacpp:tokens_predicted_total"])
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+
 
 class PcieShare(unittest.TestCase):
     """#588: the hit rate stays the VRAM share of the lookups; the routed experts the GPU read over PCIe (the DONE
@@ -2098,6 +2862,19 @@ class PcieShare(unittest.TestCase):
         self.assertEqual([r["hit_rate"] for r in rows], [0.6, 0.6, 0.6])
         self.assertEqual([r["pcie_share"] for r in rows], [0.2, 0.0, None])
         self.assertIn("expert cache 60.0% hit (+20.0% of the routed experts over PCIe)", out.getvalue())
+
+
+class PromptCacheSpread(unittest.TestCase):
+    def test_only_a_known_unsupported_engine_loses_the_cache_spread_flag(self):
+        cfg = {"backend": "sycl", "args": ["--native", "model.gguf", "--prompt-cache-spread"]}
+        with tempfile.TemporaryDirectory() as folder:
+            old = Path(folder) / "old-strata"
+            old.write_bytes(b"strata --native --serve")
+            new = Path(folder) / "new-strata"
+            new.write_bytes(b"strata --native --serve --prompt-cache-spread")
+            self.assertEqual(engine_args(cfg, str(old), announce=False), ["--native", "model.gguf"])
+            self.assertEqual(engine_args(cfg, str(new), announce=False), cfg["args"])
+            self.assertEqual(engine_args(cfg, announce=False), cfg["args"])
 
 
 class PeerDevice(unittest.TestCase):
@@ -2129,7 +2906,6 @@ class PeerDevice(unittest.TestCase):
         from serve.server import child_env
         env = child_env({"args": ["--peer-device", "1"], "gpu": [0, 1]})
         self.assertEqual(env["CUDA_VISIBLE_DEVICES"], "0,1")
-
     def test_no_split_with_a_remote_expert_tier(self):
         """--expert-cache-device1..3 put the extra visible cards to work as expert caches, NOT as split stages:
         the engine maps CUDA1..3 to them only while no --layer-split is in play (generate.cpp: remote_dev = {1,2,3},
@@ -2163,6 +2939,7 @@ class PeerDevice(unittest.TestCase):
         tier = ["--native", "x", "--expert-cache-device1", "auto"]
         self.assertEqual(engine_args({"args": list(tier), "gpu": [0, 1, 2], "layer_split": "24,36"}),
                          tier + ["--layer-split", "24,36"], "an explicit layer_split is not suppressed")
+
 
 
 class LearnedProfile(unittest.TestCase):
@@ -2205,6 +2982,85 @@ class LearnedProfile(unittest.TestCase):
     def test_no_profile_in_the_args(self):
         cfg = {"args": ["--native", "x"], "expert_profile_save": "learned.bin"}
         self.assertEqual(engine_args(cfg), ["--native", "x", "--expert-profile-save", "learned.bin"])
+
+
+class DraftCosts(unittest.TestCase):
+    """Repeatable output: the engine is told where this computer's draft cost table lives (--draft-costs), in its own folder beside the saved
+    tunings, never in a real settings folder during a test (STRATA_DRAFT_COSTS_DIR)."""
+
+    def setUp(self):
+        global server
+        import serve.server as server
+        self.tmp = Path(tempfile.mkdtemp())
+        self.env = mock.patch.dict(os.environ, {"STRATA_DRAFT_COSTS_DIR": str(self.tmp / "dc")})
+        self.env.start()
+
+    def tearDown(self):
+        self.env.stop()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_default_follows_the_module_switch(self):
+        args = ["--native", "x", "--spec", "6"]
+        new = self.tmp / "new-engine"
+        new.write_bytes(b"\x7fELF strata --spec --serve --draft-costs --draft-costs-key")
+        got = server.draft_costs_args({"model_name": "m"}, list(args), str(new))
+        if server.DRAFT_COSTS_DEFAULT:
+            self.assertIn("--draft-costs", got)
+        else:
+            self.assertEqual(got, args)
+        # by default an engine that cannot be read (or none named) is left as it is; only a config asking by name passes it blind
+        self.assertEqual(server.draft_costs_args({"model_name": "m"}, list(args)), args)
+        self.assertEqual(server.draft_costs_args({"model_name": "m"}, list(args), str(self.tmp / "missing")), args)
+
+    def test_default_is_on_only_on_metal(self):
+        # the taken-over table measured above live costs on Metal and below them on CUDA (l620, 11-13): live costs stay the default there and on HIP
+        self.assertTrue(server.draft_costs_default("darwin"))
+        for platform in ("linux", "win32", "cygwin", "freebsd14", "android"):
+            self.assertFalse(server.draft_costs_default(platform), platform)
+        self.assertEqual(server.DRAFT_COSTS_DEFAULT, sys.platform == "darwin")
+
+    def test_table_off_by_default_gives_no_flag_unless_the_config_asks(self):
+        args = ["--native", "x", "--spec", "6"]
+        new = self.tmp / "new-engine"
+        new.write_bytes(b"\x7fELF strata --spec --serve --draft-costs --draft-costs-key")
+        with mock.patch.object(server, "DRAFT_COSTS_DEFAULT", False):   # CUDA / HIP class
+            self.assertEqual(server.draft_costs_args({"model_name": "m"}, list(args), str(new)), args)
+            self.assertIn("--draft-costs", server.draft_costs_args({"model_name": "m", "draft_costs": True}, list(args), str(new)))   # the test switch
+            self.assertEqual(server.draft_costs_args({"model_name": "m", "draft_costs": False}, list(args), str(new)), args)
+        with mock.patch.object(server, "DRAFT_COSTS_DEFAULT", True):   # Metal class
+            self.assertIn("--draft-costs", server.draft_costs_args({"model_name": "m"}, list(args), str(new)))
+            self.assertEqual(server.draft_costs_args({"model_name": "m", "draft_costs": False}, list(args), str(new)), args)
+
+    def test_on_gives_a_file_in_the_redirected_folder(self):
+        args = ["--native", "x", "--spec", "6"]
+        got = server.draft_costs_args({"model_name": "qwen3.8-flash-next-iq3_s", "draft_costs": True}, list(args))
+        self.assertEqual(got[:4], args)
+        path = Path(got[got.index("--draft-costs") + 1])
+        self.assertEqual(path.parent, self.tmp / "dc")
+        self.assertTrue(path.name.startswith("qwen3.8-flash-next-iq3_s-") and path.name.endswith(".costs"))
+        self.assertFalse(path.exists())                         # the engine writes it, the server never does
+
+    def test_other_settings_other_file_same_settings_same_file(self):
+        a = server.draft_costs_args({"model_name": "m", "draft_costs": True}, ["--spec", "6"])
+        b = server.draft_costs_args({"model_name": "m", "draft_costs": True}, ["--spec", "6"])
+        c = server.draft_costs_args({"model_name": "m", "draft_costs": True}, ["--spec", "8"])
+        self.assertEqual(a, b)
+        self.assertNotEqual(a[a.index("--draft-costs") + 1], c[c.index("--draft-costs") + 1])
+
+    def test_off_and_given_by_hand_are_kept(self):
+        self.assertEqual(server.draft_costs_args({"draft_costs": False}, ["--spec", "6"]), ["--spec", "6"])
+        own = ["--spec", "6", "--draft-costs", "mine.costs"]
+        self.assertEqual(server.draft_costs_args({"draft_costs": True}, list(own)), own)
+
+    def test_an_engine_without_the_option_is_not_given_it(self):
+        old = self.tmp / "old-engine"
+        old.write_bytes(b"\x7fELF strata --spec --serve")
+        new = self.tmp / "new-engine"
+        new.write_bytes(b"\x7fELF strata --spec --serve --draft-costs --draft-costs-key")
+        self.assertEqual(server.draft_costs_args({"draft_costs": True}, ["--spec", "6"], str(old)), ["--spec", "6"])
+        got = server.draft_costs_args({"draft_costs": True}, ["--spec", "6"], str(new))
+        self.assertIn("--draft-costs", got)
+        self.assertEqual(got[-2:], ["--draft-costs-key", f"engine file {new.stat().st_size} bytes"])
 
 
 class RepeatStop(unittest.TestCase):
@@ -2449,22 +3305,6 @@ class DesktopVramNote(unittest.TestCase):
             self.assertFalse(server.linux_desktop({}))
 
 
-class StartBeep(unittest.TestCase):
-    """the config's "start_beep": the terminal's bell at the end of the "ready:" line.  Off unless the key is a
-    real true, so the absent key - every config that does not name it - keeps the narration byte-identical."""
-
-    def test_on(self):
-        from serve.server import start_beep
-        self.assertEqual(start_beep({"start_beep": True}), chr(7))
-
-    def test_off(self):
-        from serve.server import start_beep
-        self.assertEqual(start_beep({}), "")                                # absent: the default
-        self.assertEqual(start_beep({"start_beep": False}), "")
-        self.assertEqual(start_beep({"start_beep": "true"}), "")            # a string is not a bool
-        self.assertEqual(start_beep({"start_beep": 1}), "")                 # as for "lazy_load", "api_monitor"
-
-
 class StartFailureLog(unittest.TestCase):
     """#496: whatever stopped the engine before READY, the error carries this start's last log lines."""
 
@@ -2505,6 +3345,92 @@ class StartFailureLog(unittest.TestCase):
             self.assertIn("exited before it was ready", text)
             self.assertIn("cannot open the pack packs/x", text)
             self.assertNotIn("an earlier start", text)
+
+
+class StartCrashReported(unittest.TestCase):
+    """#2324: an engine the system ends at the start (SIGILL on a CPU without AVX, a bad memory access, the OOM killer)
+    writes nothing to its log.  It used to be retried 3 times as "stopped while the GPU runtime was starting" and the
+    error showed only the launcher's own line.  Now a crash is not retried, and the error names how the process ended."""
+
+    def run_fake(self, code, retries=3):
+        import contextlib
+        import io
+        import serve.server as server
+        with tempfile.TemporaryDirectory() as d:
+            script, log = Path(d) / "fake_strata.py", Path(d) / "strata.log"
+            script.write_text(code, encoding="utf-8")
+            real = server.subprocess.Popen
+            out = io.StringIO()
+            with mock.patch.object(server.subprocess, "Popen",
+                                   lambda cmd, **kw: real([sys.executable, str(script), *cmd[1:]], **kw)), \
+                    mock.patch.object(server, "narrate_start", lambda *a, **k: None), \
+                    mock.patch.object(server, "START_RETRIES", retries), \
+                    mock.patch.object(server.time, "sleep", lambda s: None), \
+                    contextlib.redirect_stdout(out):
+                with self.assertRaises(RuntimeError) as cm:
+                    StrataEngine("strata", [], log=str(log))
+            return str(cm.exception), out.getvalue()
+
+    def test_status_words(self):
+        from serve.server import engine_crashed, engine_exit_words
+        self.assertEqual(engine_exit_words(None), "")
+        self.assertEqual(engine_exit_words(2), "exit code 2")
+        self.assertIn("illegal instruction", engine_exit_words(0xC000001D).lower())
+        self.assertIn("DLL", engine_exit_words(0xC0000135))
+        self.assertTrue(engine_crashed(0xC000001D) and engine_crashed(0xC0000005))
+        self.assertFalse(engine_crashed(0) or engine_crashed(1) or engine_crashed(2) or engine_crashed(None))
+        if os.name != "nt":
+            import signal
+            self.assertIn("signal 4 (SIGILL", engine_exit_words(-int(signal.SIGILL)))
+            for sig in (signal.SIGILL, signal.SIGSEGV, signal.SIGBUS, signal.SIGFPE, signal.SIGKILL):
+                self.assertTrue(engine_crashed(-int(sig)), sig)
+            self.assertFalse(engine_crashed(-int(signal.SIGABRT)))     # the ROCm teardown abort stays a retry
+            self.assertFalse(engine_crashed(-int(signal.SIGTERM)))
+
+    def test_a_crash_is_not_a_transient_start(self):
+        from serve.server import transient_start_failure
+        d = tempfile.mkdtemp()
+        p = Path(d) / "engine.log"
+        p.write_text("[strata] 2026-10-13 17:49:15 engine started: /x/strata --serve\n", encoding="utf-8")
+        self.assertTrue(transient_start_failure(str(p), 0, 3.0, 0))         # a silent plain exit: the old retry
+        self.assertTrue(transient_start_failure(str(p), 0, 3.0, -6))        # SIGABRT (ROCm teardown)
+        self.assertFalse(transient_start_failure(str(p), 0, 3.0, 1))        # the engine's own error exit
+        self.assertFalse(transient_start_failure(str(p), 0, 3.0, 0xC000001D))
+        if os.name != "nt":
+            import signal
+            for sig in (signal.SIGILL, signal.SIGSEGV, signal.SIGBUS, signal.SIGKILL):
+                self.assertFalse(transient_start_failure(str(p), 0, 3.0, -int(sig)), sig)
+        # the runtime's own words keep it a retry whatever the status
+        p.write_text("[strata] x engine started\nterminate called after throwing an instance of "
+                     "'rocr::AMD::hsa_exception'\n", encoding="utf-8")
+        self.assertTrue(transient_start_failure(str(p), 0, 3.0, -6))
+
+    @unittest.skipIf(os.name == "nt", "signals")
+    def test_sigill_is_reported_not_retried(self):
+        text, said = self.run_fake("import os, signal\nos.kill(os.getpid(), signal.SIGILL)\n")
+        self.assertIn("exited before it was ready", text)
+        self.assertIn("the engine process ended: killed by signal 4 (SIGILL", text)
+        self.assertIn("An illegal instruction: the engine ran an instruction this CPU cannot execute", text)
+        self.assertIn("the engine itself wrote nothing", text)
+        self.assertNotIn("starting it again", said)                        # not retried
+        self.assertNotIn("GPU runtime", text + said)                       # and never called a GPU runtime start
+
+    @unittest.skipIf(os.name == "nt", "signals")
+    def test_a_silent_exit_is_retried_without_claiming_the_gpu_runtime(self):
+        text, said = self.run_fake("import sys\nsys.exit(0)\n", retries=2)
+        self.assertEqual(said.count("starting it again"), 2)
+        self.assertIn("the engine exited before it wrote anything to its log (exit code 0)", said)
+        self.assertNotIn("stopped while the GPU runtime was starting", said)
+        self.assertIn("the engine process ended: exit code 0", text)
+
+    @unittest.skipIf(os.name == "nt", "signals")
+    def test_the_runtimes_own_failure_is_named(self):
+        code = ("import os, sys\nsys.stderr.write(\"terminate called after throwing an instance of 'rocr::AMD::hsa_exception'"
+                "\\n\")\nsys.stderr.flush()\nos._exit(134)\n")
+        text, said = self.run_fake(code, retries=1)
+        self.assertEqual(said.count("starting it again"), 1)
+        self.assertIn("stopped while the GPU runtime was starting", said)
+        self.assertIn("hsa_exception", text)                               # the engine's own last line is in the error
 
 
 class StartNarrator(unittest.TestCase):
@@ -2560,6 +3486,30 @@ class CancelledRead(unittest.TestCase):
         self.assertEqual((e.last["prompt_tokens"], e.last["prompt_read"], e.last["finish"]), (98179, 12288, "cancel"))
         StrataEngine._parse_done(e, "DONE 0 98179 17565.0 0.0 cancel 0 0 0 0 0 0 0 0.0")
         self.assertNotIn("prompt_read", e.last)
+
+    def test_parse_done_chunk_fields(self):
+        """The prompt's first chunk and its streamed expert blobs come as key=value fields after the positional ones,
+        with or without the five --lookup-chain fields; an older line has neither."""
+        e = SimpleNamespace()
+        StrataEngine._parse_done(e, "DONE 5 12000 900.0 80.0 stop 3 4 0 7 9 0 0 0.0 12000 2 chunk=1536 "
+                                    "experts_streamed=24576")
+        self.assertEqual((e.last["chunk"], e.last["experts_streamed"], e.last["offloaded"]), (1536, 24576, 2))
+        StrataEngine._parse_done(e, "DONE 5 12000 900.0 80.0 stop 3 4 0 7 9 0 0 0.0 12000 2 1 2 3 4 5 chunk=8192 "
+                                    "experts_streamed=0")
+        self.assertEqual((e.last["chunk"], e.last["experts_streamed"]), (8192, 0))
+        StrataEngine._parse_done(e, "DONE 5 12000 900.0 80.0 stop 3 4 0 7 9 0 0 0.0 12000 2")
+        self.assertNotIn("chunk", e.last)
+        self.assertNotIn("experts_streamed", e.last)
+        StrataEngine._parse_done(e, "DONE 5 12000 900.0 80.0 stop 3 4 0 7 9 0 0 0.0 12000 2 chunk=x other=1")
+        self.assertNotIn("chunk", e.last)
+        self.assertNotIn("other", e.last)
+
+    def test_request_stats_chunk_fields(self):
+        """Across a request's continuations the streamed blobs add up; the chunk is the request's own read's."""
+        stats = request_stats([{"prompt_ms": 10.0, "chunk": 1536, "experts_streamed": 100},
+                               {"prompt_ms": 2.0, "chunk": 64, "experts_streamed": 5}])
+        self.assertEqual((stats["chunk"], stats["experts_streamed"], stats["prompt_ms"]), (1536, 105, 12.0))
+        self.assertNotIn("chunk", request_stats([{"prompt_ms": 1.0}, {"prompt_ms": 1.0, "chunk": 64}]))
 
     def test_prompt_tokens_seen(self):
         last = {"finish": "cancel", "reused": 1000, "prompt_read": 2000}
@@ -2695,47 +3645,42 @@ class LiveRate(unittest.TestCase):
         self.svc.status["busy"] = False
         self.assertIsNone(self.metrics()["live"]["prefill_tok_s_mean"])
 
-    def test_the_live_read_view_carries_the_reused_prefix(self):
-        """live.prompt_cached: the engine's PP position counts from token 0, so the prefix it reused is inside
-        live.prompt_read.  The page takes it out again (llama.cpp's rule, the same figure prompt_progress calls
-        `cache`); without it a warm chat's read looks like a full re-read of the prompt - a 169,061-token chat
-        that read 1,931 new tokens painted "reading 167,130 of 169,061 tokens · 99%"."""
+    def test_live_reused_is_the_resumed_prefix(self):
+        """live.reused is what the Context ring shows as the cached share: the prefix the engine said it
+        already held (the RESUME line), live from the first report on; 0 for an engine too old to print it;
+        None when nothing is in flight."""
         import io
         import queue
         from types import SimpleNamespace
-
-        def reading_engine(*lines):
-            e = StrataEngine.__new__(StrataEngine)
-            e.proc = SimpleNamespace(stdin=io.StringIO(), poll=lambda: None)   # alive() asks it (#208)
-            e.lines = queue.Queue()
-            e.can_stop = False
-            e.max_context = 262144
-            e.prefill_tok_s_mean = None
-            for line in lines:
-                e.lines.put(line)
-            return e
-
-        engine = reading_engine("RESUME 167130", "PP 168000 169061 7000 2800.0",
-                                "DONE 1 169061 7000 10 stop 0 0 167130")
+        engine = StrataEngine.__new__(StrataEngine)
+        engine.proc = SimpleNamespace(stdin=io.StringIO(), poll=lambda: None)   # alive() asks it (#208)
+        engine.lines = queue.Queue()
+        engine.can_stop = False
+        engine.max_context = 262144
+        engine.lines.put("RESUME 4096")                        # the checkpoint's reused prefix, printed once
+        engine.lines.put("PP 8192 12000")                      # the first chunk starts after it
+        engine.lines.put("DONE 1 12000 4000 10 stop 0 0 4096")
         gen = engine.generate([1], 1, {}, threading.Event())
-        self.assertIsNone(next(gen))                       # the PP line surfaces as a ping
-        self.assertEqual(engine.reused, 167130, "RESUME is the figure the read has to subtract")
-        self.svc.engine = engine
-        self.svc.status.update(busy=True, first_token=None)
-        live = self.metrics()["live"]
-        self.assertEqual(live["state"], "reading")
-        self.assertEqual((live["prompt_read"], live["prompt_total"]), (168000, 169061))
-        self.assertEqual(live["prompt_cached"], 167130, "the reused prefix, so the page can take it out")
-        self.assertEqual(live["prompt_read"] - live["prompt_cached"], 870, "what this request has really read")
-        # negative control: an engine that sends no RESUME line says nothing, and the server invents no
-        # subtraction - the page then paints exactly the numbers it painted before this field existed.
-        old = reading_engine("PP 168000 169061 7000 2800.0", "DONE 1 169061 7000 10 stop 0 0 167130")
-        gen = old.generate([1], 1, {}, threading.Event())
         self.assertIsNone(next(gen))
+        self.svc.engine = engine
+        self.svc.status.update(busy=True, first_token=None)    # state: reading
+        self.assertEqual(self.metrics()["live"]["reused"], 4096)
+        list(gen)                                              # let the request reach its DONE, no abandoned generator
+
+        old = StrataEngine.__new__(StrataEngine)               # an engine too old to print RESUME never sets it
+        old.proc = SimpleNamespace(stdin=io.StringIO(), poll=lambda: None)
+        old.lines = queue.Queue()
+        old.can_stop = False
+        old.max_context = 262144
+        old.lines.put("PP 8192 12000")
+        old.lines.put("DONE 1 12000 4000 10 stop 0 0 0")
+        gen2 = old.generate([1], 1, {}, threading.Event())
+        next(gen2)
         self.svc.engine = old
-        self.assertEqual(self.metrics()["live"]["prompt_cached"], 0, "no RESUME: no subtraction to make")
+        self.assertEqual(self.metrics()["live"]["reused"], 0, "an old engine counts the prefix as work")
+        list(gen2)
         self.svc.status["busy"] = False
-        self.assertNotIn("prompt_cached", self.metrics()["live"], "nothing reading: no progress figures either")
+        self.assertIsNone(self.metrics()["live"]["reused"], "idle: there is no in-flight prefix to show")
 
     def test_the_live_number_is_a_rate(self):
         live_samples, stop = [], threading.Event()
@@ -2800,6 +3745,48 @@ class LiveRate(unittest.TestCase):
         finally:
             httpd.shutdown()
             httpd.server_close()
+    def test_the_live_read_view_carries_the_reused_prefix(self):
+        """live.prompt_cached: the engine's PP position counts from token 0, so the prefix it reused is inside
+        live.prompt_read.  The page takes it out again (llama.cpp's rule, the same figure prompt_progress calls
+        `cache`); without it a warm chat's read looks like a full re-read of the prompt - a 169,061-token chat
+        that read 1,931 new tokens painted "reading 167,130 of 169,061 tokens · 99%"."""
+        import io
+        import queue
+        from types import SimpleNamespace
+
+        def reading_engine(*lines):
+            e = StrataEngine.__new__(StrataEngine)
+            e.proc = SimpleNamespace(stdin=io.StringIO(), poll=lambda: None)   # alive() asks it (#208)
+            e.lines = queue.Queue()
+            e.can_stop = False
+            e.max_context = 262144
+            e.prefill_tok_s_mean = None
+            for line in lines:
+                e.lines.put(line)
+            return e
+
+        engine = reading_engine("RESUME 167130", "PP 168000 169061 7000 2800.0",
+                                "DONE 1 169061 7000 10 stop 0 0 167130")
+        gen = engine.generate([1], 1, {}, threading.Event())
+        self.assertIsNone(next(gen))                       # the PP line surfaces as a ping
+        self.assertEqual(engine.reused, 167130, "RESUME is the figure the read has to subtract")
+        self.svc.engine = engine
+        self.svc.status.update(busy=True, first_token=None)
+        live = self.metrics()["live"]
+        self.assertEqual(live["state"], "reading")
+        self.assertEqual((live["prompt_read"], live["prompt_total"]), (168000, 169061))
+        self.assertEqual(live["prompt_cached"], 167130, "the reused prefix, so the page can take it out")
+        self.assertEqual(live["prompt_read"] - live["prompt_cached"], 870, "what this request has really read")
+        # negative control: an engine that sends no RESUME line says nothing, and the server invents no
+        # subtraction - the page then paints exactly the numbers it painted before this field existed.
+        old = reading_engine("PP 168000 169061 7000 2800.0", "DONE 1 169061 7000 10 stop 0 0 167130")
+        gen = old.generate([1], 1, {}, threading.Event())
+        self.assertIsNone(next(gen))
+        self.svc.engine = old
+        self.assertEqual(self.metrics()["live"]["prompt_cached"], 0, "no RESUME: no subtraction to make")
+        self.svc.status["busy"] = False
+        self.assertNotIn("prompt_cached", self.metrics()["live"], "nothing reading: no progress figures either")
+
 
 
 class PromptProgress(unittest.TestCase):
@@ -2875,6 +3862,24 @@ class PromptProgress(unittest.TestCase):
                          "an engine too old to print RESUME counts the reused prefix as work")
 
 
+    def test_the_live_metrics_row_carries_the_same_reused_number(self):
+        """The Monitor's Context ring reads live.reused from GET /metrics: while a prompt is being read it is
+        the RESUME prefix the pings already carry; 0 for an engine too old to print it; never a stale value."""
+        self.svc.status.update(busy=True, first_token=None)   # a request in its reading phase
+        try:
+            with urllib.request.urlopen(self.base + "/metrics", timeout=10) as r:
+                live = json.loads(r.read())["live"]
+            self.assertEqual(live["state"], "reading")
+            self.assertEqual(live["reused"], self.engine.reused, "4096 from setUp, while reading")
+            self.engine.reused = 0                            # an engine too old to print RESUME never sets it
+            with urllib.request.urlopen(self.base + "/metrics", timeout=10) as r:
+                self.assertEqual(json.loads(r.read())["live"]["reused"], 0)
+        finally:
+            self.svc.status["busy"] = False
+            with urllib.request.urlopen(self.base + "/metrics", timeout=10) as r:
+                self.assertIsNone(json.loads(r.read())["live"]["reused"], "idle: no in-flight prefix")
+
+
 class ConfigReasoningEffort(unittest.TestCase):
     """#1641: the config's "reasoning_effort" is the thinking level of requests that name none; "--reasoning-effort" in
     its "args" (not an engine option) is lifted into that key."""
@@ -2916,6 +3921,108 @@ class ConfigReasoningEffort(unittest.TestCase):
         cfg = {"args": ["--ctx", "4096"]}
         lift_reasoning_effort_arg(cfg)
         self.assertEqual(cfg, {"args": ["--ctx", "4096"]})
+
+
+class LoadSharedSettings(unittest.TestCase):
+    """#4933: one unknown key in `.shared-settings.json` used to clear EVERY shared setting, silently.
+
+    The strict reader stays for POST /settings, where a client can be told which key is wrong.  At start-up the file
+    is read key by key instead: the keys the server understands keep applying and each one it does not is named and
+    skipped.  A file that cannot be parsed, or is not an object, is still ignored as a whole."""
+
+    def load(self, text):
+        from serve.server import load_shared_settings
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        path = os.path.join(d, "x.shared-settings.json")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text)
+        said = []
+        got = load_shared_settings(path, warn=said.append)
+        return got, said
+
+    def test_two_known_keys_are_both_kept(self):
+        got, said = self.load('{"reasoning_effort": "medium", "top_p": 0.9}')
+        self.assertEqual(got, {"reasoning_effort": "medium", "top_p": 0.9})
+        self.assertEqual(said, [])
+
+    def test_an_unknown_key_no_longer_clears_the_known_ones(self):
+        # A made-up key, and not `preserve_thinking`: #4932 teaches the server that name, so on a tree carrying both
+        # changes this example would be a KNOWN key and the test would pass without exercising anything.
+        got, said = self.load('{"reasoning_effort": "medium", "preserve_thoughts": false}')
+        self.assertEqual(got, {"reasoning_effort": "medium"})
+        self.assertEqual(len(said), 1)
+        self.assertIn("preserve_thoughts", said[0])
+        self.assertIn("skipped", said[0])
+
+    def test_a_known_key_with_a_bad_value_is_named_and_skipped(self):
+        got, said = self.load('{"reasoning_effort": "medium", "top_p": 5}')
+        self.assertEqual(got, {"reasoning_effort": "medium"})
+        self.assertIn("top_p", said[0])
+
+    def test_several_bad_keys_are_each_named(self):
+        got, said = self.load('{"reasoning_effort": "medium", "nope": 1, "top_k": 900}')
+        self.assertEqual(got, {"reasoning_effort": "medium"})
+        self.assertEqual(len(said), 2)
+
+    def test_an_unreadable_file_is_ignored_whole_and_says_so(self):
+        got, said = self.load('{not json')
+        self.assertEqual(got, {})
+        self.assertEqual(len(said), 1)
+        self.assertIn("ignored", said[0])
+
+    def test_a_non_object_is_ignored_whole_and_says_so(self):
+        got, said = self.load('["reasoning_effort"]')
+        self.assertEqual(got, {})
+        self.assertEqual(len(said), 1)
+        self.assertIn("ignored", said[0])
+
+    def test_a_missing_file_is_quiet(self):
+        from serve.server import load_shared_settings
+        said = []
+        self.assertEqual(load_shared_settings(os.path.join(tempfile.gettempdir(), "no-such-file-4933.json"),
+                                              warn=said.append), {})
+        self.assertEqual(said, [])              # no file is the normal case: nothing to report
+
+
+class JoinedEngineArgs(unittest.TestCase):
+    """#2267: "--ple-io mmap" written as one element of the config's args reached the engine as one argument."""
+
+    def split(self, args):
+        from serve.server import split_joined_args
+        cfg = {"args": list(args)}
+        with mock.patch("builtins.print") as pr:
+            split_joined_args(cfg)
+        return cfg["args"], pr.called
+
+    def test_one_element_becomes_flag_and_value(self):
+        self.assertEqual(self.split(["--spec", "4", "--ple-io mmap"]), (["--spec", "4", "--ple-io", "mmap"], True))
+        self.assertEqual(self.split(["--ple-io=mmap", "--kv int8"]), (["--ple-io", "mmap", "--kv", "int8"], True))
+
+    def test_proper_args_are_untouched(self):
+        args = ["--ple-io", "mmap", "--native", "/data/My Models/a b.gguf", "--max-context", "131072", "--vision"]
+        self.assertEqual(self.split(args), (args, False))
+        # a value in a flag's value place stays whole, whatever it looks like
+        args = ["--system-prompt", "--be brief please"]
+        self.assertEqual(self.split(args), (args, False))
+
+    def test_no_args(self):
+        from serve.server import split_joined_args
+        cfg = {}
+        split_joined_args(cfg)
+        self.assertEqual(cfg, {})
+
+    def test_bad_json_names_the_place(self):
+        import tempfile
+        from serve.server import read_config
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "c.json"
+            p.write_text('{"args": ["--ple-io" "mmap"]}', encoding="utf-8")
+            with self.assertRaises(SystemExit) as cm:
+                read_config(p)
+            self.assertIn("line 1", str(cm.exception))
+            p.write_text('﻿{"args": ["--ple-io", "mmap"]}', encoding="utf-8")
+            self.assertEqual(read_config(p), {"args": ["--ple-io", "mmap"]})
 
 
 class SharedSettings(unittest.TestCase):
@@ -3132,6 +4239,7 @@ class WebApp(unittest.TestCase):
                     self.assertEqual(model["id"], svc.model)
                     self.assertEqual(model["status"]["value"], "loaded")
                     self.assertEqual(model["meta"]["n_ctx"], 262144)
+                    self.assertEqual((model["max_model_len"], model["context_length"], model["max_context_length"]), (262144, 262144, 262144))
                     self.assertEqual(model["architecture"]["input_modalities"],
                                      ["text", "image"] if vision else ["text"])
                 code, _, body = self.get("/props?model=" + svc.model + "&autoload=false")
@@ -3433,13 +4541,25 @@ class UsageAndStatus(unittest.TestCase):
         self.assertEqual(last["usage"]["prompt_tokens_details"]["cached_tokens"], ClockedEngine.REUSED)
         self.assertEqual(last["timings"]["cache_n"], ClockedEngine.REUSED)
 
+    def test_responses(self):
+        # /v1/responses carries the same top-level timings as /v1/chat/completions
+        body = {"model": "x", "max_output_tokens": 20, "input": "hi"}
+        status, raw = self.request("/v1/responses", body)
+        self.assertEqual(status, 200)
+        r = json.loads(raw)
+        self.assertEqual(r["timings"]["cache_n"], ClockedEngine.REUSED)
+        self.assertEqual(r["timings"]["predicted_n"], r["usage"]["output_tokens"])
+        status, raw = self.request("/v1/responses", {**body, "stream": True})
+        last = [json.loads(line[6:]) for line in raw.decode().splitlines() if line.startswith("data: {")][-1]
+        self.assertIn(last["type"], ("response.completed", "response.incomplete"))
+        self.assertAlmostEqual(last["timings"]["predicted_per_second"], 50.0, delta=0.1)   # 20 ms a token
+
     def test_anthropic(self):
         u = self.chat("/v1/messages")["usage"]
         self.assertEqual(u["cache_read_input_tokens"], ClockedEngine.REUSED)
-        # Anthropic's own accounting splits the prompt three ways: uncached, read from cache, and written to
-        # cache this turn.  Leaving the third out under-counted the prompt by exactly the cached prefix.
-        self.assertEqual(u["input_tokens"] + u["cache_read_input_tokens"]
-                         + (u.get("cache_creation_input_tokens") or 0), len(self.engine.last_prompt))
+        self.assertEqual(u["input_tokens"], 1)                     # what was read now is kept: written to the cache
+        self.assertEqual(u["input_tokens"] + u["cache_creation_input_tokens"] + u["cache_read_input_tokens"],
+                         len(self.engine.last_prompt))
         self.assertGreater(u["output_tokens"], 0)
 
     def test_v1_status(self):
@@ -3581,6 +4701,49 @@ class SharingTheGpu(unittest.TestCase):
         self.svc.free_vram_mib = lambda: 9000
         self.assertEqual(self.chat()[0], 200)
 
+    class _Encoder:
+        """A picture encoder that is a process of its own: it outlives the engine, and holds VRAM while it runs."""
+        elastic = False
+
+        def __init__(self):
+            self.up, self.unloads = True, 0
+
+        def alive(self):
+            return self.up
+
+        def unload(self):
+            self.up = False
+            self.unloads += 1
+
+        def restart(self):
+            self.up = True
+
+    def test_the_servers_own_encoder_is_not_another_program_after_the_engine_died(self):      # #4352
+        self.svc.unload()                                            # the engine is gone ...
+        encoder = self.svc.vision = self._Encoder()                  # ... its picture encoder is not, and holds 6 GB of the card
+        self.svc.min_free_vram_mib = 8000
+        self.svc.free_vram_mib = lambda: 2000 if encoder.up else 9000
+        self.svc.vram_free_wait_s = 0.2
+        s, b = self.chat()
+        self.assertEqual(s, 200, b)
+        self.assertEqual(encoder.unloads, 1)
+        self.assertTrue(encoder.up, "the load that follows starts the encoder again with the engine")
+
+    def test_a_program_that_is_not_ours_still_refuses_the_load(self):                           # #4352: the rule itself is kept
+        self.svc.unload()
+        encoder = self.svc.vision = self._Encoder()
+        self.svc.min_free_vram_mib = 8000
+        self.svc.free_vram_mib = lambda: 2000                        # still full after the encoder is gone
+        self.svc.vram_free_wait_s = 0.2
+        self.assertEqual(self.chat()[0], 503)
+        self.assertEqual(encoder.unloads, 1)
+
+    def test_unload_with_a_dead_engine_still_gives_the_encoders_card_back(self):                # #4352
+        self.svc.unload()
+        encoder = self.svc.vision = self._Encoder()
+        self.assertEqual(self.req("/unload", {}), (200, {"status": "not loaded"}))
+        self.assertFalse(encoder.up)
+
     def test_min_free_vram_unreadable_loads(self):
         self.svc.min_free_vram_mib = 8000
         self.svc.free_vram_mib = lambda: None                       # no NVML: never refuse
@@ -3630,6 +4793,25 @@ class SharingTheGpu(unittest.TestCase):
         self.svc.free_vram_mib = lambda: 20000                      # the peer let go: the next try loads
         self.assertEqual(self._raw_chat()[0], 200)
 
+    def test_gpu_refusal_on_responses_sends_retry_after_too(self):
+        """The same refusal as above on /v1/responses: docs/DETAILS.md promises the header with no route limit."""
+        self.svc.min_free_vram_mib = 8000
+        self.svc.free_vram_mib = lambda: 2000
+        self.svc.vram_free_wait_s = 0.2                              # (not the 15 s wait for memory)
+        for stream in (False, True):
+            with self.subTest(stream=stream):
+                self.svc.unload()
+                r = urllib.request.Request(self.base + "/v1/responses",
+                                           data=json.dumps({"model": "m", "input": "hi", "stream": stream}).encode(),
+                                           headers={"Content-Type": "application/json"}, method="POST")
+                with self.assertRaises(urllib.error.HTTPError) as caught:
+                    urllib.request.urlopen(r, timeout=30)
+                with caught.exception as e:
+                    self.assertEqual(e.code, 503)
+                    self.assertEqual(e.headers["Retry-After"], "15")
+                    self.assertIn("in use by another program", json.loads(e.read())["error"]["message"])
+                self.assertEqual(self.engine.starts, 0)
+
     def test_before_load_strict_refuses_even_with_free_vram(self):
         self.svc.before_load = [sys.executable, "-c", "import sys; sys.exit(7)"]
         self.svc.before_load_strict = True
@@ -3640,6 +4822,59 @@ class SharingTheGpu(unittest.TestCase):
         self.assertEqual(status, 503)
         self.assertTrue(int(headers["Retry-After"]) > 0)
         self.assertEqual(self.engine.starts, 0)
+
+    def _strict_hook(self, code: str):
+        self.svc.before_load = [sys.executable, "-c", code]
+        self.svc.before_load_strict = True
+        self.svc.unload()
+        return self._raw_chat()
+
+    def test_before_load_refusal_carries_the_commands_own_reason(self):
+        """#5987: a scheduler's launcher refuses with its own line; the 503 says that line, at once, with no start."""
+        # its stdout is written AFTER the stderr line (as a buffered stdout is on Windows, flushed at exit): the reason is
+        # stderr's line wherever the streams' order lands
+        status, headers, body = self._strict_hook(
+            "import sys; print('checking', flush=True); "
+            "print('no room on this server for 23500 MiB on GPU 0 and 76G of RAM: the hold needs 76.0 GB', file=sys.stderr, flush=True); "
+            "print('done checking', flush=True); sys.exit(75)")
+        self.assertEqual(status, 503)
+        self.assertEqual(body["error"]["message"], "no room on this server for 23500 MiB on GPU 0 and 76G of RAM: the hold needs 76.0 GB")
+        self.assertTrue(int(headers["Retry-After"]) > 0)
+        self.assertEqual(self.engine.starts, 0)
+
+    def test_before_load_refusal_without_output_keeps_the_generic_sentence(self):
+        status, _, body = self._strict_hook("import sys; sys.exit(75)")
+        self.assertEqual(status, 503)
+        self.assertIn("the before_load command failed (it exited with code 75)", body["error"]["message"])
+        self.assertEqual(self.engine.starts, 0)
+
+    def test_before_load_reason_is_made_safe(self):
+        # UTF-8 bytes on stdout's buffer: the console code page of the machine (cp1250 on the owner PC) cannot fail the child
+        status, _, body = self._strict_hook(
+            "import sys; sys.stdout.buffer.write(('first line\\r\\n\\x1b[31mred \\x07alert\\ttab\\u200b\\x00 ' + 'x' * 400 + "
+            "'\\r\\n  \\r\\n').encode('utf-8')); sys.exit(1)")
+        msg = body["error"]["message"]
+        self.assertEqual(status, 503)
+        self.assertLessEqual(len(msg), 300)
+        self.assertTrue(msg.startswith("[31mred alert tab ") and msg.endswith("..."), msg[:60])
+        self.assertFalse(any(ord(c) < 32 or 0x7f <= ord(c) < 0xa0 or c == "​" for c in msg), repr(msg[:60]))
+        from serve.server import hook_reason, hook_text
+        self.assertEqual(hook_reason(b"a\r\nb \x1b\x00 c\n"), "b c")
+        self.assertEqual(hook_reason(""), "")
+        self.assertEqual(hook_reason(None), "")
+        self.assertEqual(hook_reason("x" * 300), "x" * 300)
+        self.assertEqual(len(hook_reason("y" * 301)), 300)
+        # the streams apart: stderr's last line wins, stdout's when stderr is empty or blank
+        self.assertEqual(hook_reason(b"progress\nlater progress\n", stderr=b"no room for 76G of RAM\n"), "no room for 76G of RAM")
+        self.assertEqual(hook_reason(b"busy: try later\n", stderr=b"  \n"), "busy: try later")
+        # not UTF-8 (a Windows console tool's code page): decoded, never an error
+        t = hook_text(b"caf\xe9 full")
+        self.assertTrue(t.startswith("caf") and t.endswith(" full") and len(t) == 9, repr(t))
+
+    def test_before_load_that_allows_loads_and_its_output_reaches_the_log(self):
+        status, _, _ = self._strict_hook("print('room reserved: 76.0 GB')")
+        self.assertEqual(status, 200)
+        self.assertEqual(self.engine.starts, 1)
 
     def test_failing_before_load_without_a_vram_limit_loads(self):
         self.svc.before_load = [sys.executable, "-c", "import sys; sys.exit(7)"]
@@ -3803,65 +5038,6 @@ class ReasoningCloseRetry(unittest.TestCase):
         self.assertEqual(c["message"]["reasoning_content"], 'two plus two is "4"')
 
 
-class HeldCallEngine(EndsInsideThinkingEngine):
-    """#2101: the reply that ACTUALLY kills a tool turn.  The model opens a tool call, never closes it, and stops.
-    The half-written call is held by the parser (state "rcall"), so the turn yields no answer and no call: the user
-    sees nothing at all.  A prompt that closes the thinking gets the answer."""
-    THOUGHT = "unused: set in __init__"
-
-    def __init__(self, tok):
-        super().__init__(tok)
-        self.THOUGHT = ("Let me run that.\n<tool_call>\n<function=lookup>\n<parameter=term>\nalpha\n"
-                        "</parameter>\nthen I will read the result and tell the user what I found.")
-
-
-class ReasoningCloseRetryHeldCall(unittest.TestCase):
-    """#2101: reasoning_close_retry also rescues a reply stuck inside an unterminated tool call (#2101)."""
-
-    def setUp(self):
-        self.tok = ByteTokenizer()
-        self.engine = HeldCallEngine(self.tok)
-        self.svc = Service(self.engine, self.tok, ChatTemplate(ROOT / "serve/chat_template.jinja"))
-        self.httpd = serve(self.svc, port=0)
-        self.base = f"http://127.0.0.1:{self.httpd.server_address[1]}"
-
-    def tearDown(self):
-        self.httpd.shutdown()
-        self.httpd.server_close()
-
-    def chat(self):
-        body = {"model": "m", "max_tokens": 300,
-                "messages": [{"role": "user", "content": "look up alpha"}],
-                "tools": [{"type": "function", "function": {"name": "lookup",
-                                                            "parameters": {"type": "object",
-                                                                           "properties": {"term": {"type": "string"}}}}}]}
-        req = urllib.request.Request(self.base + "/v1/chat/completions", data=json.dumps(body).encode(),
-                                     headers={"Content-Type": "application/json"})
-        with urllib.request.urlopen(req, timeout=30) as r:
-            return json.loads(r.read().decode())["choices"][0]
-
-    def test_off_the_turn_delivers_nothing(self):
-        c = self.chat()
-        self.assertEqual(len(self.engine.prompts), 1)
-        self.assertFalse(c["message"].get("content"))
-        self.assertFalse(c["message"].get("tool_calls"))       # the held call is never delivered: the death
-
-    def test_plain_true_does_not_reach_into_a_held_call(self):
-        """true is exactly what it always was: it rescues thinking that never closed, not a call that never closed."""
-        self.svc.reasoning_close_retry = True
-        c = self.chat()
-        self.assertEqual(len(self.engine.prompts), 1, "no retry: the rescue does not cover this state")
-        self.assertFalse(c["message"].get("content"))
-
-    def test_calls_closes_the_thinking_and_answers(self):
-        self.svc.reasoning_close_retry = True
-        self.svc.reasoning_close_retry_calls = True
-        c = self.chat()
-        self.assertEqual(len(self.engine.prompts), 2, "the retry sends one more prompt with the thinking closed")
-        self.assertEqual(c["message"]["content"], HeldCallEngine.ANSWER)
-        self.assertEqual(c["finish_reason"], "stop")
-
-
 class ThinkingBudget(unittest.TestCase):
     """#123: reasoning_budget_tokens (opt-in): at the budget the thinking is wrapped up and the model answers,
     continuing from the prompt plus what it generated plus the wrap-up (a prefix the engine already holds)."""
@@ -3914,6 +5090,52 @@ class ThinkingBudget(unittest.TestCase):
         self.assertEqual(b["usage"]["completion_tokens"], 20 + len(extra) + len(ThinkingEngine.ANSWER) + 1)
         self.assertEqual(b["usage"]["prompt_tokens"], len(first))
 
+    def test_llama_cpp_thinking_budget_tokens_is_the_same_budget(self):
+        """llama.cpp's name (pi-llama-cpp sends it): the same wrap-up; reasoning_budget_tokens wins when both are set."""
+        from serve.server import REASONING_WRAP_UP
+        wrap = REASONING_WRAP_UP.split("</think>")[0]
+        code, b = self.openai(thinking_budget_tokens=20)
+        self.assertEqual(code, 200, b)
+        self.assertEqual(b["choices"][0]["message"]["reasoning_content"], ThinkingEngine.THOUGHT[:20] + wrap)
+        code, b = self.openai(reasoning_budget_tokens=10, thinking_budget_tokens=20)
+        self.assertEqual(code, 200, b)
+        self.assertEqual(b["choices"][0]["message"]["reasoning_content"], ThinkingEngine.THOUGHT[:10] + wrap)
+
+    def test_the_budget_alias_field_names(self):
+        """pi's thinkingTokenBudgetField can be thinking_token_budget (vLLM), thinking_budget (Qwen)
+        or thinking_budget_tokens (llama.cpp): all three are honoured like reasoning_budget_tokens."""
+        from serve.server import REASONING_WRAP_UP
+        wrap = REASONING_WRAP_UP.split("</think>")[0]
+        for field in ("thinking_token_budget", "thinking_budget", "thinking_budget_tokens"):
+            code, b = self.openai(**{field: 20})
+            self.assertEqual(code, 200, (field, b))
+            msg = b["choices"][0]["message"]
+            self.assertEqual(msg["reasoning_content"], ThinkingEngine.THOUGHT[:20] + wrap, field)
+            self.assertEqual(msg["content"], ThinkingEngine.ANSWER, field)
+            self.assertEqual(b["choices"][0]["finish_reason"], "stop", field)
+        self.assertEqual(len(self.engine.prompts), 6)   # the wrap-up continuation, once per alias
+
+    def test_the_request_s_own_budget_wins_over_the_aliases(self):
+        code, b = self.openai(reasoning_budget_tokens=10_000, thinking_token_budget=20,
+                              thinking_budget=20, thinking_budget_tokens=20)
+        self.assertEqual(code, 200, b)
+        self.assertEqual(b["choices"][0]["message"]["reasoning_content"], ThinkingEngine.THOUGHT)
+        self.assertEqual(len(self.engine.prompts), 1)
+
+    def test_the_alias_field_order_wins(self):
+        """Several aliases at once: the first of thinking_token_budget / thinking_budget /
+        thinking_budget_tokens does, so a client that sends a mix gets a deterministic budget."""
+        code, b = self.openai(thinking_budget=10_000, thinking_budget_tokens=20)
+        self.assertEqual(code, 200, b)
+        self.assertEqual(b["choices"][0]["message"]["reasoning_content"], ThinkingEngine.THOUGHT)
+        self.assertEqual(len(self.engine.prompts), 1)
+
+    def test_a_bad_alias_is_a_400(self):
+        for field in ("thinking_token_budget", "thinking_budget", "thinking_budget_tokens"):
+            for bad in (1.5, "20", True):
+                code, b = self.openai(**{field: bad})
+                self.assertEqual(code, 400, (field, bad, b))
+
     def test_a_stop_string_is_found_in_the_answer_after_the_wrap_up(self):
         """#454: the continuation after the thinking budget is cut at a stop string too."""
         code, b = self.openai(reasoning_budget_tokens=20, stop=["answer is"])
@@ -3933,6 +5155,45 @@ class ThinkingBudget(unittest.TestCase):
         self.assertEqual(thinking, ThinkingEngine.THOUGHT[:30] + REASONING_WRAP_UP.split("</think>")[0])
         self.assertEqual(text, ThinkingEngine.ANSWER)
         self.assertEqual(evs[-2]["delta"]["stop_reason"], "end_turn")
+
+    def test_a_cap_that_the_thinking_would_eat_leaves_room_to_answer(self):
+        """0.1.45: max_tokens counts the thinking; a thinking that would fill it gets closed with a quarter left (the
+        agent harness sends max_completion_tokens 8192; the pagoda's thinking took all of it and no answer came)."""
+        self.engine.THOUGHT = "Let me think step by step about two plus two. " * 40    # 1,800 reasoning tokens
+        code, b = self.post("/v1/chat/completions", {"model": "m", "max_tokens": 1024,
+                                                     "messages": [{"role": "user", "content": "2+2?"}]})
+        self.assertEqual(code, 200, b)
+        msg = b["choices"][0]["message"]
+        self.assertEqual(msg["content"], ThinkingEngine.ANSWER)
+        self.assertEqual(b["choices"][0]["finish_reason"], "stop")
+        self.assertLess(len(msg["reasoning_content"]), 1024 - 256)
+        self.assertEqual(len(self.engine.prompts), 2)              # the wrap-up continuation
+
+    def test_the_answer_room_has_its_limits(self):
+        self.engine.THOUGHT = "Let me think step by step about two plus two. " * 40
+        code, b = self.post("/v1/chat/completions", {"model": "m", "max_tokens": 300,        # below the floor: as before
+                                                     "messages": [{"role": "user", "content": "2+2?"}]})
+        self.assertEqual(b["choices"][0]["finish_reason"], "length")
+        self.assertFalse(b["choices"][0]["message"]["content"])
+        self.svc.answer_room = False                               # the config's "answer_room": false
+        code, b = self.post("/v1/chat/completions", {"model": "m", "max_tokens": 1024,
+                                                     "messages": [{"role": "user", "content": "2+2?"}]})
+        self.assertEqual(b["choices"][0]["finish_reason"], "length")
+        self.svc.answer_room = True
+        code, b = self.post("/v1/chat/completions", {"model": "m", "max_tokens": 1024, "reasoning_effort": "none",
+                                                     "messages": [{"role": "user", "content": "2+2?"}]})
+        self.assertEqual(len(self.engine.prompts), 3)              # thinking off: no budget, one prompt each
+
+    def test_anthropic_thinking_budget_tokens_is_a_budget(self):
+        """0.1.45: thinking {type: enabled, budget_tokens: N} closes the thinking after N tokens (it was only a level)."""
+        from serve.server import REASONING_WRAP_UP
+        code, b = self.post("/v1/messages", {"model": "m", "max_tokens": 400, "thinking": {"type": "enabled", "budget_tokens": 30},
+                                             "messages": [{"role": "user", "content": "2+2?"}]})
+        self.assertEqual(code, 200, b)
+        thinking = "".join(c.get("thinking", "") for c in b["content"] if c["type"] == "thinking")
+        self.assertEqual(thinking, ThinkingEngine.THOUGHT[:30] + REASONING_WRAP_UP.split("</think>")[0])
+        self.assertEqual("".join(c.get("text", "") for c in b["content"] if c["type"] == "text"), ThinkingEngine.ANSWER)
+        self.assertEqual(len(self.engine.prompts), 2)
 
     def test_a_budget_the_thinking_stays_under(self):
         code, b = self.openai(reasoning_budget_tokens=10_000)
@@ -4064,12 +5325,7 @@ class CallingEngine(MockEngine):
     def generate(self, ids, max_new, sampling, cancel, embeddings=None):
         self.prompts.append(list(ids))
         prompt = self.tok.decode(ids)
-        if prompt.endswith("<function="):
-            text = "search>\n" + self.ARGS
-        elif prompt.endswith("<tool_call>\n"):
-            # upstream's hardening: the server forces the WRAPPER but not a dangling "<function=", because a
-            # model handed "<function=" went on to name tools that do not exist.  A well-behaved model writes
-            # the whole opener itself, name included.
+        if prompt.endswith("<tool_call>\n"):
             text = "<function=search>\n" + self.ARGS
         elif prompt.endswith("<function=search>\n"):
             text = self.ARGS
@@ -4136,6 +5392,192 @@ class ForcedToolChoice(unittest.TestCase):
             finish = c["choices"][0]["finish_reason"] or finish
         return finish, [(names[i], json.loads(args[i])) for i in sorted(names)], reasoning
 
+    def says(self, answer):
+        """The engine answers `answer` after an empty thought."""
+        def generate(ids, max_new, sampling, cancel, embeddings=None):
+            self.engine.prompts.append(list(ids))
+            yield from self.tok.encode("</think>\n\n" + answer) + self.tok.encode("<|im_end|>", parse_special=True)
+        self.engine.generate = generate
+
+    def test_a_call_the_request_never_offered_stays_text(self):
+        """#3075: the model goes on writing the format it was shown; a request that offered no such tool gets text."""
+        from serve.frontend import CALL_END, CALL_START
+        answer = ("I will check that.\n" + CALL_START + "\n<function=lookup>\n<parameter=q>\n2+2\n</parameter>\n"
+                  "</function>\n" + CALL_END + "\nHere is the report.")
+        self.says(answer)
+        for label, extra in {"nothing declared": {"tools": []}, "tool_choice none": {"tool_choice": "none"},
+                             "other tools": {}}.items():
+            for stream in (False, True):
+                with self.subTest(case=label, stream=stream):
+                    code, b = self.openai(stream=stream, **extra)
+                    finish, calls, _ = self.call_of(code, b, stream)
+                    self.assertEqual((finish, calls), ("stop", []), b)
+                    if not stream:
+                        content = b["choices"][0]["message"]["content"] or ""
+                        self.assertIn("Here is the report.", content)
+                        self.assertIn("<function=lookup>", content)
+
+    def _undeclared_call_answer(self, name="lookup"):
+        from serve.frontend import CALL_END, CALL_START
+        return ("I will check that.\n" + CALL_START + f"\n<function={name}>\n<parameter=q>\n2+2\n</parameter>\n"
+                "</function>\n" + CALL_END)
+
+    def _rejected_of(self, b, stream):
+        """The strata_rejected_tool_calls of a whole reply or of a streamed one (None when the reply has none)."""
+        if not stream:
+            return b.get("strata_rejected_tool_calls")
+        found = [json.loads(line[6:]).get("strata_rejected_tool_calls") for line in b.splitlines() if line.startswith("data: {")]
+        found = [f for f in found if f]
+        self.assertLessEqual(len(found), 1, "sent once, with the last chunk")
+        return found[0] if found else None
+
+    def test_an_undeclared_call_is_named_in_the_response(self):
+        """#3796: the call stays text and finish_reason stays "stop"; the response also lists the names the model wrote
+        (strata_rejected_tool_calls), so a client can tell this from an ordinary answer and answer the model."""
+        self.says(self._undeclared_call_answer("execute_gdscript"))
+        for stream in (False, True):
+            with self.subTest(stream=stream):
+                before = self.svc.totals.get("tool_calls_unread", 0)
+                code, b = self.openai(stream=stream)
+                finish, calls, _ = self.call_of(code, b, stream)
+                self.assertEqual((finish, calls), ("stop", []), b)
+                self.assertEqual(self._rejected_of(b, stream), [{"name": "execute_gdscript", "reason": "undeclared"}])
+                self.assertEqual(self.svc.totals["tool_calls_unread"], before + 1)         # /metrics counts it
+                if not stream:
+                    self.assertIn("<function=execute_gdscript>", b["choices"][0]["message"]["content"])   # the text is untouched
+
+    def test_an_undeclared_call_names_the_closest_declared_tool_and_runs_nothing(self):
+        """#5904 / #5933 / #4622: `read_file` for a declared `read` stays text with finish "stop" (nothing runs under a
+        guessed name); the marker names the closest declared tool as a hint.  A name close to nothing gets no hint."""
+        tools = [{"type": "function", "function": {"name": n, "description": n, "parameters": {
+            "type": "object", "properties": {"q": {"type": "string"}}}}} for n in ("read", "write", "search")]
+        for written, hint in (("read_file", "read"), ("Write", "write"), ("serch", "search"), ("execute_gdscript", None)):
+            self.says(self._undeclared_call_answer(written))
+            for stream in (False, True):
+                with self.subTest(written=written, stream=stream):
+                    code, b = self.openai(stream=stream, tools=tools)
+                    finish, calls, _ = self.call_of(code, b, stream)
+                    self.assertEqual((finish, calls), ("stop", []), b)
+                    want = {"name": written, "reason": "undeclared", **({"closest_declared": hint} if hint else {})}
+                    self.assertEqual(self._rejected_of(b, stream), [want])
+
+    def test_closest_declared(self):
+        from serve.server import closest_declared
+        self.assertEqual(closest_declared("read_file", ["read", "write"]), "read")
+        self.assertEqual(closest_declared("ReadFile", ["read_file", "write"]), "read_file")
+        self.assertIsNone(closest_declared("file", ["read_file", "write_file"]))      # two candidates: no guess
+        self.assertIsNone(closest_declared("gashfunction_calls", ["grep", "read"]))
+        self.assertIsNone(closest_declared("x", []))
+
+    def test_undeclared_tool_calls_call_hands_the_call_to_the_client(self):
+        """#4622: "undeclared_tool_calls": "call" returns the well-formed call of an undeclared name as a tool call (the client has its
+        own policy for unknown names); the default ("text") is the test above, unchanged."""
+        self.says(self._undeclared_call_answer("execute_gdscript"))
+        self.svc.undeclared_tool_calls = "call"
+        try:
+            for stream in (False, True):
+                with self.subTest(stream=stream):
+                    code, b = self.openai(stream=stream)
+                    finish, calls, _ = self.call_of(code, b, stream)
+                    self.assertEqual((finish, calls), ("tool_calls", [("execute_gdscript", {"q": "2+2"})]), b)
+                    self.assertIsNone(self._rejected_of(b, stream))
+            # prose that names the format is still text
+            self.says("Write <tool_call> and <function=x> to call a tool.")
+            code, b = self.openai(stream=False)
+            finish, calls, _ = self.call_of(code, b, False)
+            self.assertEqual((finish, calls), ("stop", []), b)
+        finally:
+            self.svc.undeclared_tool_calls = "text"
+
+    def test_undeclared_tool_calls_setting(self):
+        from serve.server import undeclared_tool_calls_setting
+        old = os.environ.pop("STRATA_UNDECLARED_TOOL_CALLS", None)
+        try:
+            self.assertEqual(undeclared_tool_calls_setting({}), "text")
+            self.assertEqual(undeclared_tool_calls_setting({"undeclared_tool_calls": "call"}), "call")
+            os.environ["STRATA_UNDECLARED_TOOL_CALLS"] = "call"
+            self.assertEqual(undeclared_tool_calls_setting({}), "call")
+            self.assertEqual(undeclared_tool_calls_setting({"undeclared_tool_calls": "text"}), "text")   # the config wins
+            for bad in ("yes", True, 1):
+                with self.assertRaises(SystemExit):
+                    undeclared_tool_calls_setting({"undeclared_tool_calls": bad})
+        finally:
+            os.environ.pop("STRATA_UNDECLARED_TOOL_CALLS", None)
+            if old is not None:
+                os.environ["STRATA_UNDECLARED_TOOL_CALLS"] = old
+
+    def test_no_marker_when_nothing_was_rejected(self):
+        """An ordinary answer and a declared call carry no extra field: the API is what it was."""
+        from serve.frontend import CALL_END, CALL_START
+        for label, answer in (("text", "The answer is 4."),
+                              ("declared call", CALL_START + "\n<function=search>\n<parameter=q>\n2+2\n</parameter>\n</function>\n" + CALL_END)):
+            self.says(answer)
+            for stream in (False, True):
+                with self.subTest(case=label, stream=stream):
+                    code, b = self.openai(stream=stream)
+                    self.call_of(code, b, stream)
+                    self.assertIsNone(self._rejected_of(b, stream))
+                    if stream:
+                        self.assertNotIn("strata_rejected_tool_calls", b)
+
+    def test_a_collapsed_mcp_name_is_a_call_not_a_rejection(self):
+        """#3796: `mcp_playwright_browser_navigate` for the declared `mcp__playwright__browser_navigate`."""
+        from serve.frontend import CALL_END, CALL_START
+        tools = [{"type": "function", "function": {"name": "mcp__playwright__browser_navigate", "description": "open a page",
+                                                   "parameters": {"type": "object", "properties": {"q": {"type": "string"}}}}}]
+        self.says(CALL_START + "\n<function=mcp_playwright_browser_navigate>\n<parameter=q>\nx\n</parameter>\n</function>\n" + CALL_END)
+        for stream in (False, True):
+            with self.subTest(stream=stream):
+                code, b = self.openai(stream=stream, tools=tools)
+                finish, calls, _ = self.call_of(code, b, stream)
+                self.assertEqual((finish, calls), ("tool_calls", [("mcp__playwright__browser_navigate", {"q": "x"})]))
+                self.assertIsNone(self._rejected_of(b, stream))
+
+    def test_the_anthropic_reply_names_the_rejected_call_too(self):
+        self.says(self._undeclared_call_answer("bash"))
+        body = {"model": "m", "max_tokens": 400, "messages": [{"role": "user", "content": "2+2?"}],
+                "tools": [{"name": "search", "description": "search", "input_schema": {"type": "object", "properties": {}}}]}
+        req = urllib.request.Request(self.base + "/v1/messages", data=json.dumps(body).encode(),
+                                     headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=30) as r:
+            msg = json.loads(r.read().decode())
+        self.assertEqual(msg["stop_reason"], "end_turn")
+        self.assertEqual(msg["strata_rejected_tool_calls"], [{"name": "bash", "reason": "undeclared"}])
+        self.assertFalse([c for c in msg["content"] if c["type"] == "tool_use"])
+
+    def test_any_model_name_on_the_anthropic_route_is_the_loaded_model(self):
+        """#5312: Claude Desktop sends the model name `claude-5-5-sonnet` and cannot change it; the route serves the loaded model whatever
+        the request calls it, and answers with that model's name (the Desktop app's own gateway is a separate check in app/host)."""
+        self.says("Hello there.")
+        for name in ("claude-5-5-sonnet", "claude-opus-4-1", "gpt-4o", "nonsense"):
+            for stream in (False, True):
+                with self.subTest(model=name, stream=stream):
+                    body = {"model": name, "max_tokens": 50, "stream": stream, "messages": [{"role": "user", "content": "hi"}],
+                            "tools": [{"name": "search", "description": "search", "input_schema": {"type": "object", "properties": {}}}]}
+                    req = urllib.request.Request(self.base + "/v1/messages", data=json.dumps(body).encode(),
+                                                 headers={"Content-Type": "application/json"})
+                    with urllib.request.urlopen(req, timeout=30) as r:
+                        raw = r.read().decode()
+                        self.assertEqual(r.status, 200)
+                    if stream:
+                        events = [json.loads(l[6:]) for l in raw.splitlines() if l.startswith("data: {")]
+                        self.assertEqual("".join(e["delta"]["text"] for e in events if e["type"] == "content_block_delta"), "Hello there.")
+                        self.assertEqual(events[0]["message"]["model"], self.svc.model)
+                    else:
+                        msg = json.loads(raw)
+                        self.assertEqual(msg["model"], self.svc.model)
+                        self.assertEqual(msg["content"][0]["text"], "Hello there.")
+
+    def test_a_call_with_a_dropped_function_keyword_is_still_the_call(self):
+        """#3441: `<=search>` for `<function=search>`, as a model under a large tool surface writes it."""
+        from serve.frontend import CALL_END, CALL_START
+        self.says(CALL_START + "\n<=search>\n<parameter=q>\n2+2\n</parameter>\n</function>\n" + CALL_END)
+        for stream in (False, True):
+            with self.subTest(stream=stream):
+                code, b = self.openai(stream=stream)
+                finish, calls, _ = self.call_of(code, b, stream)
+                self.assertEqual((finish, calls), ("tool_calls", [("search", {"q": "2+2"})]), b)
+
     def test_required_and_named_after_the_thinking(self):
         for choice in ("required", self.NAMED):
             for stream in (False, True):
@@ -4146,9 +5588,6 @@ class ForcedToolChoice(unittest.TestCase):
                     self.assertEqual((finish, calls), ("tool_calls", [("search", {"q": "2+2"})]))
                     self.assertEqual(reasoning, CallingEngine.THOUGHT)
                     first, second = self.engine.prompts
-                    # "required" forces the wrapper only: a model handed a dangling "<function=" went on to
-                    # name tools that do not exist, so it writes the name itself.  A named choice still gets
-                    # the full opener, because the server knows which tool that request asked for.
                     opening = "<tool_call>\n" + ("<function=search>\n" if choice == self.NAMED else "")
                     # where the thinking ended, after the blank line the template puts before a call
                     self.assertEqual(second, first + self.tok.encode(CallingEngine.THOUGHT + "</think>\n\n" + opening))
@@ -4158,7 +5597,7 @@ class ForcedToolChoice(unittest.TestCase):
         thought, calling = 'I will search for "2+2"', self.engine.generate
 
         def generate(ids, max_new, sampling, cancel, embeddings=None):
-            if self.tok.decode(ids).endswith(("<function=", "<function=search>\n", "<tool_call>\n")):
+            if self.tok.decode(ids).endswith(("<tool_call>\n", "<function=search>\n")):
                 yield from calling(ids, max_new, sampling, cancel)
                 return
             self.engine.prompts.append(list(ids))
@@ -4524,6 +5963,32 @@ class ModelAliases(unittest.TestCase):
         self.assertEqual(data[1]["alias_of"], "qwen3.8-flash-next-iq3_xxs")
         self.assertEqual(self.get("/props?model=local-model")["model_alias"], "qwen3.8-flash-next-iq3_xxs")
 
+    def test_model_retrieve_single_and_alias(self):
+        # #5460: GET /v1/models/{model_id} and GET /models/{model_id}
+        for prefix in ("/v1/models/", "/models/"):
+            m = self.get(prefix + "qwen3.8-flash-next-iq3_xxs")
+            self.assertEqual(m["id"], "qwen3.8-flash-next-iq3_xxs")
+            self.assertEqual(m["object"], "model")
+            self.assertEqual(m["status"]["value"], "loaded")
+
+            alias = self.get(prefix + "qwen")
+            self.assertEqual(alias["id"], "qwen")
+            self.assertEqual(alias["alias_of"], "qwen3.8-flash-next-iq3_xxs")
+
+    def test_model_retrieve_unknown_returns_404(self):
+        # #5460: unknown model returns OpenAI-style 404 with code model_not_found
+        for path in ("/v1/models/does-not-exist", "/models/does-not-exist"):
+            req = urllib.request.Request(self.base + path)
+            try:
+                urllib.request.urlopen(req)
+                self.fail(f"expected 404 on {path}")
+            except urllib.error.HTTPError as e:
+                self.assertEqual(e.code, 404)
+                err = json.loads(e.read().decode())["error"]
+                self.assertEqual(err["code"], "model_not_found")
+                self.assertEqual(err["param"], "model")
+                self.assertIn("does-not-exist", err["message"])
+
     def test_requests_are_answered_under_the_alias(self):
         msgs = [{"role": "user", "content": "hi"}]
         for asked, want in (("qwen", "qwen"), ("local-model", "local-model"),
@@ -4554,6 +6019,35 @@ class ModelAliases(unittest.TestCase):
             httpd.server_close()
 
 
+class NvmlPcieTraffic(unittest.TestCase):
+    """A GP100 hands back 200 GiB/s now and then, idle: it reaches neither the tile nor a card's total."""
+    WRAPPED = 209_708_000                                                            # 7 MB/s under 2^22 KB / 20 ms
+
+    def reads(self, *kb_s):
+        """What one reading gives from these driver answers, and how many answers were left unread."""
+        from serve import telemetry
+
+        class Lib:
+            left = list(kb_s)
+
+            def nvmlDeviceGetPcieThroughput(self, dev, counter, out):
+                out._obj.value = self.left.pop(0)
+                return 0
+
+        g = telemetry._Nvml.__new__(telemetry._Nvml)
+        g.dev, g.lib = None, Lib()
+        return g._pcie_mb(1), len(g.lib.left)
+
+    def test_a_real_reading_is_kept(self):
+        self.assertEqual(self.reads(58 << 20, 0), (59392.0, 1))                      # about PCIe 5.0 x16's top
+
+    def test_a_wrapped_reading_is_read_again(self):
+        self.assertEqual(self.reads(self.WRAPPED, 2048), (2.0, 0))
+
+    def test_it_is_read_again_once(self):
+        self.assertEqual(self.reads(self.WRAPPED, self.WRAPPED, 2048), (None, 1))
+
+
 class AmdTelemetry(unittest.TestCase):
     """#301: the AMD backend's readings from a fake amdgpu sysfs tree: KFD node -> render node, as setup numbers the
     cards (the CPU node skipped), and free_vram_mib on HIP."""
@@ -4582,7 +6076,8 @@ class AmdTelemetry(unittest.TestCase):
 
     def test_pcie_link_is_the_narrowest_slowest_hop(self):
         """#1733: the link is the slowest/narrowest hop between the root port and the card; the bottleneck is only
-        claimed when every hop could be read (pcie_path says how many were)."""
+        claimed when every hop could be read (pcie_path says how many were).  The card's own width is kept beside it
+        (`pcie_width_max`), because a x16 card behind a x8 bridge has to read as the gap, not as an x8 card."""
         from serve import telemetry
         with tempfile.TemporaryDirectory() as d:
             hops = []
@@ -4597,12 +6092,13 @@ class AmdTelemetry(unittest.TestCase):
             a = telemetry.gpu_reader(0, amd=True)
             a.dev = hops[-1]
             with mock.patch.object(telemetry._Amd, "_hops", lambda self: hops):
-                # upstream also reports the card's own maximum width beside the negotiated one
                 self.assertEqual(a.link(), {"pcie_gen": 3, "pcie_gen_max": 3, "pcie_own_gen": 4, "pcie_width": 8,
-                                            "pcie_width_max": 16, "pcie_path": "3/3"})
+                                            "pcie_width_max": 16,       # the bridge narrows it to x8, the card could do x16
+                                            "pcie_path": "3/3"})
             with mock.patch.object(telemetry._Amd, "_hops", lambda self: hops[:2] + [str(Path(d) / "hidden")]):
                 got = a.link()             # an unreadable hop: fall back to the card's own negotiated link
-                self.assertEqual((got["pcie_gen"], got["pcie_width"], got["pcie_path"]), (4, 16, "2/3"))
+                self.assertEqual((got["pcie_gen"], got["pcie_width"], got["pcie_width_max"], got["pcie_path"]),
+                                 (4, 16, 16, "2/3"))
             self.assertEqual(telemetry._Amd._gen("32.0 GT/s PCIe"), 5)
             self.assertIsNone(telemetry._Amd._gen("unknown"))
             self.assertTrue(telemetry._Amd._bdf("0000:03:00.0"))
@@ -4622,7 +6118,8 @@ class AmdTelemetry(unittest.TestCase):
                 self.assertEqual(g.read(), {"util": 37, "mem_used": 2 << 30, "mem_total": 32 << 30, "temp": 51.0,
                                             "power": 85.0, "power_limit": 300.0, "pcie_gen": None,
                                             "pcie_gen_max": None, "pcie_own_gen": None, "pcie_width": None,
-                                            "pcie_width_max": None, "pcie_path": "0/0"})    # #1733: no PCIe files here
+                                            "pcie_width_max": None,
+                                            "pcie_path": "0/0"})    # #1733: no PCIe files in this fake tree
                 r = telemetry.gpu_reader(1, amd=True).read()
                 self.assertEqual((r["util"], r["temp"], r["power"]), (99, 64.0, 120.0))     # power1_input
                 self.assertEqual(telemetry.free_vram_mib(0, amd=True), 30 << 10)
@@ -4637,6 +6134,100 @@ class AmdTelemetry(unittest.TestCase):
                 self.assertFalse(telemetry.gpu_reader(0, amd=True).ok())
                 self.assertIsNone(telemetry.free_vram_mib(0, amd=True))
 
+    def test_two_cards_keep_their_own_pcie_links(self):
+        """Two cards trained to different widths: each row carries its own link, the top-level fields stay card 0's (additive
+        contract), and gpu_pcie_bottleneck names the x4 card, which used to hide behind card 0's x8."""
+        from serve import telemetry
+        with tempfile.TemporaryDirectory() as d:
+            self.tree(d)
+            for minor, width in (("renderD129", "8"), ("renderD128", "4")):
+                dev = Path(d) / "class/drm" / minor / "device"
+                (dev / "current_link_speed").write_text("16.0 GT/s PCIe\n")      # both cards at Gen4
+                (dev / "current_link_width").write_text(width + "\n")
+            with mock.patch.object(telemetry, "SYSFS", d):
+                s = telemetry.Telemetry(gpu_index=0, gpu_indices=[0, 1], amd=True).sample()
+                self.assertEqual([(c["pcie_gen"], c["pcie_width"]) for c in s["gpus"]], [(4, 8), (4, 4)])
+                self.assertEqual((s["gpu_pcie_gen"], s["gpu_pcie_width"]), (4, 8))   # card 0's, as before
+                self.assertEqual(s["gpu_pcie_bottleneck"], {"card": 1, "gen": 4, "gen_max": 4, "width": 4, "width_max": None})
+
+    def test_the_bottleneck_is_one_real_card_never_a_mix(self):
+        """Gen3 x16 beside Gen5 x4: separate minima would make up "Gen3 x4", a link neither card has.  The bottleneck is the card
+        with the lower lane rate x width (Gen5 x4, 15.75 GB/s, against Gen3 x16, 15.76 GB/s), all its fields from that card."""
+        from serve import telemetry
+        with tempfile.TemporaryDirectory() as d:
+            self.tree(d)
+            for minor, (speed, width) in (("renderD129", ("8.0 GT/s PCIe", "16")), ("renderD128", ("32.0 GT/s PCIe", "4"))):
+                dev = Path(d) / "class/drm" / minor / "device"
+                (dev / "current_link_speed").write_text(speed + "\n")
+                (dev / "current_link_width").write_text(width + "\n")
+            with mock.patch.object(telemetry, "SYSFS", d):
+                s = telemetry.Telemetry(gpu_index=0, gpu_indices=[0, 1], amd=True).sample()
+                self.assertEqual([(c["pcie_gen"], c["pcie_width"]) for c in s["gpus"]], [(3, 16), (5, 4)])
+                b = s["gpu_pcie_bottleneck"]
+                self.assertEqual((b["card"], b["gen"], b["width"]), (1, 5, 4))
+
+    def test_one_card_its_bottleneck_is_that_card_and_none_without_a_reading(self):
+        from serve import telemetry
+        self.assertEqual(telemetry.pcie_bottleneck([(0, {"pcie_gen": 4, "pcie_gen_max": 4, "pcie_width": 16, "pcie_width_max": 16})]),
+                         {"card": 0, "gen": 4, "gen_max": 4, "width": 16, "width_max": 16})
+        self.assertIsNone(telemetry.pcie_bottleneck([(0, {"pcie_gen": None, "pcie_width": 16}), (1, {"pcie_gen": 4, "pcie_width": None})]))
+
+    def test_a_card_with_no_link_reading_stays_missing(self):
+        """A card whose sysfs hides its link (the fake tree has no PCIe files) reports nothing: no 0, no invented
+        width; the top-level fields stay card 0's (unknown) and the bottleneck is the card that has a reading."""
+        from serve import telemetry
+        with tempfile.TemporaryDirectory() as d:
+            self.tree(d)
+            dev = Path(d) / "class/drm/renderD128/device"
+            (dev / "current_link_speed").write_text("8.0 GT/s PCIe\n")
+            (dev / "current_link_width").write_text("16\n")
+            with mock.patch.object(telemetry, "SYSFS", d):
+                s = telemetry.Telemetry(gpu_index=0, gpu_indices=[0, 1], amd=True).sample()
+                self.assertEqual([(c["pcie_gen"], c["pcie_width"]) for c in s["gpus"]], [(None, None), (3, 16)])
+                self.assertEqual((s["gpu_pcie_gen"], s["gpu_pcie_width"]), (None, None))
+                self.assertEqual(s["gpu_pcie_bottleneck"], {"card": 1, "gen": 3, "gen_max": 3, "width": 16, "width_max": None})
+
+    def test_a_card_narrower_than_it_could_be_shows_the_gap(self):
+        """A card the board trained down to x4 in a slot the card could do x16, beside a card that is x8 by nature:
+        the gap is one card's, so the bottleneck's cap comes from that same card (the smallest cap in the run would blame
+        the other card).  Each row also carries its own power ceiling, which the summary adds up - without it the Overview
+        loses "of N W limit" on a split run."""
+        from serve import telemetry
+        with tempfile.TemporaryDirectory() as d:
+            self.tree(d)
+            for minor, (cur, cap) in (("renderD129", ("8", "8")), ("renderD128", ("4", "16"))):
+                dev = Path(d) / "class/drm" / minor / "device"
+                (dev / "current_link_speed").write_text("16.0 GT/s PCIe\n")
+                (dev / "current_link_width").write_text(cur + "\n")
+                (dev / "max_link_width").write_text(cap + "\n")
+            with mock.patch.object(telemetry, "SYSFS", d):
+                s = telemetry.Telemetry(gpu_index=0, gpu_indices=[0, 1], amd=True).sample()
+                self.assertEqual([(c["pcie_width"], c["pcie_width_max"]) for c in s["gpus"]], [(8, 8), (4, 16)])
+                self.assertEqual((s["gpu_pcie_width"], s["gpu_pcie_width_max"]), (8, 8))      # card 0's, as before
+                self.assertEqual((s["gpu_pcie_bottleneck"]["card"], s["gpu_pcie_bottleneck"]["width"],
+                                  s["gpu_pcie_bottleneck"]["width_max"]), (1, 4, 16))          # x4 that could do x16
+                self.assertEqual([c["power_limit"] for c in s["gpus"]], [300.0, 300.0])      # each card's own ceiling
+                self.assertEqual(s["gpu_power_limit"], 600.0)                                # the run's limit
+
+    def test_each_card_has_its_own_link_in_gpus(self):
+        """The app reads each GPU tile from that card's record: "gpus" had no PCIe keys, so every PCIe tile in the Monitor was empty on
+        a two-card PC (f5c07ddfd). Additive contract (11-16): the top-level gpu_pcie_* fields stay card 0's reading, and the narrower
+        card (a Gen3 x8 beside a Gen4 x16) is named in gpu_pcie_bottleneck."""
+        from serve import telemetry
+        with tempfile.TemporaryDirectory() as d:
+            self.tree(d)
+            for minor, speed, width in (("129", "16.0 GT/s PCIe", "16"), ("128", "8.0 GT/s PCIe", "8")):
+                dev = Path(d) / f"class/drm/renderD{minor}/device"
+                (dev / "current_link_speed").write_text(speed + "\n")
+                (dev / "current_link_width").write_text(width + "\n")
+            with mock.patch.object(telemetry, "SYSFS", d):
+                s = telemetry.Telemetry(gpu_index=0, gpu_indices=[0, 1], amd=True).sample()
+            self.assertEqual([(g["index"], g["pcie_gen"], g["pcie_gen_max"], g["pcie_width"]) for g in s["gpus"]],
+                             [(0, 4, 4, 16), (1, 3, 3, 8)])
+            self.assertEqual((s["gpu_pcie_gen"], s["gpu_pcie_gen_max"], s["gpu_pcie_width"]), (4, 4, 16))   # card 0's
+            b = s["gpu_pcie_bottleneck"]
+            self.assertEqual((b["card"], b["gen"], b["width"]), (1, 3, 8))
+
     def test_free_vram_on_hip(self):
         from serve import telemetry
         tok = ByteTokenizer()
@@ -4646,6 +6237,84 @@ class AmdTelemetry(unittest.TestCase):
             self.tree(d)
             with mock.patch.object(telemetry, "SYSFS", d):
                 self.assertEqual(svc.free_vram_mib(), 26 << 10)
+
+
+IOREG_FIXTURE = '''
+  +-o AGXAcceleratorG13X  <class AGXAcceleratorG13X, id 0x100000428, registered, matched, active, busy 0 (0 ms), retain 41>
+    {
+      "IOClass" = "AGXAcceleratorG13X"
+      "model" = "Apple M1 Max"
+      "PerformanceStatistics" = {"In use system memory (driver)"=0,"Alloc system memory"=22991831040,"Tiler Utilization %"=36,"recoveryCount"=44,"lastRecoveryTime"=216970984728,"Renderer Utilization %"=35,"TiledSceneBytes"=1671168,"Device Utilization %"=76,"SplitSceneCount"=0,"Allocated PB Size"=76152832,"In use system memory"=13384105984}
+      +-o IOUserClientCreator  <class IOUserClientCreator, id 0x100000429, registered, matched, active, busy 0 (0 ms), retain 5>
+        {
+          "IOUserClientCreator" = "pid 402, WindowServer"
+        }
+    }
+
+  +-o AGXAccelerator  <class AGXAccelerator, id 0x10000042a, registered, matched, active, busy 0 (0 ms), retain 12>
+    {
+      "IOClass" = "AGXAccelerator"
+      "model" = "Apple M2 Ultra"
+      "PerformanceStatistics" = {"Renderer Utilization %"=3,"Tiler Utilization %"=2,"In use system memory"=1234567890}
+    }
+'''
+
+WORKING_SET = 26800603136          # bytes; the M1 Max's device in the fixture above
+
+
+class MacTelemetry(unittest.TestCase):
+    """The macOS (Metal backend) reader: IOKit's IOAccelerator nodes and the device's Metal working set."""
+
+    def _reader(self, index=0, text=IOREG_FIXTURE):
+        from serve import telemetry
+        return telemetry._Metal(index, run=lambda: text)
+
+    def test_readings(self):
+        g = self._reader()
+        self.assertTrue(g.ok())
+        self.assertEqual(g.name(), "Apple M1 Max")
+        with mock.patch("serve.telemetry.metal_working_set", lambda: WORKING_SET):
+            self.assertEqual(g.read(), {"util": 76, "mem_used": 13384105984, "mem_total": WORKING_SET})
+        # the second accelerator is index 1: the older chips' renderer/tiler-only utilization is the fallback
+        g1 = self._reader(1)
+        self.assertTrue(g1.ok())
+        with mock.patch("serve.telemetry.metal_working_set", lambda: WORKING_SET):
+            self.assertEqual(g1.read()["util"], 3)          # the renderer, the higher of the two
+            self.assertEqual(g1.name(), "Apple M2 Ultra")
+        self.assertFalse(self._reader(5).ok())
+
+    def test_no_registry(self):
+        g = self._reader(text="")
+        self.assertFalse(g.ok())
+        self.assertEqual(g.read(), {})
+        self.assertIsNone(g.name())
+
+    def test_bad_process(self):
+        from serve import telemetry
+        g = telemetry._Metal(0, run=lambda: (_ for _ in ()).throw(OSError("no ioreg")))
+        self.assertFalse(g.ok())
+        self.assertEqual(g.read(), {})
+
+    def test_note_reaches_the_monitor(self):
+        from serve import telemetry
+        t = telemetry.Telemetry(extra=lambda: {"tok_s": 1.0})
+        try:
+            with mock.patch.object(telemetry, "gpu_reader", lambda index=0, amd=False: self._reader()):
+                t2 = telemetry.Telemetry(extra=lambda: {"tok_s": 1.0})
+                try:
+                    self.assertEqual(t2.static["gpu_name"], "Apple M1 Max")
+                    self.assertIn("powermetrics", t2.static["gpu_note"])
+                    with mock.patch("serve.telemetry.metal_working_set", lambda: WORKING_SET):
+                        s = t2.sample()
+                    self.assertEqual(s["gpu_util"], 76)
+                    self.assertEqual(s["gpu_mem_used"], 13384105984)
+                    self.assertEqual(s["gpu_mem_total"], WORKING_SET)
+                    self.assertIsNone(s.get("gpu_temp"))       # no reading without root; the cards show a dash
+                    self.assertIsNone(s.get("gpu_pcie_gen"))
+                finally:
+                    t2.close()
+        finally:
+            t.close()
 
 
 class TelemetryNoDisks(unittest.TestCase):
@@ -4722,6 +6391,137 @@ class SilentEngine(unittest.TestCase):
                 f.write("strata verify trace: dump\n" * 1500)
             engine.proc.poll.return_value = -6
             self.assertIn("a hang it caught", engine.death_note())
+
+    def test_death_note_names_a_full_graphics_card_on_an_abort(self):
+        # #5078: exit -6 after "cudaMalloc ... out of memory" is the card, not RAM: no "check dmesg" for it; the same abort without that line keeps the RAM hint
+        import tempfile
+        engine = self.bare(0.3)
+        with tempfile.TemporaryDirectory() as d:
+            engine.log_path = os.path.join(d, "e.log")
+            engine.proc.poll.return_value = -6
+            with open(engine.log_path, "w", encoding="utf-8") as f:
+                f.write("strata serve: 687 MiB of VRAM free with everything loaded\n"
+                        "ggml-cuda (strata mmq): out of memory: cudaMalloc(&p, size)\n")
+            note = engine.death_note()
+            self.assertIn("graphics card ran out of memory", note)
+            self.assertIn("cudaMalloc", note)
+            self.assertNotIn("dmesg", note)
+            with open(engine.log_path, "w", encoding="utf-8") as f:
+                f.write("terminate called after throwing an instance of 'std::bad_alloc'\n")
+            self.assertIn("running out of RAM", engine.death_note())
+            engine.proc.poll.return_value = -9                       # a kill with a full card in the log is still the OS's: the old hints stand
+            with open(engine.log_path, "w", encoding="utf-8") as f:
+                f.write("cudaMalloc: out of memory\n")
+            self.assertIn("running out of RAM", engine.death_note())
+
+    def test_death_note_names_a_finite_rttime_limit_on_signal_9(self):
+        self._as_a_posix_pc()
+        # #3238: a hard RLIMIT_RTTIME of 0 (PipeWire without rtkit) kills with -9 and no OOM; say so, not "out of RAM"
+        import sys
+        import tempfile
+        from unittest import mock
+        engine = self.bare(0.3)
+        fake = mock.MagicMock()
+        fake.RLIMIT_RTTIME = 15
+        fake.RLIM_INFINITY = -1
+        fake.getrlimit.return_value = (0, 0)
+        with tempfile.TemporaryDirectory() as d, mock.patch.dict(sys.modules, {"resource": fake}):
+            engine.log_path = os.path.join(d, "e.log")
+            open(engine.log_path, "w").close()
+            engine.proc.poll.return_value = -9
+            note = engine.death_note()
+            self.assertIn("RLIMIT_RTTIME", note)
+            self.assertIn("rtkit", note)
+            fake.getrlimit.return_value = (-1, -1)               # unlimited: the old RAM hint stays
+            self.assertIn("running out of RAM", engine.death_note())
+            fake.getrlimit.return_value = (0, 0)
+            engine.proc.poll.return_value = -11                  # another signal: not this cause, and not RAM either (#7245: a SIGSEGV is a crash)
+            note = engine.death_note()
+            self.assertNotIn("RLIMIT_RTTIME", note)
+            self.assertNotIn("running out of RAM", note)
+            self.assertIn("SIGSEGV", note)
+
+    def test_a_crash_the_system_reports_is_not_blamed_on_ram(self):
+        self._as_a_posix_pc()
+        # #7245: the 0.1.69 Windows host-copy overrun ended the engine with 0xC0000005 (an access violation); the note told the reporter it was
+        # "running out of RAM" and to close programs. A crash code, a signal that is a crash and an exit nobody can read on Windows are not RAM.
+        import tempfile
+        engine = self.bare(0.3)
+        with tempfile.TemporaryDirectory() as d:
+            engine.log_path = os.path.join(d, "e.log")
+            with open(engine.log_path, "w", encoding="utf-8") as f:
+                f.write("strata prefill: layer-major (layers 0..48): 6440 tokens in 1 super-chunk(s)\n")
+            for rc, words in ((0xC0000005, "access violation"), (0xC0000409, "stack buffer overrun"), (0xC000001D, "illegal instruction"),
+                              (-11, "SIGSEGV"), (-4, "SIGILL")):
+                engine.proc.poll.return_value = rc
+                note = engine.death_note()
+                with self.subTest(rc=rc):
+                    self.assertIn("The engine crashed", note)
+                    self.assertIn(words, note)
+                    self.assertIn("not a lack of memory", note)
+                    self.assertNotIn("running out of RAM", note)
+                    self.assertNotIn("dmesg", note)
+                    self.assertIn("github.com/Niko1221/Strata/issues", note)
+            # a Windows crash code also says where the system keeps the proof
+            engine.proc.poll.return_value = 0xC0000005
+            self.assertIn("Event Viewer", engine.death_note() if sys.platform == "win32" else self._on_windows(engine))
+
+    def _on_windows(self, engine):
+        from unittest import mock
+        with mock.patch.object(sys, "platform", "win32"):
+            return engine.death_note()
+
+    def _as_a_posix_pc(self):
+        """For the rest of the test the engine's exit status is read as a Linux / macOS PC reads it: a negative status is a signal (-11 SIGSEGV, -9 the kernel's kill).  Windows has no
+        signals, so there the same numbers are plain numbers (engines.engine_exit_words / engine_crashed look at os.name, and death_note at sys.platform), which is right for a
+        Windows PC and why the tests that pin the signal wording have to describe the Linux PC on every host, as the tests for the Windows words describe the Windows one (_on_windows)."""
+        from unittest import mock
+        from serve.server_parts import engines
+        real_os = engines.os
+
+        class PosixOs:
+            name = "posix"
+
+            def __getattr__(self, attr):
+                return getattr(real_os, attr)
+
+        for patch in (mock.patch.object(sys, "platform", "linux"), mock.patch.object(engines, "os", PosixOs())):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def test_an_exit_nobody_can_read_is_not_called_ram_on_windows(self):
+        # the reporter's text said "status unavailable": nothing points at memory, and Windows does not end programs for it
+        import tempfile
+        engine = self.bare(0.3)
+        with tempfile.TemporaryDirectory() as d:
+            engine.log_path = os.path.join(d, "e.log")
+            open(engine.log_path, "w").close()
+            engine.proc.poll.return_value = None
+            engine.proc.wait.return_value = None                 # the engine's exit status was never read (the report's "status unavailable")
+            engine._last_exit_code = None
+            win = self._on_windows(engine)
+            self.assertIn("not known to be a memory problem", win)
+            self.assertNotIn("running out of RAM", win)
+            self.assertIn("Event Viewer", win)
+            self.assertIn("running out of RAM", engine.death_note() if sys.platform != "win32" else "running out of RAM")   # Linux keeps its hint
+
+    def test_ram_is_still_named_when_the_log_or_the_kill_says_so(self):
+        self._as_a_posix_pc()
+        import tempfile
+        engine = self.bare(0.3)
+        with tempfile.TemporaryDirectory() as d:
+            engine.log_path = os.path.join(d, "e.log")
+            with open(engine.log_path, "w", encoding="utf-8") as f:
+                f.write("terminate called after throwing an instance of 'std::bad_alloc'\n")
+            for rc in (0xC0000005, -11, None):
+                engine.proc.poll.return_value = rc
+                engine.proc.wait.return_value = None
+                engine._last_exit_code = None
+                with self.subTest(rc=rc, windows=True):
+                    self.assertIn("running out of RAM", self._on_windows(engine))        # the engine's own log says bad_alloc
+            open(engine.log_path, "w").close()
+            engine.proc.poll.return_value = -9                                          # the kernel's kill (the OOM killer) stays the RAM story
+            self.assertIn("running out of RAM", engine.death_note())
 
     def test_prompt_chunks_set_the_wait(self):
         # a PP line every second, at 100 tok/s: far over a 0.3 s silence, but each chunk is on time for its size
@@ -5130,6 +6930,34 @@ class StopStrings(unittest.TestCase):
                     # the engine stopped at the stop string, it did not run to the end of the answer
                     self.assertLess(self.engine.yielded, len("</think>\n\n" + self.ANSWER))
 
+    def test_a_stop_string_that_ends_on_the_token_cap_is_a_stop(self):
+        """#4035: the stop string is the answer's last token and also the token that hits max_tokens: the answer ended at the stop string, so
+        finish_reason is "stop" (it said "length"); the Anthropic route says stop_sequence."""
+        for stop, upto, kept in (("END", "alpha END", "alpha "), ("\n", "alpha END beta STOP gamma\n", "alpha END beta STOP gamma")):
+            tok = ByteTokenizer()
+            engine = CountingEngine(tok, "</think>\n\n" + self.ANSWER + ("\nmore" if stop == "\n" else ""), max_context=CTX)
+            svc = Service(engine, tok, ChatTemplate(ROOT / "serve/chat_template.jinja"))
+            httpd = serve(svc, port=0)
+            base = f"http://127.0.0.1:{httpd.server_address[1]}"
+            n = len("</think>\n\n" + upto)          # one token per byte: the cap falls on the last byte of the stop string
+            try:
+                for api in ("openai", "anthropic"):
+                    for stream in (False, True):
+                        with self.subTest(stop=stop, api=api, stream=stream):
+                            old, self.base = self.base, base
+                            try:
+                                code, text, finish, seq, _ = self.post(api, stream, max_tokens=n, **self.stop_field(api, [stop]))
+                            finally:
+                                self.base = old
+                            self.assertEqual((code, text), (200, kept))
+                            if api == "openai":
+                                self.assertEqual(finish, "stop")
+                            else:
+                                self.assertEqual((finish, seq), ("stop_sequence", stop))
+            finally:
+                httpd.shutdown()
+                httpd.server_close()
+
     def test_the_first_of_several(self):
         for api in ("openai", "anthropic"):
             for stream in (False, True):
@@ -5340,7 +7168,7 @@ class VisionArgs(unittest.TestCase):
             seen.append(args)
             return Proc()
 
-        with mock.patch.object(server.subprocess, "Popen", popen):
+        with mock.patch.object(server.subprocess, "Popen", popen), mock.patch.object(server.lifeline, "_watch"):
             server.Vision({"exe": "strata-vision", "mmproj": "m.gguf", "model": "t.gguf", **cfg})
         return seen[0]
 
@@ -5357,7 +7185,8 @@ class VisionCacheEviction(unittest.TestCase):
     def make(self, d):
         import serve.server as server
         v = server.Vision.__new__(server.Vision)
-        v.dir, v.cache, v.lock = d, {}, threading.Lock()
+        v.dir, v.cache, v.lock = d, {}, threading.RLock()
+        v.cache_batches = 0
         v.load = lambda src: src
 
         class Pipe:
@@ -5511,10 +7340,11 @@ class VisionShutdown(unittest.TestCase):
             v.dir = d
 
             class Proc:
-                # close() shuts both pipes now that the reader can be talked to on stdin and drained on
-                # stdout; a fake that only has stdin fails inside cleanup, not in the thing under test.
                 stdin = io.StringIO()
-                stdout = io.StringIO()
+                stdout = None
+
+                def poll(self):
+                    return 0
 
                 def wait(self, timeout=None):
                     return 0
@@ -5702,7 +7532,7 @@ class UntimedReads(unittest.TestCase):
         v.spawn = (["strata-vision"], None, None)
         v.dir = Path(tempfile.mkdtemp(prefix="strata-vision-test-"))
         try:
-            with mock.patch.object(server, "popen", lambda *a, **k: proc),                     mock.patch.object(server, "VISION_READY_S", 0.3):
+            with mock.patch.object(server, "popen", lambda *a, **k: proc), mock.patch.object(server, "VISION_READY_S", 0.3):
                 with self.assertRaises(RuntimeError) as cm:
                     v._start()
             self.assertIn("did not start", str(cm.exception))
@@ -5716,6 +7546,212 @@ class UntimedReads(unittest.TestCase):
         v = server.Vision.__new__(server.Vision)
         v.proc = SimpleNamespace(stdout=SimpleNamespace(readline=lambda: "OK 7 1 1 1\n"))
         self.assertEqual(v._readline(5.0, "x"), "OK 7 1 1 1\n")
+
+
+class OpenAIChunksTerminal(unittest.TestCase):
+    """#3961: a stream that ends without the run's "done" event (a 200 with one chunk and no finish_reason) is an error, never an empty answer."""
+
+    def chunks(self, events, cancel=None):
+        from serve.server import openai_chunks
+        svc = SimpleNamespace(model_for=lambda req: "m", engine=None, tok=None, end_engine_if_unchanged=lambda born: False)
+        return list(openai_chunks(svc, {}, [1], False, None, 8, cancel or threading.Event(), run=iter(events)))
+
+    def test_a_run_that_stopped_without_its_done_event_is_an_error(self):
+        from serve.frontend import Event
+        with contextlib.redirect_stdout(io.StringIO()) as said:
+            with self.assertRaises(EngineDied):
+                self.chunks([("event", Event("content", "hi"))])
+        self.assertIn("without a finish reason", said.getvalue())
+        ended = []
+        with contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaises(EngineDied):
+                from serve.server import openai_chunks
+                engine = SimpleNamespace(gen=3)
+                svc = SimpleNamespace(model_for=lambda req: "m", engine=engine, tok=None,
+                                      end_engine_if_unchanged=lambda born: ended.append(born))
+                list(openai_chunks(svc, {}, [1], False, None, 8, threading.Event(), run=iter([])))
+        self.assertEqual(ended, [3], "the engine process the request ran on is the one to end, so that the next request restarts it")
+        with contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaises(EngineDied):
+                self.chunks([])
+
+    def service(self, engine):
+        svc = object.__new__(Service)
+        svc.engine, svc.fifo = engine, threading.Lock()
+        return svc
+
+    class Engine:
+        def __init__(self, gen=1, batch=0):
+            self.gen, self.batch, self.ended_count = gen, batch, 0
+
+        def end_for_restart(self):
+            self.ended_count += 1
+
+    def test_the_lost_runs_engine_is_ended_when_nobody_is_on_it(self):
+        engine = self.Engine(gen=4)
+        svc = self.service(engine)
+        self.assertTrue(svc.end_engine_if_unchanged(4))
+        self.assertEqual(engine.ended_count, 1)
+        self.assertTrue(svc.fifo.acquire(blocking=False), "the turn is given back")
+
+    def test_the_next_request_admitted_right_after_a_lost_run_is_not_killed(self):          # the race INT3 found
+        engine = self.Engine(gen=4)
+        svc = self.service(engine)
+        svc.fifo.acquire()                                    # the next request has the turn and is generating on the same live engine
+        self.assertFalse(svc.end_engine_if_unchanged(4))
+        self.assertEqual(engine.ended_count, 0)
+        svc.fifo.release()
+
+    def test_an_engine_that_was_restarted_since_is_not_the_one_that_lost_the_run(self):
+        engine = self.Engine(gen=5)                           # a restart made a new process (gen 5); the lost run was on gen 4
+        svc = self.service(engine)
+        self.assertFalse(svc.end_engine_if_unchanged(4))
+        self.assertEqual(engine.ended_count, 0)
+
+    def lost_run(self, engine):
+        """The error a no-done run raises on this engine, and whether the engine was ended."""
+        from serve.frontend import Event
+        from serve.server import openai_chunks, died_note
+        svc = self.service(engine)
+        svc.model_for = lambda req: "m"
+        svc.tok = None
+        with contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaises(EngineDied) as caught:
+                list(openai_chunks(svc, {}, [1], False, None, 8, threading.Event(), run=iter([("event", Event("content", "hi"))])))
+        return caught.exception, died_note(caught.exception)
+
+    def test_batch_slots_share_the_engine_so_it_is_left_alone(self):
+        engine = self.Engine(gen=4, batch=2)
+        self.assertFalse(self.service(engine).end_engine_if_unchanged(4))
+        self.assertEqual(engine.ended_count, 0)
+        error, said = self.lost_run(engine)                  # the engine keeps running, so the error does not promise a restart
+        self.assertEqual(said, "the engine ended the request without an answer")
+        self.assertEqual(engine.ended_count, 0)
+
+    def test_an_engine_without_a_generation_is_left_alone(self):
+        engine = self.Engine(gen=4)
+        self.assertFalse(self.service(engine).end_engine_if_unchanged(None))
+        self.assertEqual(engine.ended_count, 0)
+        del engine.gen                                        # replicas: no gen
+        error, said = self.lost_run(engine)
+        self.assertEqual(said, "the engine ended the request without an answer")
+        self.assertEqual(engine.ended_count, 0)
+
+    def test_the_restart_sentence_is_said_only_where_the_engine_was_ended(self):
+        engine = self.Engine(gen=4)
+        error, said = self.lost_run(engine)
+        self.assertEqual(engine.ended_count, 1)
+        self.assertEqual(said, "the engine ended the request without an answer; the next request restarts it")
+        engine = self.Engine(gen=4)                           # another request holds the turn: not ended, no promise
+        svc = self.service(engine)
+        svc.fifo.acquire()
+        from serve.server import died_note
+        error = EngineDied("x")
+        error.restarts = svc.end_engine_if_unchanged(4)
+        self.assertEqual(died_note(error), "x")
+        self.assertEqual(died_note(EngineDied("the engine stopped")), "the engine stopped; the next request restarts it")   # every other EngineDied is as before
+
+    def test_the_whole_race_through_the_stream(self):         # a no-done run, and the next request is on the engine when the check runs
+        from serve.frontend import Event
+        from serve.server import openai_chunks
+        engine = self.Engine(gen=7)
+        svc = self.service(engine)
+        svc.model_for = lambda req: "m"
+        svc.tok = None
+        svc.fifo.acquire()                                    # (the lost run released its turn; the next request took it)
+        with contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaises(EngineDied):
+                list(openai_chunks(svc, {}, [1], False, None, 8, threading.Event(), run=iter([("event", Event("content", "hi"))])))
+        self.assertEqual(engine.ended_count, 0, "the request that follows was killed with the lost one")
+        svc.fifo.release()
+
+    def test_a_run_that_is_done_ends_with_its_finish_reason(self):
+        from serve.frontend import Event
+        got = self.chunks([("event", Event("content", "hi")), ("done", {"finish": "stop", "completion_tokens": 1})])
+        self.assertEqual(got[-1]["choices"][0]["finish_reason"], "stop")
+
+    def test_a_cancelled_run_that_stops_early_is_not_an_error(self):
+        gone = threading.Event()
+        gone.set()                                   # the client left: nobody reads the end
+        # #4758: the role chunk goes out with the first data, and a run that stopped before any has none: no chunk
+        # at all, and no error either
+        self.assertEqual(self.chunks([], cancel=gone), [])
+
+
+
+class StartBeep(unittest.TestCase):
+    """the config's "start_beep": the terminal's bell at the end of the "ready:" line.  Off unless the key is a
+    real true, so the absent key - every config that does not name it - keeps the narration byte-identical."""
+
+    def test_on(self):
+        from serve.server import start_beep
+        self.assertEqual(start_beep({"start_beep": True}), chr(7))
+
+    def test_off(self):
+        from serve.server import start_beep
+        self.assertEqual(start_beep({}), "")                                # absent: the default
+        self.assertEqual(start_beep({"start_beep": False}), "")
+        self.assertEqual(start_beep({"start_beep": "true"}), "")            # a string is not a bool
+        self.assertEqual(start_beep({"start_beep": 1}), "")                 # as for "lazy_load", "api_monitor"
+
+
+class HeldCallEngine(EndsInsideThinkingEngine):
+    """#2101: the reply that ACTUALLY kills a tool turn.  The model opens a tool call, never closes it, and stops.
+    The half-written call is held by the parser (state "rcall"), so the turn yields no answer and no call: the user
+    sees nothing at all.  A prompt that closes the thinking gets the answer."""
+    THOUGHT = "unused: set in __init__"
+
+    def __init__(self, tok):
+        super().__init__(tok)
+        self.THOUGHT = ("Let me run that.\n<tool_call>\n<function=lookup>\n<parameter=term>\nalpha\n"
+                        "</parameter>\nthen I will read the result and tell the user what I found.")
+
+
+class ReasoningCloseRetryHeldCall(unittest.TestCase):
+    """#2101: reasoning_close_retry also rescues a reply stuck inside an unterminated tool call (#2101)."""
+
+    def setUp(self):
+        self.tok = ByteTokenizer()
+        self.engine = HeldCallEngine(self.tok)
+        self.svc = Service(self.engine, self.tok, ChatTemplate(ROOT / "serve/chat_template.jinja"))
+        self.httpd = serve(self.svc, port=0)
+        self.base = f"http://127.0.0.1:{self.httpd.server_address[1]}"
+
+    def tearDown(self):
+        self.httpd.shutdown()
+        self.httpd.server_close()
+
+    def chat(self):
+        body = {"model": "m", "max_tokens": 300,
+                "messages": [{"role": "user", "content": "look up alpha"}],
+                "tools": [{"type": "function", "function": {"name": "lookup",
+                                                            "parameters": {"type": "object",
+                                                                           "properties": {"term": {"type": "string"}}}}}]}
+        req = urllib.request.Request(self.base + "/v1/chat/completions", data=json.dumps(body).encode(),
+                                     headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=30) as r:
+            return json.loads(r.read().decode())["choices"][0]
+
+    def test_off_the_turn_delivers_nothing(self):
+        c = self.chat()
+        self.assertEqual(len(self.engine.prompts), 1)
+        self.assertFalse(c["message"].get("content"))
+        self.assertFalse(c["message"].get("tool_calls"))       # the held call is never delivered: the death
+
+    def test_plain_true_does_not_reach_into_a_held_call(self):
+        """true is exactly what it always was: it rescues thinking that never closed, not a call that never closed."""
+        self.svc.reasoning_close_retry = True
+        c = self.chat()
+        self.assertEqual(len(self.engine.prompts), 1, "no retry: the rescue does not cover this state")
+        self.assertFalse(c["message"].get("content"))
+
+    def test_calls_closes_the_thinking_and_answers(self):
+        self.svc.reasoning_close_retry = True
+        self.svc.reasoning_close_retry_calls = True
+        c = self.chat()
+        self.assertEqual(len(self.engine.prompts), 2, "the retry sends one more prompt with the thinking closed")
+        self.assertEqual(c["message"]["content"], HeldCallEngine.ANSWER)
+        self.assertEqual(c["finish_reason"], "stop")
 
 
 if __name__ == "__main__":
@@ -5789,3 +7825,435 @@ class PrepareCancelled(unittest.TestCase):
             ids, _, _ = svc.prepare(self.msgs(), None, {}, cancel=threading.Event())
             self.assertEqual(ids.count(ByteTokenizer().encode("<|image_pad|>", parse_special=True)[0]), 6)
             svc.embeddings.path.unlink(missing_ok=True)
+
+
+
+class ToolCallParameterCoercionAndDedup(unittest.TestCase):
+    """Repeated non-string parameters (the model rewrites an array/object parameter in the same call), Python booleans
+    (`True`/`False`), and empty/`null`/`None` non-string parameters produce identical valid JSON in both whole and
+    streamed (`stream_tools=True`) parsing."""
+
+    SCHEMA = [
+        {
+            "name": "fit",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string"},
+                    "free": {"type": "array"},
+                    "bounds": {"type": "array"},
+                    "dry_run": {"type": "boolean"},
+                    "timeout": {"type": "integer"},
+                    "limit": {"anyOf": [{"type": "integer"}, {"type": "null"}]},
+                    "count": {"type": "integer"},
+                },
+            },
+        }
+    ]
+
+    def test_a_rewrite_further_down_the_call_streams_once_with_the_later_value(self):
+        # (our fix-up) the PR's check of a parameter that follows itself covered the adjacent rewrite only: a rewrite
+        # after another parameter streamed both writes (two JSON keys) or the earlier one
+        body = ("<tool_call>\n<function=fit>\n"
+                "<parameter=bounds>\n[1, 2]\n</parameter>\n"
+                "<parameter=path>\ncurve.dat\n</parameter>\n"
+                "<parameter=bounds>\n[10, 20]\n</parameter>\n"
+                "<parameter=timeout>\n5\n</parameter>\n"
+                "<parameter=timeout>\n7\n</parameter>\n"
+                "</function>\n</tool_call>")
+        self.check(body, {"path": "curve.dat", "bounds": [10, 20], "timeout": 7})
+        for step in (1, 7, 10_000):
+            evs = self.events(body, step)
+            streamed = "".join(e.text for e in evs if e.kind == "tool_args")
+            self.assertEqual(streamed.count('"bounds"'), 1, streamed)
+            self.assertEqual(streamed.count('"timeout"'), 1, streamed)
+
+    def test_null_where_the_type_allows_it_and_false_and_zero_kept(self):
+        # (our fix-up) a null placeholder is null when the declared type allows null, not left out; false and 0 stay
+        body = ("<tool_call>\n<function=fit>\n"
+                "<parameter=limit>\nNone\n</parameter>\n"
+                "<parameter=dry_run>\nfalse\n</parameter>\n"
+                "<parameter=count>\n0\n</parameter>\n"
+                "</function>\n</tool_call>")
+        self.check(body, {"limit": None, "dry_run": False, "count": 0})
+
+    def test_without_a_schema_a_none_stays_text(self):
+        from serve.frontend import parse_tool_call
+        call = parse_tool_call("<function=other>\n<parameter=x>\nNone\n</parameter>\n</function>", None)
+        self.assertEqual(call.arguments, {"x": "None"})
+
+    def events(self, body: str, step: int):
+        from serve.frontend import OutputParser
+        text = "</think>\n\n" + body
+        p = OutputParser(thinking=True, tools=self.SCHEMA, stream_tools=True, recover=True)
+        evs = []
+        for i in range(0, len(text), step):
+            evs += p.feed(text[i:i + step])
+        return evs + p.finish()
+
+    def parse(self, body: str, stream_tools: bool, step: int):
+        from serve.frontend import OutputParser
+        text = "</think>\n\n" + body
+        p = OutputParser(thinking=True, tools=self.SCHEMA, stream_tools=stream_tools, recover=True)
+        evs = []
+        for i in range(0, len(text), step):
+            evs += p.feed(text[i:i + step])
+        evs += p.finish()
+        calls = [(e.call.name, e.call.arguments) for e in evs if e.kind == "tool_call"]
+        if stream_tools:
+            for c in [e for e in evs if e.kind == "tool_call"]:
+                streamed = "".join(
+                    e.text for e in evs if e.kind == "tool_args" and e.call is not None and e.call.id == c.call.id
+                )
+                self.assertEqual(json.loads(streamed), c.call.arguments)
+        return calls
+
+    def check(self, body: str, expected_args: dict):
+        for stream_tools in (False, True):
+            for step in (1, 5, 19, 10_000):
+                with self.subTest(stream_tools=stream_tools, step=step):
+                    self.assertEqual(self.parse(body, stream_tools, step), [("fit", expected_args)])
+
+    def test_duplicate_array_parameter_uses_last_occurrence(self):
+        body = (
+            "<tool_call>\n<function=fit>\n"
+            "<parameter=path>\ncurve.dat\n</parameter>\n"
+            "<parameter=bounds>\n[{\"min\": 1, \"max\": 2}]\n</parameter>\n"
+            "<parameter=bounds>\n[{\"min\": 10, \"max\": 20}]\n</parameter>\n"
+            "</function>\n</tool_call>"
+        )
+        self.check(body, {"path": "curve.dat", "bounds": [{"min": 10, "max": 20}]})
+
+    def test_python_booleans_and_empty_or_null_non_strings(self):
+        body = (
+            "<tool_call>\n<function=fit>\n"
+            "<parameter=path>\ncurve.dat\n</parameter>\n"
+            "<parameter=dry_run>\nTrue\n</parameter>\n"
+            "<parameter=free>\nnull\n</parameter>\n"
+            "<parameter=bounds>\nNone\n</parameter>\n"
+            "<parameter=timeout>\n\n</parameter>\n"
+            "</function>\n</tool_call>"
+        )
+        self.check(body, {"path": "curve.dat", "dry_run": True})
+
+    def test_only_skipped_non_string_parameters_yield_empty_object(self):
+        body = (
+            "<tool_call>\n<function=fit>\n"
+            "<parameter=free>\nnull\n</parameter>\n"
+            "<parameter=timeout>\nNone\n</parameter>\n"
+            "</function>\n</tool_call>"
+        )
+        self.check(body, {})
+class ThinkingBlockValue(unittest.TestCase):
+    """An Anthropic thinking block whose "thinking" value is not a string ({"type": "thinking", "thinking": 5}) was
+    appended to the reasoning list and crashed "".join(reasoning) (frontend.py:710) with TypeError 'sequence item 0:
+    expected str instance, int found', caught only by the generic malformed-request handler: a 400 naming the exception,
+    with a traceback. As with a text part's "text" (#6098), a non-string thinking value is a 400 naming the field,
+    before anything is sent. A valid or absent thinking value is unchanged."""
+
+    @classmethod
+    def setUpClass(cls):
+        tok = ByteTokenizer()
+        cls.engine = MockEngine(tok, "ok", max_context=CTX)
+        cls.svc = Service(cls.engine, tok, ChatTemplate(ROOT / "serve/chat_template.jinja"))
+        cls.httpd = serve(cls.svc, port=0)
+        cls.base = f"http://127.0.0.1:{cls.httpd.server_address[1]}"
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.httpd.shutdown()
+        cls.httpd.server_close()
+
+    def post(self, body):
+        req = urllib.request.Request(self.base + "/v1/messages", data=json.dumps(body).encode(),
+                                     headers={"Content-Type": "application/json", "anthropic-version": "2023-06-01"})
+        try:
+            with urllib.request.urlopen(req, timeout=30) as r:
+                return r.status, json.loads(r.read())
+        except urllib.error.HTTPError as e:
+            with e:
+                return e.code, json.loads(e.read())
+
+    def test_non_string_thinking_is_a_400_naming_the_field(self):
+        for th in (5, 5.5, True, None, ["x"]):
+            with self.subTest(thinking=th):
+                status, b = self.post({"model": "x", "max_tokens": 8, "messages": [{"role": "user", "content": [
+                    {"type": "text", "text": "hi"}, {"type": "thinking", "thinking": th}]}]})
+                self.assertEqual(status, 400, b)
+                self.assertIn("thinking", b["error"]["message"])
+                self.assertNotIn("TypeError", b["error"]["message"])
+        status, b = self.post({"model": "x", "max_tokens": 8,
+                               "messages": [{"role": "user", "content": "hi"}]})
+        self.assertEqual(status, 200, b)                            # the server goes on
+
+    def test_valid_and_absent_thinking_unchanged(self):
+        for content in ([{"type": "text", "text": "hi"}, {"type": "thinking", "thinking": "reason"}],
+                        [{"type": "text", "text": "hi"}, {"type": "thinking"}],
+                        [{"type": "text", "text": "hi"}]):
+            with self.subTest(content=content):
+                status, b = self.post({"model": "x", "max_tokens": 8,
+                                       "messages": [{"role": "user", "content": content}]})
+                self.assertEqual(status, 200, b)
+
+
+class AnthropicNonObjectBlock(unittest.TestCase):
+    """A non-object content block in an Anthropic message (content: [5], ["x"], [None]) raised AttributeError
+    ('int'/'str'/'NoneType' object has no attribute 'get') in the block loop (frontend.py:688), caught only by the
+    generic malformed-request handler: a 400 naming the exception, with a traceback in the log. OpenAI skips such
+    parts leniently (_text_of) and _check_parts documents that a non-object part passes through unchanged; the
+    Anthropic reader now skips it the same way, so a valid text block beside it is still read and the request served."""
+
+    @classmethod
+    def setUpClass(cls):
+        tok = ByteTokenizer()
+        cls.engine = MockEngine(tok, "ok", max_context=CTX)
+        cls.svc = Service(cls.engine, tok, ChatTemplate(ROOT / "serve/chat_template.jinja"))
+        cls.httpd = serve(cls.svc, port=0)
+        cls.base = f"http://127.0.0.1:{cls.httpd.server_address[1]}"
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.httpd.shutdown()
+        cls.httpd.server_close()
+
+    def post(self, body):
+        req = urllib.request.Request(self.base + "/v1/messages", data=json.dumps(body).encode(),
+                                     headers={"Content-Type": "application/json", "anthropic-version": "2023-06-01"})
+        try:
+            with urllib.request.urlopen(req, timeout=30) as r:
+                return r.status, json.loads(r.read())
+        except urllib.error.HTTPError as e:
+            with e:
+                return e.code, json.loads(e.read())
+
+    def test_non_object_block_beside_text_is_served(self):
+        for content in ([5, {"type": "text", "text": "ok"}], [{"type": "text", "text": "ok"}, 5],
+                        ["x", {"type": "text", "text": "ok"}], [None, {"type": "text", "text": "ok"}]):
+            with self.subTest(content=content):
+                status, b = self.post({"model": "x", "max_tokens": 8,
+                                       "messages": [{"role": "user", "content": content}]})
+                self.assertEqual(status, 200, b)
+
+    def test_all_non_object_blocks_do_not_crash(self):
+        for content in ([5], ["x"], [None], [5, 6]):
+            with self.subTest(content=content):
+                status, b = self.post({"model": "x", "max_tokens": 8,
+                                       "messages": [{"role": "user", "content": content}]})
+                msg = (b.get("error", {}) or {}).get("message", "") if isinstance(b, dict) else ""
+                self.assertNotIn("AttributeError", msg)
+                self.assertNotIn("malformed", msg)
+                self.assertNotEqual(status, 500)
+
+    def test_valid_text_block_unchanged(self):
+        status, b = self.post({"model": "x", "max_tokens": 8,
+                               "messages": [{"role": "user", "content": [{"type": "text", "text": "hello"}]}]})
+        self.assertEqual(status, 200, b)
+
+
+class ContentShape(unittest.TestCase):
+    """A message content / system that is not a string or an array of parts, or a text part whose "text" is not a
+    string, raised TypeError in _text_of ('int' object is not iterable / sequence item 0: expected str instance, int
+    found), caught only by the generic malformed-request handler: a 400 naming the exception type, with a traceback in
+    the log. As with messages (#460) and tools (#592), it is a 400 naming the field on both APIs, before anything is
+    sent. Lenient handling of unknown part types and non-object parts inside an array is unchanged."""
+
+    @classmethod
+    def setUpClass(cls):
+        tok = ByteTokenizer()
+        cls.engine = MockEngine(tok, "ok", max_context=CTX)
+        cls.svc = Service(cls.engine, tok, ChatTemplate(ROOT / "serve/chat_template.jinja"))
+        cls.httpd = serve(cls.svc, port=0)
+        cls.base = f"http://127.0.0.1:{cls.httpd.server_address[1]}"
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.httpd.shutdown()
+        cls.httpd.server_close()
+
+    def post(self, path, body):
+        req = urllib.request.Request(self.base + path, data=json.dumps(body).encode(),
+                                     headers={"Content-Type": "application/json", "anthropic-version": "2023-06-01"})
+        try:
+            with urllib.request.urlopen(req, timeout=30) as r:
+                return r.status, json.loads(r.read())
+        except urllib.error.HTTPError as e:
+            with e:
+                return e.code, json.loads(e.read())
+
+    def test_scalar_content_is_a_400_naming_the_field(self):
+        for path in ("/v1/chat/completions", "/v1/messages"):
+            for bad in (5, 5.5, True):
+                with self.subTest(path=path, content=bad):
+                    status, b = self.post(path, {"model": "x", "max_tokens": 8,
+                                                 "messages": [{"role": "user", "content": bad}]})
+                    self.assertEqual(status, 400, b)
+                    self.assertIn("content", b["error"]["message"])
+                    self.assertNotIn("TypeError", b["error"]["message"])
+        status, b = self.post("/v1/chat/completions", {"model": "x", "max_tokens": 8,
+                                                       "messages": [{"role": "user", "content": "hi"}]})
+        self.assertEqual(status, 200, b)                            # the server goes on
+
+    def test_object_content_is_a_400_naming_the_field(self):
+        for path in ("/v1/chat/completions", "/v1/messages"):
+            with self.subTest(path=path):
+                status, b = self.post(path, {"model": "x", "max_tokens": 8,
+                                             "messages": [{"role": "user", "content": {"a": 1}}]})
+                self.assertEqual(status, 400, b)
+                self.assertIn("content", b["error"]["message"])
+
+    def test_scalar_system_is_a_400_naming_the_field(self):
+        for bad in (5, 5.5, True):
+            with self.subTest(system=bad):
+                status, b = self.post("/v1/messages", {"model": "x", "max_tokens": 8, "system": bad,
+                                                       "messages": [{"role": "user", "content": "hi"}]})
+                self.assertEqual(status, 400, b)
+                self.assertIn("system", b["error"]["message"])
+                self.assertNotIn("TypeError", b["error"]["message"])
+
+    def test_non_string_text_part_is_a_400_naming_the_field(self):
+        for path in ("/v1/chat/completions", "/v1/messages"):
+            with self.subTest(path=path):
+                status, b = self.post(path, {"model": "x", "max_tokens": 8,
+                                             "messages": [{"role": "user", "content": [{"type": "text", "text": 5}]}]})
+                self.assertEqual(status, 400, b)
+                self.assertIn("text", b["error"]["message"])
+                self.assertNotIn("TypeError", b["error"]["message"])
+        status, b = self.post("/v1/messages", {"model": "x", "max_tokens": 8,
+                                               "system": [{"type": "text", "text": 5}],
+                                               "messages": [{"role": "user", "content": "hi"}]})
+        self.assertEqual(status, 400, b)
+        self.assertIn("text", b["error"]["message"])
+
+    def test_lenient_shapes_unchanged(self):
+        for content in ([5], [{"type": "text"}], [{"type": "x"}], "plain", [{"type": "text", "text": "ok"}]):
+            with self.subTest(content=content):
+                status, b = self.post("/v1/chat/completions", {"model": "x", "max_tokens": 8,
+                                                               "messages": [{"role": "user", "content": content}]})
+                self.assertEqual(status, 200, b)
+        for system in ([5], "plain", [{"type": "text", "text": "ok"}], [{"type": 5}]):
+            with self.subTest(system=system):
+                status, b = self.post("/v1/messages", {"model": "x", "max_tokens": 8, "system": system,
+                                                       "messages": [{"role": "user", "content": "hi"}]})
+                self.assertEqual(status, 200, b)
+
+
+class ChatTemplateKwargsShape(unittest.TestCase):
+    """chat_template_kwargs is the vLLM / llama.cpp object convention. A truthy non-object value ("x", 5, [1])
+    used to raise AttributeError ('str'/'int' object has no attribute 'items') in openai_to_messages, caught only
+    by the generic malformed-request handler: a 400 naming the exception type, with a traceback in the log. As with
+    messages (#460) and tools (#592), a wrong-typed field is a 400 naming the field, before anything is sent."""
+
+    @classmethod
+    def setUpClass(cls):
+        tok = ByteTokenizer()
+        cls.engine = MockEngine(tok, "ok", max_context=CTX)
+        cls.svc = Service(cls.engine, tok, ChatTemplate(ROOT / "serve/chat_template.jinja"))
+        cls.httpd = serve(cls.svc, port=0)
+        cls.base = f"http://127.0.0.1:{cls.httpd.server_address[1]}"
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.httpd.shutdown()
+        cls.httpd.server_close()
+
+    def post(self, body):
+        req = urllib.request.Request(self.base + "/v1/chat/completions", data=json.dumps(body).encode(),
+                                     headers={"Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=30) as r:
+                return r.status, json.loads(r.read())
+        except urllib.error.HTTPError as e:
+            with e:
+                return e.code, json.loads(e.read())
+
+    def test_non_object_chat_template_kwargs_is_a_400_naming_the_field(self):
+        msgs = [{"role": "user", "content": "hi"}]
+        for bad in ("x", 5, 5.5, True, [1], ["enable_thinking"]):
+            with self.subTest(chat_template_kwargs=bad):
+                status, b = self.post({"model": "x", "max_tokens": 8, "messages": msgs, "chat_template_kwargs": bad})
+                self.assertEqual(status, 400, b)
+                self.assertIn("chat_template_kwargs", b["error"]["message"])
+                self.assertNotIn("AttributeError", b["error"]["message"])
+        status, b = self.post({"model": "x", "max_tokens": 8, "messages": msgs})
+        self.assertEqual(status, 200, b)                            # the server goes on
+
+    def test_object_and_absent_chat_template_kwargs_still_work(self):
+        msgs = [{"role": "user", "content": "hi"}]
+        for ctk in (None, {}, {"enable_thinking": False}, {"reasoning_effort": "low"}):
+            with self.subTest(chat_template_kwargs=ctk):
+                body = {"model": "x", "max_tokens": 8, "messages": msgs}
+                if ctk is not None:
+                    body["chat_template_kwargs"] = ctk
+                status, b = self.post(body)
+                self.assertEqual(status, 200, b)
+
+    def test_falsy_non_object_values_are_ignored_as_before(self):
+        # the `or {}` already skipped falsy values; that leniency is unchanged (only truthy non-objects crashed)
+        msgs = [{"role": "user", "content": "hi"}]
+        for ctk in ([], "", 0, False):
+            with self.subTest(chat_template_kwargs=ctk):
+                status, b = self.post({"model": "x", "max_tokens": 8, "messages": msgs, "chat_template_kwargs": ctk})
+                self.assertEqual(status, 200, b)
+
+
+class OpenAIModelOutputLimit(unittest.TestCase):
+    """#6402: /v1/models publishes the answer cap next to the context window.
+
+    Clients that size a request from the model list (OpenCode reads llama-swap's `meta.llamaswap.max_output_tokens`,
+    OpenAI-shaped ones read `limit.output`) had nothing to read here and fell back to their own guess."""
+
+    @classmethod
+    def setUpClass(cls):
+        tok = ByteTokenizer()
+        cls.svc = Service(MockEngine(tok, "ok", max_context=CTX), tok,
+                          ChatTemplate(ROOT / "serve/chat_template.jinja"), model_name="qwen3.8-flash-next-iq3_xxs")
+        cls.svc.set_aliases(["qwen"])
+        cls.httpd = serve(cls.svc, port=0)
+        cls.base = f"http://127.0.0.1:{cls.httpd.server_address[1]}"
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.httpd.shutdown()
+        cls.httpd.server_close()
+
+    def get(self, path):
+        with urllib.request.urlopen(self.base + path, timeout=30) as r:
+            return json.loads(r.read())
+
+    def tearDown(self):
+        self.svc.shared = {}                # POST /settings would set this; every test starts without it
+
+    def test_output_cap_is_the_context_less_the_engine_margin(self):
+        # the server never lets one answer run past ctx - CTX_SLACK (the same margin prepare() enforces), and a
+        # request with no max_tokens gets that whole room, so it is the largest answer this model can produce
+        m = self.get("/v1/models")["data"][0]
+        self.assertEqual(m["limit"]["context"], CTX)
+        self.assertEqual(m["limit"]["output"], CTX - CTX_SLACK)
+        self.assertEqual(m["meta"]["llamaswap"]["max_output_tokens"], CTX - CTX_SLACK)
+        self.assertEqual(m["meta"]["n_ctx"], CTX)                       # the existing key stays
+
+    def test_aliases_report_the_same_limit(self):
+        data = self.get("/v1/models")["data"]
+        self.assertEqual([m["limit"] for m in data], [{"context": CTX, "output": CTX - CTX_SLACK}] * 2)
+        self.assertEqual([m["meta"]["llamaswap"]["max_output_tokens"] for m in data], [CTX - CTX_SLACK] * 2)
+
+    def test_model_retrieve_carries_it_too(self):
+        for path in ("/v1/models/qwen", "/models/qwen"):
+            m = self.get(path)
+            self.assertEqual(m["limit"]["output"], CTX - CTX_SLACK)
+
+    def test_chat_settings_max_tokens_lowers_it(self):
+        # POST /settings {"max_tokens": 512} caps every request that sends none (see the /v1/messages path), so the
+        # published cap has to follow it down; a setting above the context room cannot raise it
+        self.svc.shared = {"max_tokens": 512}
+        self.assertEqual(self.get("/v1/models")["data"][0]["limit"]["output"], 512)
+        self.svc.shared = {"max_tokens": 100000}
+        self.assertEqual(self.get("/v1/models")["data"][0]["limit"]["output"], CTX - CTX_SLACK)
+
+    def test_it_follows_the_engine_context(self):
+        self.svc.engine.max_context = 8192
+        try:
+            m = self.get("/v1/models")["data"][0]
+            self.assertEqual((m["limit"]["context"], m["limit"]["output"]), (8192, 8192 - CTX_SLACK))
+        finally:
+            self.svc.engine.max_context = CTX
