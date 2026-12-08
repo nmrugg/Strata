@@ -228,6 +228,10 @@ function makeIdb(hooks, seed) {
 const missingPageFunctions = new Set();
 
 function run(hooks, stored, seed, shared) {
+  // The harness drives the saved-chats list, which upstream gates behind a switch that defaults OFF. Rather
+  // than bend the product default to suit the tests, the harness asks for the mode it is testing. Any case
+  // that passes its own "strata.sampling" keeps exactly what it passed.
+  stored = Object.assign({"strata.sampling": JSON.stringify({chatList: true})}, stored || {});
   const byId = {};
   const document = {getElementById: (id) => (byId[id] = byId[id] || makeEl()),
                     createElement: () => makeEl(), createTextNode: (t) => ({nodeType: 3, textContent: t}),
