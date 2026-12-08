@@ -270,12 +270,12 @@ class ChatSidebar(unittest.TestCase):
         self.assertNotIn('<span class="cursor">', self.js)
         self.assertNotIn("const ph =", self.js)                          # the placeholder branch is gone
         self.assertNotIn('classList.add("cursor")', self.js)             # and the caret with it
-        self.assertIn('box.querySelector(".msg-error")', self.js.replace("bubble", "box"))   # the reason, in an element of its own
-        # upstream writes the error with textContent on a freshly built node (never innerHTML), and escapes it
-        # where it is composed into markup - either way the text cannot become markup
-        self.assertTrue("bubble.firstChild.textContent = m.error;" in self.js
-                        or "t.textContent = m.error" in self.js, "the error is written by textContent")
-        self.assertIn("<div class=\"msg-error\">${esc(s.error)}</div>", self.js)
+        # the error is shown in an element of its own, and written with textContent - never interpolated into
+        # markup, so an error string containing HTML cannot inject. Upstream builds a fresh <div class="msg-error">
+        # and assigns textContent to it; where it composes into markup (a tool result) it escapes instead.
+        self.assertIn('bubble.innerHTML = `<div class="msg-error"></div>`;', self.js)
+        self.assertIn("bubble.firstChild.textContent = m.error;", self.js)
+        self.assertIn('<div class="msg-error">${esc(s.error)}</div>', self.js)
         css = (Path(__file__).parent / "web" / "app.css").read_text(encoding="utf-8")
         self.assertNotIn(".cursor::after", css)
         self.assertIn("@keyframes blink", css)                           # the Running/Writing tool badge blinks

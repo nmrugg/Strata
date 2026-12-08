@@ -60,6 +60,9 @@ main { flex: 1; min-height: 0; display: flex; }
    now pretends to be output. @keyframes blink stays: the Running/Writing tool badge blinks, and that IS real
    output. */
 @keyframes blink { 50% { opacity: 0; } }
+/* PORT (fork): an error line carries a reason and, where there is one, a retry button - lay them out in a
+   row so the button does not wrap under the text. */
+.st-msg .msg-error { display: flex; align-items: center; gap: var(--st-s-3); }
 .msg-error { color: var(--st-danger-text); background: var(--st-danger-tint); border-radius: var(--st-r-md); padding: 10px 14px;
              font-size: var(--st-fs-md); }
 /* MCP tool calls inside an answer: one compact collapsible block per call */

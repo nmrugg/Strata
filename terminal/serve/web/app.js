@@ -1076,7 +1076,7 @@ function msgEl(m, i) {
   } else {
     el.innerHTML = `<details class="st-collapse think" hidden><summary>${icon("thinking", "st-icon st-icon--sm")}<span class="think-title"></span>` +
       `${icon("chevron", "st-icon st-icon--sm st-chev")}</summary><div class="st-collapse__body thinking"></div></details>` +
-      `<div class="st-bubble"></div><div class="st-msg__meta"><span class="meta-text"></span>` +
+      `<div class="st-bubble"></div><div class="msg-error" hidden></div><div class="st-msg__meta"><span class="meta-text"></span>` +
       `<button class="st-btn st-btn--secondary msg-finish" type="button" data-msg-finish hidden ` +
       `title="${esc(tr("chat.finishFromThinkingTitle", "Write an answer from what the model worked out before you stopped it. It doesn't think any further."))}">` +
       `${esc(tr("chat.finishFromThinking", "Answer from this thinking"))}</button>` +
@@ -1195,10 +1195,14 @@ function updateAssistant(el, m, streaming) {
     if (!thinkingNow && det.open && !det.dataset.touched) { det._auto = true; det.open = false; }
   }
   const bubble = el.querySelector(".st-bubble");
-  if (m.error) {
-    bubble.innerHTML = `<div class="msg-error"></div>`;
-    bubble.firstChild.textContent = m.error;
-  } else if (!m.text && streaming && !(m.tools && m.tools.length)) {
+  // PORT (fork, todo #error-not-replace-chat): the reason a turn failed is a block under the bubble, not a
+  // replacement for it. Upstream overwrote the bubble with the error, which threw away the thinking, the tool
+  // calls and the half-written answer - the very things you want when something went wrong - and left nothing
+  // to retry from. The row keeps them; the reason is shown alongside.
+  const err = el.querySelector(".msg-error");
+  if (err) { err.hidden = !m.error; if (m.error) err.textContent = m.error; }
+  const hasOutput = !!m.text || !!(m.tools && m.tools.length);
+  if (!hasOutput && streaming && !m.error) {
     // PORT (fork, todo #no-placeholder): nothing pretends to be output. Upstream showed a muted "Writing"
     // label and a bare caret before the first token arrived, so the page looked like it was producing
     // something when it was not - and on a model that thinks for a while, that read as a stalled answer.
