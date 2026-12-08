@@ -10,6 +10,7 @@ import json
 import re
 import shutil
 import subprocess
+import tempfile
 import unittest
 import urllib.error
 import urllib.request
@@ -329,19 +330,53 @@ class ChatSidebar(unittest.TestCase):
             self.assertIn(wired, self.js)
 
     def test_the_autoscroll_backs_off_when_the_reader_fights_it(self):
-        # todo #autoscroll-cooldown: the follow rule has 120 px of slack, so a small scroll up during a turn was
-        # undone every frame.  The behaviour is case 89 in test_chat_sidebar.js; this pins the wiring, and the one
-        # thing the stub cannot show: a real browser clamps scrollTop to the bottom, so autoTop must be READ BACK
-        # after the assignment - recording scrollHeight would make the page's own follow look like the reader
-        # scrolling up, and the follow would switch itself off for good.
-        self.assertIn('$("chat-scroll").addEventListener("scroll", () => {', self.js)
-        self.assertIn("s.scrollTop = s.scrollHeight; autoTop = s.scrollTop;", self.js)
-        self.assertIn("const following = () => nearBottom() && performance.now() >= followHeldUntil;", self.js)
-        self.assertIn("if (s.scrollTop < autoTop - FIGHT_PX) followHeldUntil = performance.now() + FOLLOW_HOLD_MS;", self.js)
-        self.assertIn("const FOLLOW_HOLD_MS = 2500, FIGHT_PX = 24;", self.js)
-        self.assertIn("if (force) { followHeldUntil = 0; stickBottom(); } else if (following()) stickBottom();", self.js)
-        self.assertEqual(self.js.count("const follow = following();"), 2)   # the live paint and the final one
-        self.assertNotIn("const follow = nearBottom();", self.js)           # neither may bypass the hold
+        """The chat follows a streaming answer only while the reader is at the bottom, and stops the moment
+        they scroll up - and it must not switch itself off for good because of the page's OWN scroll.
+
+        PORTED TO UPSTREAM'S RULE (todo #autoscroll-cooldown).  Our implementation remembered where it had
+        scrolled to (autoTop) and compared the next scrollTop against it, which forced a subtle workaround:
+        a real browser CLAMPS scrollTop to the bottom, so autoTop has to be read back after the assignment -
+        recording scrollHeight instead would make the page's own follow look like the reader fighting it, and
+        the follow would disable itself permanently.  Upstream's followAfterScroll() sidesteps the whole trap:
+        it decides from the distance to the bottom and the time since the reader last touched the page, so
+        there is no remembered position to misread.  Adopted, because it is both simpler and free of the
+        clamping hazard.
+
+        The rule is now exercised as the pure function it is, rather than pinned as event-wiring strings -
+        upstream's browser suite does NOT cover this behaviour (tools/webtest/browser_test.mjs only checks the
+        page does not scroll sideways), so dropping the assertion would have deleted the coverage outright."""
+        if not shutil.which("node"):
+            self.skipTest("node is not installed")
+        start = self.js.index("const FOLLOW_SLACK")
+        end = self.js.index("\n}\n", self.js.index("function followAfterScroll(")) + 3
+        js = self.js[start:end] + r"""
+// [distance to the bottom, was following, ms since the reader last touched the page, expect follow]
+const CASES = [
+  [0,   false, 9999, true],    // at the bottom: resume, even long after they scrolled up
+  [24,  false, 9999, true],    // exactly FOLLOW_SLACK
+  [25,  true,  9999, true],    // just past it, no recent input, was following: keep following
+  [25,  false, 9999, false],   // just past it, was not following: no reason to resume
+  [25,  true,   100, false],   // a scroll moments after the reader moved is THEIRS, not ours
+  [500, true,  9999, false],   // far away: never resume
+];
+const bad = [];
+for (const [d, was, ms, want] of CASES) {
+  const got = followAfterScroll(d, was, ms);
+  if (got !== want) bad.push({d, was, ms, want, got});
+}
+console.log(JSON.stringify(bad));
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "follow_rule.js"
+            path.write_text(js, encoding="utf-8")
+            result = subprocess.run(["node", str(path)], capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stderr.strip())
+        self.assertEqual(json.loads(result.stdout), [], "followAfterScroll broke the follow rule")
+        # and the wiring that makes the rule run at all: the scroll handler feeds it, and an upward wheel
+        # or PageUp/ArrowUp/Home stops the stick immediately
+        self.assertIn("stickToBottom = followAfterScroll(", self.js)
+        self.assertIn('addEventListener("wheel"', self.js)
+        self.assertIn('["PageUp", "ArrowUp", "Home"].includes(e.key)', self.js)
 
     def test_the_mcp_panel_is_the_same_control_as_the_card(self):
         # todo #mcp-chat-picker: the wrench panel is a shortcut to the Monitor's MCP card - one state, one write
