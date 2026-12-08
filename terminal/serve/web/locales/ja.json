@@ -71,8 +71,6 @@
   "drawer.maxTokens": "最大トークン数",
   "drawer.maxTokensNote": "空欄 = 最後まで",
   "drawer.mcp": "MCP サーバーのツールを使う",
-  "drawer.mcpThinking": "ツール呼び出しの間の思考を保つ",
-  "drawer.mcpThinkingNote": "モデルはツール呼び出しの間の思考を保持します。コンテキストを消費しますが、再読み込みを防ぎます。",
   "drawer.medium": "中",
   "drawer.off": "オフ",
   "drawer.random": "ランダム",

@@ -317,9 +317,6 @@
          config - so without this control the setting is unreachable in the browser.  It keeps an MCP round's
          thinking in the next round's prompt, which is what makes the tool round replay token-for-token
          instead of breaking the engine's prefix (measured: RESUME 205 vs no RESUME at all). -->
-    <div class="toggle-row" id="mcpthink-row" hidden><span><span data-i18n="drawer.mcpThinking">Keep tool-round thinking</span><br><span class="muted small"
-      data-i18n="drawer.mcpThinkingNote">the model keeps what it thought between tool calls; costs context, saves a re-read</span></span>
-      <button class="st-toggle" id="s-mcpthink" role="switch" aria-checked="false" aria-label="Keep tool-round thinking" data-i18n-label="drawer.mcpThinking"></button></div>
     <div class="toggle-row" id="esp-row" hidden><span>Experimental speed projection<br><span class="muted small">the
       engine's control vector; off = the stock model. Switching reads the chat again once</span></span>
       <button class="st-toggle" id="s-esp" role="switch" aria-checked="true" aria-label="Experimental speed projection"></button></div>

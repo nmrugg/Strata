@@ -71,8 +71,6 @@
   "drawer.maxTokens": "최대 토큰",
   "drawer.maxTokensNote": "비우면 끝까지",
   "drawer.mcp": "MCP 서버의 도구 사용",
-  "drawer.mcpThinking": "도구 호출 사이의 사고 유지",
-  "drawer.mcpThinkingNote": "모델이 도구 호출 사이의 생각을 유지합니다. 컨텍스트를 소비하지만 다시 읽기를 막습니다.",
   "drawer.medium": "보통",
   "drawer.off": "끔",
   "drawer.random": "무작위",

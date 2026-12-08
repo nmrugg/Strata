@@ -78,8 +78,6 @@
   "drawer.maxTokens": "מקסימום טוקנים",
   "drawer.maxTokensNote": "ריק = עד הסוף",
   "drawer.mcp": "שימוש בכלים משרתי MCP",
-  "drawer.mcpThinking": "לשמור על המחשבה בין קריאות לכלים",
-  "drawer.mcpThinkingNote": "המודל שומר את מה שחשב בין קריאות לכלים; זה עולה בהקשר וחוסך קריאה מחדש.",
   "drawer.medium": "בינוני",
   "drawer.off": "כבוי",
   "drawer.random": "אקראי",

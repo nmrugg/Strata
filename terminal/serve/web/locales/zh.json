@@ -71,8 +71,6 @@
   "drawer.maxTokens": "最大 token 数",
   "drawer.maxTokensNote": "留空 = 直到完成",
   "drawer.mcp": "使用 MCP 服务器的工具",
-  "drawer.mcpThinking": "保留工具调用之间的思考",
-  "drawer.mcpThinkingNote": "模型会在工具调用之间保留其思考内容；这会占用上下文，但可以避免重新读取。",
   "drawer.medium": "中",
   "drawer.off": "关",
   "drawer.random": "随机",

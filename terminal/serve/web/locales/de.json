@@ -73,8 +73,6 @@
   "drawer.maxTokens": "Max. Tokens",
   "drawer.maxTokensNote": "leer = bis fertig",
   "drawer.mcp": "Werkzeuge von MCP-Servern nutzen",
-  "drawer.mcpThinking": "Denken zwischen Toolschritten behalten",
-  "drawer.mcpThinkingNote": "Das Modell behält sein Denken zwischen Toolschritten; das kostet Kontext und spart ein erneutes Einlesen.",
   "drawer.medium": "Mittel",
   "drawer.off": "Aus",
   "drawer.random": "Zufällig",

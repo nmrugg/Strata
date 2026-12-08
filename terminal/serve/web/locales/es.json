@@ -73,8 +73,6 @@
   "drawer.maxTokens": "Máx. de tokens",
   "drawer.maxTokensNote": "vacío = hasta terminar",
   "drawer.mcp": "Usar herramientas de servidores MCP",
-  "drawer.mcpThinking": "Conservar el razonamiento entre llamadas",
-  "drawer.mcpThinkingNote": "El modelo conserva lo que pensó entre llamadas a herramientas; cuesta contexto y evita volver a leer.",
   "drawer.medium": "Medio",
   "drawer.off": "No",
   "drawer.random": "Aleatoria",
