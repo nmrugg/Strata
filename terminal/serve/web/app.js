@@ -103,10 +103,13 @@ matchMedia("(prefers-color-scheme: dark)").addEventListener("change", (e) => {
 });
 
 let tab = "chat";
+const bootHash = location.hash;                       // the tab asked for in the address, kept for a tab that shows later (Experts)
 function showTab(name) {
-  tab = ["chat", "monitor", "about", "settings"].includes(name) ? name : "chat";
+  tab = ["chat", "monitor", "experts", "about", "settings"].includes(name) ? name : "chat";
+  if (tab === "experts" && $("tab-btn-experts").hidden) tab = "chat";          // only when the model saves its expert profile (#5723)
   for (const b of document.querySelectorAll(".st-tab")) b.setAttribute("aria-selected", String(b.dataset.tab === tab));
-  for (const v of ["chat", "monitor", "about", "settings"]) $(`view-${v}`).hidden = v !== tab;
+  for (const v of ["chat", "monitor", "experts", "about", "settings"]) $(`view-${v}`).hidden = v !== tab;
+  if (tab === "experts") StrataExperts.start($("view-experts")); else StrataExperts.stop();
   if (location.hash.slice(1) !== tab) history.replaceState(null, "", tab === "chat" ? location.pathname : `#${tab}`);
   if (tab === "chat") $("input").focus();
   if (tab === "monitor") loadMcp();          // status only: the switches and the entry buttons live in Settings
@@ -150,6 +153,14 @@ async function loadHealth() {
   health = h;
   store.set("model", health.model);                   // remembered for the next visit, online or not
   updateAttachEnabled();
+  // #5723: the Experts tab appears only for a model that actually saves an expert profile, so the tab is
+  // hidden until the probe says otherwise - and a #experts link typed in before the answer arrives still
+  // lands there once it does.
+  StrataExperts.init({headers, timeStr});
+  StrataExperts.probe().then((on) => {
+    $("tab-btn-experts").hidden = !on;
+    if (on && bootHash === "#experts" && tab === "chat") showTab("experts");
+  });
   $("chat-empty-sub").textContent =
     health.load_error ? health.load_error
     : health.loading ? `${health.model} is loading; the first start takes a minute or two.`

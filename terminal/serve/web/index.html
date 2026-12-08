@@ -25,6 +25,8 @@
       <svg class="st-icon st-icon--sm"><use href="#i-chat"/></svg>Chat</button>
     <button class="st-tab" role="tab" id="tab-btn-monitor" aria-controls="view-monitor" aria-selected="false" data-tab="monitor">
       <svg class="st-icon st-icon--sm"><use href="#i-activity"/></svg>Monitor</button>
+    <button class="st-tab" role="tab" id="tab-btn-experts" aria-controls="view-experts" aria-selected="false" data-tab="experts" hidden>
+      <svg class="st-icon st-icon--sm"><use href="#i-experts"/></svg><span>Experts</span></button>
     <button class="st-tab" role="tab" id="tab-btn-about" aria-controls="view-about" aria-selected="false" data-tab="about">
       <svg class="st-icon st-icon--sm"><use href="#i-info"/></svg>Info</button>
     <button class="st-tab" role="tab" id="tab-btn-settings" aria-controls="view-settings" aria-selected="false" data-tab="settings">
@@ -162,6 +164,20 @@
         </div>
         <dl class="facts" id="cc-facts"></dl>
         <p class="muted small cc-note" id="cc-note"></p>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============================ Experts (#5723) ============================ -->
+  <section class="view view--experts" id="view-experts" role="tabpanel" aria-labelledby="tab-btn-experts" hidden>
+    <div class="experts">
+      <div class="st-card experts-card">
+        <span class="card-title">Experts</span>
+        <p class="muted small" id="experts-saved"></p>
+        <p class="small" id="experts-error"></p>
+        <div class="experts-grid-wrap"><canvas id="experts-grid" hidden></canvas></div>
+        <p class="muted small">Darker means the model used that expert more.</p>
+        <p class="small experts-tip" id="experts-tip" aria-live="polite"></p>
       </div>
     </div>
   </section>
@@ -322,6 +338,7 @@
 </aside>
 <div class="scrim" id="scrim" hidden></div>
 <div class="st-toasts" id="toasts" aria-live="polite"></div>
+<script src="web/experts.js"></script>
 <script src="web/app.js"></script>
 </body>
 </html>

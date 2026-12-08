@@ -272,6 +272,14 @@ function run(hooks, stored, seed, shared) {
       readAsDataURL(f) { this.result = f.url || "data:image/png;base64,stub"; queueMicrotask(() => this.onload && this.onload()); }
     },
     BroadcastChannel: TestBroadcastChannel,        // the other tabs (todo #multi-tab-sync)
+    // serve/web/experts.js is a real dependency of app.js now (#5723, the Experts tab): showTab() and
+    // loadHealth() both reach for it.  The stub keeps experts.js's four-method surface and answers "off",
+    // which is the state a model that saves no expert profile is in - the tab stays hidden, exactly as the
+    // page's own guard expects.  A test that wants the tab can override hooks.expertsOn.
+    StrataExperts: {
+      init() {}, start() {}, stop() {},
+      probe: () => Promise.resolve(!!hooks.expertsOn),
+    },
     innerWidth: hooks.innerWidth || 1200, innerHeight: 800, window: win, queueMicrotask,
   };
   const names = Object.keys(env);
