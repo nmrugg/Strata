@@ -283,7 +283,14 @@ function run(hooks, stored, seed, shared) {
     innerWidth: hooks.innerWidth || 1200, innerHeight: 800, window: win, queueMicrotask,
   };
   const names = Object.keys(env);
-  const source = fs.readFileSync(path.join(__dirname, "web", "app.js"), "utf8") +
+  // The page is no longer one file: index.html loads i18n, preview, math, math-adapter, history, chatstore,
+  // ime, experts and chats-ui before app.js, and app.js calls straight into them. Evaluating app.js on its
+  // own died at the first module symbol (StrataIme is not defined), so the harness concatenates the same
+  // scripts in the same order into one scope. They share no top-level name (checked), so they coexist, and
+  // the API block below still reaches every function regardless of which file it came from.
+  const SCRIPT_ORDER = ["i18n.js", "preview.js", "math.js", "math-adapter.js", "history.js", "chatstore.js",
+                        "ime.js", "experts.js", "chats-ui.js", "app.js"];
+  const source = SCRIPT_ORDER.map((f) => fs.readFileSync(path.join(__dirname, "web", f), "utf8")).join("\n") +
     "\nreturn {get chats() { return chats; }, get chat() { return chat; }, " +
     "get messages() { return messages; }, get db() { return db; }, get attachments() { return attachments; }, chatTitle, groupName, startChat, openChat, markdown, markdownBlocks, inline, highlight, esc, codeBlock, HL, HL_LANG, HL_MAX, hlSplit, hlRun, hlToks, tokHtml, codeSrc, placePopover, " +
     "deleteChat, renameChat, cloneChat, exportChatMd, saveChat, writeChat, renderSidebar, setBusy, send, queuePush, poll, noteLive, deleteAttachmentsOnly, addFiles, msgEl, msgRow, updateAssistant, renderBubble, toolHtml, toolBodyHtml, renderChat, retryTurn, emptyTurn, turnFailed, syncError, " +
