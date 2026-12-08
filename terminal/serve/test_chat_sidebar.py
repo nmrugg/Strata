@@ -164,14 +164,18 @@ class ChatSidebar(unittest.TestCase):
         self.assertIn("max-height:", rule)
         full = re.search(r"\.st-code--full pre[^{]*\{([^}]*)\}", css).group(1)
         self.assertIn("max-height:none", full)        # maximized, it uses the window instead of 65vh
-        # and the scroll is read before the write and put back after it, following only if you were at the end
-        self.assertIn("const at = pre.scrollTop, left = pre.scrollLeft, follow = nearEnd(pre, 48);", self.js)
-        self.assertIn("pre.scrollTop = follow ? pre.scrollHeight : at;", self.js)
-        # sideways: a streaming tool call's arguments box is rebuilt the same way and clamps the same way, and
-        # the node harness cannot drive that path, so the wiring is pinned here
-        self.assertIn("pre.scrollLeft = left;", self.js)
-        self.assertIn("const left = args.scrollLeft;", self.js)
-        self.assertIn("args.scrollLeft = left;", self.js)
+        # PORTED TO UPSTREAM's shape (item code-block-scroll). The fork grew each code block in place
+        # (syncCode / growCode), so it captured the scroll around its own write. Upstream rebuilds the whole
+        # bubble with innerHTML every frame, so the capture-and-restore happens around that rebuild instead -
+        # same rule, same reason: without it a wide block cannot be read across while it streams, because the
+        # browser clamps a scroll offset that no longer fits and scrollLeft falls to 0 every frame.
+        upd = self.body("updateAssistant")
+        self.assertIn("follow: nearEnd(pre, 48)", upd)
+        self.assertIn("now[i].scrollTop = was[i].follow ? now[i].scrollHeight : was[i].top;", upd)
+        self.assertIn("now[i].scrollLeft = was[i].left;", upd)          # horizontal is always preserved
+        # a streaming tool call's argument box is rebuilt the same way and clamps the same way, so it is
+        # captured by the same pass; the node harness cannot drive that path, so the wiring is pinned here
+        self.assertIn('.st-code pre, .tool-call__pre', upd)
 
     def test_the_copy_sizes_and_the_file_name(self):
         # todo #copy-whole-turn: plain click copies the answer, Shift adds the thinking, Ctrl/Cmd+Shift adds the tool calls.

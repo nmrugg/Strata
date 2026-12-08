@@ -1205,9 +1205,23 @@ function updateAssistant(el, m, streaming) {
     // The bubble stays empty until there is real text; the thinking block above it is the honest signal.
     bubble.innerHTML = "";
   } else {
+    // PORT (fork, item code-block-scroll): upstream replaces the whole bubble's HTML every frame, which throws
+    // away every code block's scroll position - the owner's report from 2026-11-22. A wide block could not be
+    // read across while it streamed (the browser clamps a scroll offset that no longer fits, so scrollLeft fell
+    // to 0 each frame), and the vertical position was dragged to the bottom by the follow rule below it.
+    // Capture before the write, restore after: vertical follows only if the reader was already at that box's
+    // end, horizontal is always preserved - nobody wants the line ending dragged past them. Tool argument
+    // boxes stream too, so they get the same treatment as code blocks.
+    const was = [...bubble.querySelectorAll(".st-code pre, .tool-call__pre")].map((pre) =>
+      ({top: pre.scrollTop, left: pre.scrollLeft, follow: nearEnd(pre, 48)}));
     bubble.innerHTML = answerHtml(m);
     hydrateToolImages(bubble);
     if (settings.math) StrataMath.hydrate(bubble);
+    const now = [...bubble.querySelectorAll(".st-code pre")];
+    for (let i = 0; i < was.length && i < now.length; i++) {
+      now[i].scrollTop = was[i].follow ? now[i].scrollHeight : was[i].top;
+      now[i].scrollLeft = was[i].left;
+    }
   }
   el.querySelector(".meta-text").textContent = m.meta || (streaming ? "" : m.stopped ? tr("chat.stopped", "Stopped") : "");
   el.querySelector("[data-msg-copy]").hidden = streaming || !m.text;
