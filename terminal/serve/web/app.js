@@ -1192,12 +1192,15 @@ function updateAssistant(el, m, streaming) {
     bubble.innerHTML = `<div class="msg-error"></div>`;
     bubble.firstChild.textContent = m.error;
   } else if (!m.text && streaming && !(m.tools && m.tools.length)) {
-    bubble.innerHTML = m.reasoning ? `<span class="muted cursor">Writing</span>` : `<span class="cursor"></span>`;
+    // PORT (fork, todo #no-placeholder): nothing pretends to be output. Upstream showed a muted "Writing"
+    // label and a bare caret before the first token arrived, so the page looked like it was producing
+    // something when it was not - and on a model that thinks for a while, that read as a stalled answer.
+    // The bubble stays empty until there is real text; the thinking block above it is the honest signal.
+    bubble.innerHTML = "";
   } else {
     bubble.innerHTML = answerHtml(m);
     hydrateToolImages(bubble);
     if (settings.math) StrataMath.hydrate(bubble);
-    if (streaming) bubble.classList.add("cursor"); else bubble.classList.remove("cursor");
   }
   el.querySelector(".meta-text").textContent = m.meta || (streaming ? "" : m.stopped ? tr("chat.stopped", "Stopped") : "");
   el.querySelector("[data-msg-copy]").hidden = streaming || !m.text;

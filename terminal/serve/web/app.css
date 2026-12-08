@@ -27,6 +27,12 @@ main { flex: 1; min-height: 0; display: flex; }
 .st-msg--assistant { align-self: flex-start; }
 .st-msg--assistant .st-bubble { width: 100%; overflow-wrap: anywhere; }
 .st-msg--user .st-bubble { white-space: pre-wrap; overflow-wrap: anywhere; }
+/* PORT (fork, item code-block-scroll): a long code line must not widen the page. The assistant bubble was
+   capped and the user's was not, so one wide <pre> pushed the whole chat sideways - and the chat is pulled
+   back to the bottom every frame, so you could not even scroll to read it. */
+.st-bubble { max-width: 100%; min-width: 0; }
+.st-bubble .st-code { min-width: 0; }
+.st-bubble .st-code pre { max-width: 100%; overflow-x: auto; }
 .st-bubble > :first-child { margin-top: 0; }
 .st-bubble > :last-child { margin-bottom: 0; }
 .st-bubble p, .st-bubble ul, .st-bubble ol { margin: 0 0 var(--st-s-3); }
@@ -50,8 +56,9 @@ main { flex: 1; min-height: 0; display: flex; }
 .st-msg__meta .st-btn--icon { width: 28px; height: 28px; }
 .st-msg__meta .st-btn--icon .st-icon { width: 16px; height: 16px; }
 .st-msg__meta .msg-finish { min-height: 28px; padding: 2px 10px; font-size: var(--st-fs-xs); }   /* #5508: "Answer from this thinking" under a reply Stop left empty */
-.cursor::after { content: ""; display: inline-block; width: 8px; height: 1.1em; margin-left: 2px; vertical-align: -3px;
-                 border-radius: 2px; background: var(--st-accent); animation: blink 1s steps(2) infinite; }
+/* PORT (fork, #no-placeholder): the streaming caret went with the fake "Writing" label - nothing on the page
+   now pretends to be output. @keyframes blink stays: the Running/Writing tool badge blinks, and that IS real
+   output. */
 @keyframes blink { 50% { opacity: 0; } }
 .msg-error { color: var(--st-danger-text); background: var(--st-danger-tint); border-radius: var(--st-r-md); padding: 10px 14px;
              font-size: var(--st-fs-md); }

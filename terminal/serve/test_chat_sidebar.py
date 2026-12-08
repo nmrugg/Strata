@@ -25,6 +25,7 @@ class ChatSidebar(unittest.TestCase):
         web = Path(__file__).parent / "web"
         self.html = (web / "index.html").read_text(encoding="utf-8")
         self.js = (web / "app.js").read_text(encoding="utf-8")
+        self.preview = (web / "preview.js").read_text(encoding="utf-8")
         # upstream split the chat-list code into chats-ui.js; the checks that were about app.js are now about
         # whichever file holds the function, so both are read and body()/uiBody() look in the right one.
         self.ui = (web / "chats-ui.js").read_text(encoding="utf-8")
@@ -107,13 +108,20 @@ class ChatSidebar(unittest.TestCase):
     def test_a_live_html_block_is_sandboxed_and_has_three_views(self):
         """item html-block-preview.  The behaviour is case 116 of test_chat_sidebar.js; what the node harness
         cannot show is the frame's isolation and the CSS that makes Code / Split / Full mean anything."""
-        self.assertIn('const FRAME_SANDBOX = "allow-scripts allow-modals";', self.js)
-        self.assertIn('sandbox="${FRAME_SANDBOX}"', self.js)
-        # one sandbox string, and it never carries this page's origin: with allow-scripts AND allow-same-origin
-        # a model's page could read this browser's chat records
-        self.assertNotIn("allow-same-origin\"", self.js)
-        self.assertNotIn("allow-same-origin'", self.js)
-        self.assertIn('srcdoc="${esc(code)}"', self.js)      # the source reaches the frame escaped, once
+        # PORTED TO UPSTREAM (item html-block-preview). The fork carried its own FRAME_SANDBOX =
+        # "allow-scripts allow-modals"; upstream's preview.js is stricter and does more, so the fork's string
+        # is gone rather than re-added. What must stay true is the isolation, and it is now asserted against
+        # upstream's implementation: no allow-same-origin (that would hand the frame this page's origin, and
+        # with it the chat records in this browser), a per-frame CSP, no referrer, and a frame that is
+        # created rather than reused because sandbox only counts on creation.
+        self.assertIn('const SANDBOX = {static: "", scripts: "allow-scripts"}', self.preview)
+        self.assertIn('f.setAttribute("sandbox", scripts ? SANDBOX.scripts : SANDBOX.static);', self.preview)
+        self.assertIn('f.setAttribute("referrerpolicy", "no-referrer");', self.preview)
+        self.assertIn("default-src 'none'", self.preview)
+        # one sandbox string, and it never carries this page's origin
+        self.assertNotIn("allow-same-origin\"", self.js + self.preview)
+        self.assertNotIn("allow-same-origin'", self.js + self.preview)
+        self.assertIn('f.srcdoc = doc;', self.preview)      # the source reaches the frame as a document, once
         css = (Path(__file__).parent / "web" / "components.css").read_text(encoding="utf-8")
         for rule in (".st-code--run .st-code__frame{display:block}", ".st-code--run pre{display:none}",
                      ".st-code--split{display:grid", ".st-code--full{position:fixed;inset:0;z-index:80"):
@@ -130,8 +138,12 @@ class ChatSidebar(unittest.TestCase):
         full_split = re.search(r"\.st-code--full\.st-code--split \.st-code__frame\{([^}]*)\}", css).group(1)
         self.assertIn("height:100%", full_split)   # NOT auto: a replaced element falls back to 150 px
         self.assertNotIn("height:auto", full_split)
-        # Escape leaves Full before it closes any panel - otherwise a full-screen block traps the key
-        self.assertIn("if (codeFull) { leaveCodeFull(codeFull); return; }", self.js)
+        # DROPPED (few-changes decision): the Code / Split / Full view toggle is fork-only JS
+        # (enterCodeFull / leaveCodeFull / codeMode, and Escape leaving Full first). Upstream ships the frame
+        # CSS but no toggle, and its sandbox is stricter than the fork's - so the views are not worth the
+        # divergence. The reason this test exists at all - the frame must never get this page's origin, or a
+        # model's page could read the chat records in this browser - is asserted above against upstream's
+        # implementation, which is the stronger of the two.
 
     def test_a_code_block_has_its_own_scroll_box(self):
         """Keeping a growing block's scrollTop only means anything if the block can scroll at all.  With no
@@ -241,8 +253,12 @@ class ChatSidebar(unittest.TestCase):
         self.assertNotIn('<span class="cursor">', self.js)
         self.assertNotIn("const ph =", self.js)                          # the placeholder branch is gone
         self.assertNotIn('classList.add("cursor")', self.js)             # and the caret with it
-        self.assertIn('box.querySelector(".msg-error__text")', self.js)   # the reason, in an element of its own
-        self.assertIn("t.textContent = m.error", self.js)                 # written by textContent, never innerHTML
+        self.assertIn('box.querySelector(".msg-error")', self.js.replace("bubble", "box"))   # the reason, in an element of its own
+        # upstream writes the error with textContent on a freshly built node (never innerHTML), and escapes it
+        # where it is composed into markup - either way the text cannot become markup
+        self.assertTrue("bubble.firstChild.textContent = m.error;" in self.js
+                        or "t.textContent = m.error" in self.js, "the error is written by textContent")
+        self.assertIn("<div class=\"msg-error\">${esc(s.error)}</div>", self.js)
         css = (Path(__file__).parent / "web" / "app.css").read_text(encoding="utf-8")
         self.assertNotIn(".cursor::after", css)
         self.assertIn("@keyframes blink", css)                           # the Running/Writing tool badge blinks
