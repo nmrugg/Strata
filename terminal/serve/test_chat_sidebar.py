@@ -26,6 +26,11 @@ class ChatSidebar(unittest.TestCase):
         self.html = (web / "index.html").read_text(encoding="utf-8")
         self.js = (web / "app.js").read_text(encoding="utf-8")
         self.preview = (web / "preview.js").read_text(encoding="utf-8")
+        # upstream split the page into modules. Most of these checks are about the page, not about one file,
+        # so they read the whole thing; self.js stays for the few that are specifically about app.js.
+        self.page = "".join((web / f).read_text(encoding="utf-8") for f in
+                            ("i18n.js", "preview.js", "math.js", "math-adapter.js", "history.js",
+                             "chatstore.js", "ime.js", "experts.js", "chats-ui.js", "app.js"))
         # upstream split the chat-list code into chats-ui.js; the checks that were about app.js are now about
         # whichever file holds the function, so both are read and body()/uiBody() look in the right one.
         self.ui = (web / "chats-ui.js").read_text(encoding="utf-8")
@@ -73,7 +78,7 @@ class ChatSidebar(unittest.TestCase):
         self.assertIn("paintMark(row, c);", self.body("chatItem"))
         self.assertIn('node("span", `chat-item__state ${want.cls}`)', self.body("paintMark"))
         self.assertIn("mark.className =", self.body("paintMark"))          # recoloured in place, not remade
-        self.assertIn("const sameShape = plan.length === kids.length", self.body("renderSidebar"))
+        self.assertIn("const sameShape = plan.length === kids.length", self.body("renderSidebar", self.ui))
         self.assertNotIn("margin-left: 8px", css)                     # no fixed left slot costing every row width
         self.assertIn("animation: st-spin 0.9s linear infinite", css)     # happening now: accent, spinning
         self.assertIn(".chat-item__state.new::before", css)
@@ -94,7 +99,7 @@ class ChatSidebar(unittest.TestCase):
         self.assertIn("$(" + '"spin-toggle").onclick', self.js)           # the always-show switch
         self.assertIn("renderSidebar();", self.body("setBusy"))          # the list follows turn start/end
         self.assertIn("turn.chat.unread = true;", self.body("startTurn"))
-        self.assertIn("c.unread = false;", self.body("showChat"))
+        self.assertIn("c.unread = false;", self.body("showChat", self.ui))
 
     def test_a_long_code_line_cannot_push_the_page_wide(self):
         # a bubble is a flex item sized to its content, so one long line in a <pre> made a user's post wider than
@@ -684,7 +689,7 @@ console.log(JSON.stringify(bad));
         # of the record on the way out and on the way back in.
         self.assertIn("for (const t of m.tools || []) delete t.open;", self.body("startTurn"))
         self.assertIn("tools: (m.tools || []).map((t) => ({...t, open: undefined}))", self.js)   # cleanMessages
-        self.assertIn("c.messages = dropToolOpen(c.messages || []);", self.body("openHistory"))  # records an
+        self.assertIn("c.messages = dropToolOpen(c.messages || []);", self.body("openChats", self.ui))  # records an
         self.assertIn("fromScreen ? messages : dropToolOpen(store.get(\"chat\", []))",            # older page wrote
             self.js)
         self.assertIn("const dropToolOpen = (list) =>", self.js)
@@ -725,7 +730,7 @@ console.log(JSON.stringify(bad));
         self.assertIn("chatStore.put(H.cleanChat(c));", self.ui)     # ... and is written back like any other
 
     def test_the_list_stays_in_the_browser(self):
-        self.assertIn('indexedDB.open("strata", 1)', self.js)             # a chat can be megabytes; localStorage is ~5 MB
+        self.assertIn('idb.open("strata", 1)', self.page)             # a chat can be megabytes; localStorage is ~5 MB
         self.assertIn('createObjectStore("chats", {keyPath: "id"})', self.js)
         self.assertIn("function putChat(c)", self.js)                     # one record per chat, not the whole list
         self.assertIn("function dropChat(c)", self.js)
@@ -734,14 +739,14 @@ console.log(JSON.stringify(bad));
 
     def test_the_read_takes_the_result_from_the_request(self):
         # oncomplete is the transaction's event, and the store has no result: reading there gives nothing
-        read = self.body("allChats")
+        read = self.body("openChats", self.ui)
         self.assertIn("req.onsuccess", read)
         self.assertIn("req.transaction.onabort", read)                 # an aborted read fires abort, not error
         self.assertNotIn("store.result", read)
         self.assertNotIn(".oncomplete", read)
 
     def test_the_store_is_opened_at_start_and_memory_only_still_works(self):
-        open_db = self.body("openDb")
+        open_db = self.body("openChats", self.ui)
         self.assertIn("catch (e) { resolve(null); return; }", open_db)    # private mode: memory only
         self.assertIn("r.onblocked = () => resolve(null)", open_db)       # another tab holds an older version
         # a database already at version 1 does not run onupgradeneeded, so the store may not be there
@@ -799,7 +804,7 @@ console.log(JSON.stringify(bad));
             self.assertIn(f'"{group}"', self.js)
 
     def test_the_open_chat_is_what_a_request_is_built_from(self):
-        self.assertIn("messages = chat.messages", self.js)                # the list and the screen share the array
+        self.assertIn("messages = c.messages", self.page)                # the list and the screen share the array
         self.assertIn("function apiMessages(c = chat)", self.js)
         self.assertIn("function showChat(c)", self.js)
 
