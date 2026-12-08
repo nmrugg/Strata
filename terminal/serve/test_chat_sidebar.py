@@ -554,8 +554,12 @@ console.log(JSON.stringify(bad));
     def test_the_drawer_warns_before_losing_unapplied_changes(self):
         # todo #drawer-discard-warn: only Apply writes, so the X, the scrim and Escape used to throw away moved switches in silence
         self.assertIn("function closeDrawer()", self.js)
-        self.assertIn('$("drawer-close").onclick = closeDrawer;', self.js)
-        self.assertIn('$("scrim").onclick = closeDrawer;', self.js)
+        # every way out of the panel except Apply goes through closeDrawer(). Asserted as the routing, not one
+        # spelling: upstream's handlers are arrow functions, and `= closeDrawer` and `= () => closeDrawer()`
+        # are the same wiring. What must not happen is asserted below, by name.
+        for opener in ('$("drawer-close").onclick', '$("scrim").onclick'):
+            m = re.search(rf'{re.escape(opener)} = (.*?);', self.js)
+            self.assertTrue(m and "closeDrawer" in m.group(1), f"{opener} does not route through closeDrawer")
         self.assertIn('=== "true") closeDrawer(); });', self.js)                 # Escape goes the same way
         self.assertIn("function drawerDirty()", self.js)
         self.assertIn("function drawerSettings()", self.js)

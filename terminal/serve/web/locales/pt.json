@@ -80,6 +80,7 @@
   "drawer.random": "Aleatória",
   "drawer.reset": "Redefinir",
   "drawer.saved": "Configurações do chat salvas",
+  "drawer.discard": "Descartar as alterações deste painel?\n\nElas só valem quando você pressionar Aplicar, então fechar agora as deixa sem salvar.",
   "drawer.savedGreedy": "Determinístico: a mesma pergunta dá a mesma resposta.",
   "drawer.savedHere": "Salvo aqui, mas não para outros apps",
   "drawer.savedOwn": "Os outros apps voltam a usar as próprias configurações.",

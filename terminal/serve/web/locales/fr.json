@@ -80,6 +80,7 @@
   "drawer.random": "Aléatoire",
   "drawer.reset": "Réinitialiser",
   "drawer.saved": "Réglages de la conversation enregistrés",
+  "drawer.discard": "Abandonner les modifications de ce panneau ?\n\nElles ne prennent effet que lorsque vous appuyez sur Appliquer ; fermer maintenant les laisse non enregistrées.",
   "drawer.savedGreedy": "Glouton : la même question donne la même réponse.",
   "drawer.savedHere": "Enregistré ici, mais pas pour les autres applications",
   "drawer.savedOwn": "Les autres applications réutilisent leurs propres réglages.",

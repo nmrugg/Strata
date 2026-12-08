@@ -80,6 +80,7 @@
   "drawer.random": "Zufällig",
   "drawer.reset": "Zurücksetzen",
   "drawer.saved": "Chat-Einstellungen gespeichert",
+  "drawer.discard": "Änderungen in diesem Panel verwerfen?\n\nSie wirken erst, wenn du auf Anwenden drückst. Wenn du jetzt schließt, bleiben sie ungespeichert.",
   "drawer.savedGreedy": "Deterministisch: dieselbe Frage gibt dieselbe Antwort.",
   "drawer.savedHere": "Hier gespeichert, aber nicht für andere Apps",
   "drawer.savedOwn": "Andere Apps nutzen wieder ihre eigenen Einstellungen.",

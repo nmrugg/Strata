@@ -78,6 +78,7 @@
   "drawer.random": "ランダム",
   "drawer.reset": "リセット",
   "drawer.saved": "チャット設定を保存しました",
+  "drawer.discard": "このパネルの変更を破棄しますか？\n\n適用を押して初めて反映されるため、今閉じると変更は保存されません。",
   "drawer.savedGreedy": "固定: 同じ質問には同じ回答が返ります。",
   "drawer.savedHere": "ここには保存しましたが、他のアプリには反映されません",
   "drawer.savedOwn": "他のアプリは再び独自の設定を使います。",

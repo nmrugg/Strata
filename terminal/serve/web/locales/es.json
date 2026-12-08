@@ -80,6 +80,7 @@
   "drawer.random": "Aleatoria",
   "drawer.reset": "Restablecer",
   "drawer.saved": "Ajustes del chat guardados",
+  "drawer.discard": "¿Descartar los cambios de este panel?\n\nSolo tienen efecto cuando pulsas Aplicar, así que cerrarlo ahora los deja sin guardar.",
   "drawer.savedGreedy": "Determinista: la misma pregunta da la misma respuesta.",
   "drawer.savedHere": "Guardado aquí, pero no para otras apps",
   "drawer.savedOwn": "Las otras apps vuelven a usar sus propios ajustes.",

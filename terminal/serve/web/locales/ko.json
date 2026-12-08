@@ -78,6 +78,7 @@
   "drawer.random": "무작위",
   "drawer.reset": "초기화",
   "drawer.saved": "채팅 설정을 저장했습니다",
+  "drawer.discard": "이 패널의 변경 사항을 버릴까요?\n\n적용을 눌러야 반영되므로 지금 닫으면 저장되지 않습니다.",
   "drawer.savedGreedy": "고정: 같은 질문에는 같은 답변이 나옵니다.",
   "drawer.savedHere": "여기에는 저장했지만 다른 앱에는 적용되지 않았습니다",
   "drawer.savedOwn": "다른 앱이 다시 자체 설정을 사용합니다.",

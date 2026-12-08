@@ -1800,16 +1800,34 @@ for (const id of ["s-math", "s-show", "s-esp", "s-mcp", "s-mcpthink", "s-share",
   $(id).onclick = () => $(id).setAttribute("aria-checked", String($(id).getAttribute("aria-checked") !== "true"));
 }
 $("s-reset").onclick = () => loadDrawer(DEFAULTS);
+// PORT (fork, todo #drawer-discard-warn): only Apply writes, so the X, the scrim and Escape used to throw
+// away moved switches in silence. One reader for what the panel currently holds, shared by Apply and the
+// dirty check, so the two cannot drift apart.
+function drawerSettings() {
+  const locked = !!busy || !!panel;
+  return {thinking: segValue("s-thinking") || "high", temperature: +$("s-temp").value, top_p: +$("s-topp").value,
+          top_k: +$("s-topk").value, max: $("s-max").value.trim(), seed: $("s-seed").value.trim(),
+          math: checked("s-math"), show: checked("s-show"), esp: checked("s-esp"), mcp: checked("s-mcp"),
+          mcpthink: checked("s-mcpthink"),
+          chatList: locked ? !!settings.chatList : checked("s-list"),
+          chatEdit: locked ? !!settings.chatEdit : checked("s-edit"),
+          whileBusy: segValue("s-busy") || "wait"};
+}
+// Only keys the drawer actually manages are compared: a key in DEFAULTS that this panel has no control for
+// would never differ, and a key the drawer does not manage must not reach here (LESSONS.md).
+function drawerDirty() {
+  const d = drawerSettings();
+  if (Object.keys(DEFAULTS).some((k) => k in d && String(d[k]) !== String(settings[k]))) return true;
+  return (checked("s-share")) !== sharedOn;      // it decides what Apply sends the server; until Apply it is worth nothing
+}
+function closeDrawer() {
+  if (drawerDirty() && !confirm(tr("drawer.discard", "Discard the changes in this panel?\n\nThey take effect only when you press Apply, so closing now leaves them unsaved."))) return;
+  openDrawer(false);
+}
 $("s-apply").onclick = async () => {
   const prev = settings;
   // the list and the edit controls change the messages on the screen: not while an answer is written or something is open
-  const locked = !!busy || !!panel;
-  settings = {thinking: segValue("s-thinking") || "high", temperature: +$("s-temp").value, top_p: +$("s-topp").value,
-              top_k: +$("s-topk").value, max: $("s-max").value.trim(), seed: $("s-seed").value.trim(),
-              math: checked("s-math"), show: checked("s-show"), esp: checked("s-esp"), mcp: checked("s-mcp"),
-              mcpthink: checked("s-mcpthink"),
-              chatList: locked ? !!prev.chatList : checked("s-list"), chatEdit: locked ? !!prev.chatEdit : checked("s-edit"),
-              whileBusy: segValue("s-busy") || "wait"};
+  settings = drawerSettings();
   store.set("sampling", settings);
   StrataMath.reset();                                  // math on or off: every answer is drawn again
   if (settings.chatList !== !!prev.chatList) await setChatList(settings.chatList, true);
@@ -1835,9 +1853,11 @@ $("s-apply").onclick = async () => {
   toast("success", tr("drawer.saved", "Chat settings saved"), settings.temperature === 0 ? tr("drawer.savedGreedy", "Greedy: the same question gives the same answer.") : "");
 };
 $("sampling-btn").onclick = () => openDrawer(true);
-$("drawer-close").onclick = () => openDrawer(false);
-$("scrim").onclick = () => openDrawer(false);
-document.addEventListener("keydown", (e) => { if (e.key === "Escape" && $("drawer").dataset.open === "true") openDrawer(false); });
+// PORT (fork, #drawer-discard-warn): every way out of the panel except Apply asks first. Apply closes
+// directly above, because by then the changes are not unsaved.
+$("drawer-close").onclick = () => closeDrawer();
+$("scrim").onclick = () => closeDrawer();
+document.addEventListener("keydown", (e) => { if (e.key === "Escape" && $("drawer").dataset.open === "true") closeDrawer(); });
 
 // ------------------------------------------------------------------ language (serve/web/i18n.js)
 // The user's own choice, kept in this browser: English until they pick another. /?lang=de shows one for this visit only.

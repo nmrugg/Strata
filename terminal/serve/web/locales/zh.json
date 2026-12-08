@@ -78,6 +78,7 @@
   "drawer.random": "随机",
   "drawer.reset": "重置",
   "drawer.saved": "聊天设置已保存",
+  "drawer.discard": "要放弃此面板中的更改吗？\n\n只有按下“应用”后才会生效，因此现在关闭将不会保存这些更改。",
   "drawer.savedGreedy": "确定性: 同一个问题得到同一个回答。",
   "drawer.savedHere": "已保存在这里，但未用于其他应用",
   "drawer.savedOwn": "其他应用重新使用它们自己的设置。",

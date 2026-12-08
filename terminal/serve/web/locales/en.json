@@ -83,6 +83,7 @@
   "drawer.random": "Random",
   "drawer.reset": "Reset",
   "drawer.saved": "Chat settings saved",
+  "drawer.discard": "Discard the changes in this panel?\n\nThey take effect only when you press Apply, so closing now leaves them unsaved.",
   "drawer.savedGreedy": "Greedy: the same question gives the same answer.",
   "drawer.savedHere": "Saved here, but not for other apps",
   "drawer.savedOwn": "Other apps use their own settings again.",
