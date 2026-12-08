@@ -1181,7 +1181,14 @@ function updateAssistant(el, m, streaming) {
     el.querySelector(".think-title").textContent = thinkingNow ? tr("think.now", "Thinking…") :
       m.thinkSecs != null ? tr("think.for", "Thought for {s} s", {s: fmt(m.thinkSecs, 1)}) : tr("think.done", "Thoughts");
     const body = el.querySelector(".thinking");
-    if (det.open || thinkingNow) body.textContent = m.reasoning;
+    if (det.open || thinkingNow) {
+      // PORT (fork, item thinking-follow): the chat follows the answer only when you are at the bottom of it;
+      // the thinking block had nothing, so new thinking ran out of sight below the fold and the block jumped.
+      // Geometry is read BEFORE the write, and the block follows only if you were already at its end.
+      const follow = thinkingNow && nearEnd(body, 48);
+      body.textContent = m.reasoning;
+      if (follow) body.scrollTop = body.scrollHeight;
+    }
     else body.dataset.pending = "1";
     // open while it streams (if wanted), closed once the answer starts - unless the user toggled it themselves
     if (thinkingNow && settings.show && !det.dataset.touched && !det.open) { det._auto = true; det.open = true; }
@@ -1222,6 +1229,10 @@ function renderChat() {
 // dragging the scrollbar. Now the reader's own input lets go (wheel up, a finger or a key moving up, the scrollbar), and a
 // scroll back to the bottom follows again.
 let stickToBottom = true, lastReaderInput = 0;
+// PORT (fork): "is this scroller at the end?" for an element of your choosing - the thinking block and each
+// code block follow their own text only when the reader was already at the end of that block, not the chat.
+const nearEnd = (s, px) => s.scrollHeight - s.scrollTop - s.clientHeight < px;
+function nearBottom() { return nearEnd($("chat-scroll"), 120); }
 const FOLLOW_SLACK = 24, FAR_AWAY = 400, INPUT_WINDOW_MS = 400;
 function followAfterScroll(distance, wasFollowing, msSinceInput) {
   if (distance <= FOLLOW_SLACK) return true;

@@ -37,8 +37,10 @@ class ChatSidebar(unittest.TestCase):
         self.ui = (web / "chats-ui.js").read_text(encoding="utf-8")
 
     def body(self, name, src=None):
-        """the source of a function, so a check is about what it does, not about one line of it"""
-        src = self.js if src is None else src
+        """the source of a function, so a check is about what it does, not about one line of it.
+        Defaults to the whole page: upstream split it across ten scripts, and which file a function
+        lives in is not what these checks are about."""
+        src = self.page if src is None else src
         found = re.search(rf"function {name}\(.*?\n}}", src, re.S)
         self.assertTrue(found, f"{name} is not in the page's scripts")
         return found.group(0)
@@ -233,8 +235,12 @@ class ChatSidebar(unittest.TestCase):
         # the thinking body is its own scroll container (.st-collapse__body.thinking, max-height 420px in
         # app.css).  The chat already follows the answer only when you are at the bottom of it; the block had
         # nothing, so new thinking ran out of sight below the fold.
-        think = self.body("syncThink")
-        self.assertIn("const follow = streaming && p.i === p.runs - 1 && nearEnd(body, 48);", think)
+        # PORTED TO UPSTREAM's shape (item thinking-follow). The fork tracked thinking in "runs" (p.i / p.runs)
+        # because its bubble layer rebuilds each part separately; upstream keeps one <details> per message, so
+        # the equivalent condition is "this is the thinking that is still being written". Same rule, fewer
+        # moving parts: geometry read before the write, follow only if the reader was already at the end.
+        think = self.body("updateAssistant")
+        self.assertIn("const follow = thinkingNow && nearEnd(body, 48);", think)
         self.assertIn("if (follow) body.scrollTop = body.scrollHeight;", think)
         self.assertIn('function nearBottom() { return nearEnd($("chat-scroll"), 120); }', self.js)   # one helper
 
