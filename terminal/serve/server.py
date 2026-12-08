@@ -11258,20 +11258,25 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
     if hub is not None:
         import atexit
         svc.mcp = hub
-        # #2343: tool images reach a model that reads pictures unless the config says "image_results": false
+        # #2343: tool images reach a model that reads pictures unless the config says "image_results": false.
+        # The CACHE is a separate question from that, and conflating the two lost the person their picture: with a
+        # model that has no reader the folder was never made, so the tool's image was never written, never served,
+        # and the chat showed only "[image ...: not shown to the model]" - to the human as well as to the model.
+        # image_results now decides only what the MODEL is given; you get the picture either way.
         hub.settings["image_results"] = resolve_image_results(hub.settings, svc.has_vision())
-        if hub.settings["image_results"]:
-            hub.media_dir = tool_media_dir(a, cfg)
-            try:
-                hub.media_dir.mkdir(parents=True, exist_ok=True)
-            except OSError as e:
-                # better to say so once at the start than to let every tool picture fail, one request at a time
-                print(f"[strata] tool images: the cache folder {hub.media_dir} cannot be used ({e}) - a tool's "
-                      "picture is named in the text instead of shown to the model", flush=True)
-                hub.settings["image_results"] = False
-                hub.media_dir = None
-            else:
-                print(f"[strata] tool images are cached in {hub.media_dir}", flush=True)
+        hub.media_dir = tool_media_dir(a, cfg)
+        try:
+            hub.media_dir.mkdir(parents=True, exist_ok=True)
+        except OSError as e:
+            # better to say so once at the start than to let every tool picture fail, one request at a time
+            print(f"[strata] tool images: the cache folder {hub.media_dir} cannot be used ({e}) - a tool's "
+                  "picture is named in the text instead of shown", flush=True)
+            hub.settings["image_results"] = False
+            hub.media_dir = None
+        else:
+            print(f"[strata] tool images are cached in {hub.media_dir}"
+                  + ("" if hub.settings["image_results"]
+                     else " (shown to you; this model reads no pictures, so not to the model)"), flush=True)
         print(f"[strata] starting {len(hub.servers)} MCP server{'s' * (len(hub.servers) != 1)} for the web app's "
               f"chat: {', '.join(hub.servers)}", flush=True)
         hub.start()

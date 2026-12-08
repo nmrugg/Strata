@@ -62,7 +62,10 @@ class Cache(unittest.TestCase):
             self.assertNotIn('x' * 1001, result['model_content'][0]['text'])
             self.assertEqual(len(result['images']), 1)
 
-    def test_disabled_is_identical_to_text_only_result(self):
+    def test_disabled_is_text_only_for_the_model_but_the_picture_is_still_kept(self):
+        """image_results off means the MODEL is handed text only.  It no longer means the picture is thrown away:
+        the page shows it to the person.  Those were one condition, which is why a tool's image vanished from the
+        chat entirely on a model with no picture reader - the human lost it along with the model."""
         from serve.mcp import McpHub, result_text
         hub = McpHub({'fake': {'command': 'unused'}})
         server = hub.servers['fake']
@@ -73,11 +76,11 @@ class Cache(unittest.TestCase):
             hub.media_dir = Path(tmp) / 'unused'
             with patch.object(server, 'call', return_value=result), patch('serve.mcp.cache_images') as cache:
                 output = hub.call('fake__image', {})
-            cache.assert_not_called()
-            self.assertEqual(output['text'], result_text(result))
-            self.assertNotIn('images', output)
-            self.assertNotIn('model_content', output)
-            self.assertFalse(hub.media_dir.exists())
+            cache.assert_called()                              # the file is kept, for the page
+            self.assertEqual(output['text'], result_text(result))     # the model's text is unchanged
+            self.assertIn('images', output)                    # and the person still gets the picture
+            self.assertNotIn('model_content', output)          # the model is handed no image
+            self.assertFalse(hub.media_dir.exists())           # (cache_images is patched out, so nothing was written)
 
     def test_cache_failure_keeps_text_result(self):
         from serve.mcp import McpHub

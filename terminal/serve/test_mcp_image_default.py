@@ -46,15 +46,23 @@ class Default(unittest.TestCase):
         for config, reader in (({}, False), ({"image_results": False}, True)):
             with self.subTest(config=config, reader=reader):
                 result = self.tool_images(config, has_reader=reader)
-                self.assertNotIn("images", result)
-                self.assertNotIn("model_content", result)
+                self.assertNotIn("model_content", result)      # the model is handed the text, and nothing else
                 self.assertIn("not shown to the model", result["text"])
+                # ... and the PERSON still gets the picture.  This used to assert assertNotIn("images", result),
+                # which is why a tool's image disappeared from the chat completely on a model with no reader: the
+                # setting that decides what the MODEL is given was also deciding whether the file was ever kept.
+                self.assertEqual(len(result["images"]), 3)
+                self.assertTrue(all(im["url"].startswith("tool-media/") for im in result["images"]),
+                                "the picture reaches the page as a served reference, not inline bytes")
 
     def test_the_server_decides_it_after_the_picture_reader_is_known(self):
         src = (ROOT / "serve" / "server.py").read_text(encoding="utf-8")
         at = src.index('hub.settings["image_results"] = resolve_image_results(hub.settings, svc.has_vision())')
-        self.assertLess(at, src.index('if hub.settings["image_results"]:\n            hub.media_dir'))
-        self.assertLess(src.index("svc = Service(engine, tok"), at)
+        self.assertLess(src.index("svc = Service(engine, tok"), at)         # the reader is known before it decides
+        # the cache folder is NOT inside that decision any more: showing a tool picture to the person does not
+        # depend on the model's eyes, and gating the folder here is what hid the image from both of them.
+        self.assertNotIn('if hub.settings["image_results"]:\n            hub.media_dir', src)
+        self.assertIn("hub.media_dir = tool_media_dir(a, cfg)", src)
 
 
 if __name__ == "__main__":

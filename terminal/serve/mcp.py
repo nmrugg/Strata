@@ -731,7 +731,7 @@ class McpHub:
                 res = server.call(tool, arguments if isinstance(arguments, dict) else {},
                                   float(self.settings["timeout_s"]), cancel)
                 text, ok = result_text(res), not res.get("isError")
-                if ok and self.settings["image_results"] and self.media_dir is not None:
+                if ok and self.media_dir is not None:      # cached for the page whether or not the model can see it
                     try:
                         images = cache_images(res, self.media_dir)
                     except OSError as e:
@@ -750,7 +750,9 @@ class McpHub:
         if cap > 0 and full > cap:
             text = text[:cap] + (f"\n\n[... truncated: the tool returned {full:,} characters; only the first "
                                  f"{cap:,} are shown]")
-        if ok and out.get("images"):
+        if ok and out.get("images") and self.settings["image_results"]:
+            # what the MODEL reads, and only when image_results says pictures reach it.  out["images"] above is
+            # the separate question: the page shows the person the picture whether or not this model can see it.
             out["model_content"] = [{"type": "text", "text": text.replace(": not shown to the model]", ": image attached]")}] + [
                 {"type": "image", "source": str(Path(self.media_dir) / im["url"].split("/")[-1])}
                 for im in out["images"]]
