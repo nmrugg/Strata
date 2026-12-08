@@ -1173,6 +1173,15 @@ function onTool(m, x) {
                       state: x.skipped ? "skipped" : x.ok ? "done" : "error"});
   }
 }
+// Did this turn fail? Kept as a predicate so the error block, the retry button and the row's own state all
+// agree on one answer (PORT from the fork, todo #error-not-replace-chat).
+function turnFailed(m) { return !!m.error; }
+function syncError(el, m) {
+  const box = el.querySelector(".msg-error");
+  if (!box) return;                                     // a user post: it cannot have failed a turn
+  box.hidden = !turnFailed(m);
+  if (!box.hidden && box.textContent !== m.error) box.textContent = m.error;
+}
 function updateAssistant(el, m, streaming) {
   const det = el.querySelector("details.think");
   if (m.reasoning) {
@@ -1199,8 +1208,7 @@ function updateAssistant(el, m, streaming) {
   // replacement for it. Upstream overwrote the bubble with the error, which threw away the thinking, the tool
   // calls and the half-written answer - the very things you want when something went wrong - and left nothing
   // to retry from. The row keeps them; the reason is shown alongside.
-  const err = el.querySelector(".msg-error");
-  if (err) { err.hidden = !m.error; if (m.error) err.textContent = m.error; }
+  syncError(el, m);
   const hasOutput = !!m.text || !!(m.tools && m.tools.length);
   if (!hasOutput && streaming && !m.error) {
     // PORT (fork, todo #no-placeholder): nothing pretends to be output. Upstream showed a muted "Writing"
@@ -1227,6 +1235,11 @@ function updateAssistant(el, m, streaming) {
       now[i].scrollLeft = was[i].left;
     }
   }
+  // The bubble is only worth showing when there is something in it. Upstream's thinking lives in its own
+  // <details> outside the bubble, so an empty bubble is just a box around nothing - and the meta row stays
+  // visible during a turn so the live figures have somewhere to go (PORT from the fork, #no-placeholder).
+  bubble.hidden = !hasOutput;
+  el.querySelector(".st-msg__meta").hidden = false;
   el.querySelector(".meta-text").textContent = m.meta || (streaming ? "" : m.stopped ? tr("chat.stopped", "Stopped") : "");
   el.querySelector("[data-msg-copy]").hidden = streaming || !m.text;
   const finish = el.querySelector("[data-msg-finish]");

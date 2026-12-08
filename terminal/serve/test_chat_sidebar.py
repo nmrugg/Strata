@@ -271,11 +271,13 @@ class ChatSidebar(unittest.TestCase):
         self.assertNotIn("const ph =", self.js)                          # the placeholder branch is gone
         self.assertNotIn('classList.add("cursor")', self.js)             # and the caret with it
         # the error is shown in an element of its own, and written with textContent - never interpolated into
-        # markup, so an error string containing HTML cannot inject. Upstream builds a fresh <div class="msg-error">
-        # and assigns textContent to it; where it composes into markup (a tool result) it escapes instead.
-        self.assertIn('bubble.innerHTML = `<div class="msg-error"></div>`;', self.js)
-        self.assertIn("bubble.firstChild.textContent = m.error;", self.js)
+        # markup, so an error string containing HTML cannot inject. It now lives in a slot under the bubble
+        # rather than replacing it (#error-not-replace-chat), and where an error is composed into markup
+        # (a tool result) it is escaped instead.
+        self.assertIn("function syncError(el, m) {", self.js)
+        self.assertIn("box.textContent !== m.error", self.js)      # textContent, and only when it changed
         self.assertIn('<div class="msg-error">${esc(s.error)}</div>', self.js)
+        self.assertNotIn("bubble.innerHTML = `<div class=\"msg-error\"></div>`;", self.js)
         css = (Path(__file__).parent / "web" / "app.css").read_text(encoding="utf-8")
         self.assertNotIn(".cursor::after", css)
         self.assertIn("@keyframes blink", css)                           # the Running/Writing tool badge blinks
@@ -287,15 +289,15 @@ class ChatSidebar(unittest.TestCase):
         upd = self.body("updateAssistant")
         self.assertIn("const hasOutput = !!m.text || !!(m.tools && m.tools.length);", upd)
         self.assertIn("syncError(el, m);", upd)
-        self.assertIn("bubble.hidden = !hasOutput && !m.reasoning;", upd)
-        self.assertIn('el.querySelector(".st-msg__meta").hidden = false;', upd)   # stays visible during a turn so live stats show (todo #edit-posts)
-        # thinking lives inside the bubble now (todo #think-per-round), so a thinking-only message keeps the element and
-        # drops its chrome instead of hiding it - hiding the bubble would hide the thinking with it
-        self.assertIn('bubble.classList.add("thinking-only")', upd)
-        self.assertIn(".st-bubble.thinking-only { background: none; border: 0; padding: 0; }", css)
-        # a thinking block inside the bubble needs its own margin: as a sibling it got the message row's 6px
-        # flex gap, and inside the bubble nothing spaced it from the text under it (the human's spacing report)
-        self.assertIn(".st-bubble .st-collapse.think { width: 100%; margin: var(--st-s-3) 0; }", css)
+        self.assertIn("bubble.hidden = !hasOutput;", upd)
+        self.assertIn('el.querySelector(".st-msg__meta").hidden = false;', upd)   # stays visible during a turn so live stats show
+        # PORTED TO UPSTREAM's shape: its thinking lives in a <details> outside the bubble, so the fork's
+        # "thinking-only" class and the `&& !m.reasoning` guard have no counterpart. An empty bubble is a box
+        # around nothing either way, and hiding it outright is the simpler equivalent. The meta row stays
+        # visible during a turn so the live figures have somewhere to go (#edit-posts).
+        # (the fork's ".st-bubble .st-collapse.think" spacing rule is not ported: it existed because the fork
+        # nests thinking inside the bubble, where it needed its own margin. Upstream keeps thinking a sibling
+        # of the bubble in the row, which already spaces its children.)
         # a collapsed thinking block previews one line of it, like a tool block previews its result
         self.assertIn(".st-collapse.think .think-preview {", css)
         self.assertIn(".st-collapse.think[open] .think-preview { display: none; }", css)
