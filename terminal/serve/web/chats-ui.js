@@ -47,6 +47,57 @@ function saveChat() {
 }
 function stillWriting() { toast("warn", tr("busy.stillWriting", "Still writing"), tr("busy.stopFirst", "Stop the answer first.")); }
 
+// ------------------------------------------------------------------ the list's width (PORT from the fork, todo #sidebar-resize)
+// Drag the grip on the rail's right edge; the width is kept in this browser as strata.sidebarw.
+// Stored as a NUMBER, not a CSS string, so a hand-edited profile, a value from an older version and the
+// same profile on a much smaller screen all look like a number; anything that is not a plausible pixel
+// count is rejected and the default width is used rather than a narrow, unusable rail.
+const SIDEBAR_W_DEFAULT = 260, SIDEBAR_MIN = 180, SIDEBAR_MAX = 560;
+// never wider than the screen leaves: the chat needs room of its own
+const sidebarMaxW = () => Math.max(SIDEBAR_MIN, Math.min(SIDEBAR_MAX, (innerWidth || 1200) - 320));
+function storedSidebarW() {
+  const v = store.get("sidebarw", null);
+  if (typeof v !== "number" || !Number.isFinite(v) || v < SIDEBAR_MIN || v > SIDEBAR_MAX) return null;
+  return Math.min(v, sidebarMaxW());
+}
+let sidebarW = SIDEBAR_W_DEFAULT;
+function setSidebarW(w, save) {
+  sidebarW = Math.min(sidebarMaxW(), Math.max(SIDEBAR_MIN, w));
+  const side = $("sidebar"), grip = $("sidebar-resize");
+  side.style.setProperty("--sidebar-w", sidebarW + "px");
+  grip.setAttribute("aria-valuenow", String(sidebarW));
+  grip.setAttribute("aria-valuemin", String(SIDEBAR_MIN));
+  grip.setAttribute("aria-valuemax", String(sidebarMaxW()));
+  if (save) store.set("sidebarw", sidebarW);
+}
+$("sidebar-resize").addEventListener("pointerdown", (e) => {
+  if (!listOn) return;                       // a collapsed rail has no width to change
+  e.preventDefault();
+  const from = e.clientX, was = sidebarW;
+  const move = (ev) => setSidebarW(was + (ev.clientX - from), false);
+  const up = () => {
+    document.removeEventListener("pointermove", move);
+    document.removeEventListener("pointerup", up);
+    document.removeEventListener("pointercancel", up);
+    $("sidebar-resize").classList.remove("dragging");
+    document.body.style.userSelect = "";
+    setSidebarW(sidebarW, true);            // one write on release, not one per pixel
+  };
+  document.addEventListener("pointermove", move);
+  document.addEventListener("pointerup", up);
+  document.addEventListener("pointercancel", up);
+  $("sidebar-resize").classList.add("dragging");
+  document.body.style.userSelect = "none";
+});
+$("sidebar-resize").addEventListener("keydown", (e) => {
+  const step = e.shiftKey ? 40 : 10;
+  if (e.key === "ArrowLeft") setSidebarW(sidebarW - step, true);
+  else if (e.key === "ArrowRight") setSidebarW(sidebarW + step, true);
+  else if (e.key === "Home") setSidebarW(SIDEBAR_W_DEFAULT, true);
+  else return;
+  e.preventDefault();
+});
+
 // ------------------------------------------------------------------ the saved-chats list (#1787)
 // Turning the list on: the chat on the screen becomes the first record. Only when the switch is flipped in this visit: on a page
 // load the list is the list, so a fresh chat stays empty and the single chat of before ("strata.chat") is read once, when the
@@ -74,6 +125,7 @@ async function openChats(fromScreen) {
 async function setChatList(on, fromScreen) {
   listOn = on;
   $("sidebar").hidden = !on;
+  setSidebarW(storedSidebarW() ?? SIDEBAR_W_DEFAULT, false);   // PORT (fork, #sidebar-resize): the reader's width, when the stored one looks real
   $("new-btn").hidden = on;                              // the list has its own New chat
   if (!on) {                                             // off writes the single chat, so a reload shows the chat you were in
     if (chat) messages = chat.messages;

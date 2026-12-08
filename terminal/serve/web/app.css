@@ -306,8 +306,17 @@ a.st-header__brand:hover { color: var(--st-accent-text); text-decoration: none; 
    The saved-chats list (PR #1787 by Scotty-Hudson), edit / regenerate / rewind (PR #2615 by uppet) and the Chat settings button. */
 .view--chat { flex-direction: row; }
 .chat-main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
-.chat-sidebar { flex: none; width: 260px; display: flex; flex-direction: column; gap: var(--st-s-3);
+.chat-sidebar { flex: none; position: relative; width: var(--sidebar-w, 260px); display: flex; flex-direction: column; gap: var(--st-s-3);
                 padding: var(--st-s-4); background: var(--st-surface); border-right: 1px solid var(--st-line); }
+/* PORT (fork, todo #sidebar-resize): the width is the reader's. This is the grip on the list's right edge.
+   It sits just outside the rail so it never covers the list's own scrollbar, and it tints when hovered or
+   dragged so the edge reads as draggable.  No grip on the collapsed rail (there is no width there to change)
+   and none on a touch screen - the same (hover: none) test the row actions use. */
+.sidebar-resize { position: absolute; top: 0; bottom: 0; right: -5px; width: 10px; cursor: col-resize;
+                  background: transparent; z-index: 3; }
+.sidebar-resize:hover, .sidebar-resize.dragging { background: color-mix(in srgb, var(--st-accent) 40%, transparent); }
+.chat-sidebar[data-open="false"] .sidebar-resize { display: none; }
+@media (hover: none) { .sidebar-resize { display: none; } }
 .sidebar-head { display: flex; align-items: center; gap: var(--st-s-2); }
 .sidebar-head .card-title { flex: 1; }
 #sidebar-toggle .st-icon { transform: rotate(90deg); transition: transform var(--st-dur) var(--st-ease); }

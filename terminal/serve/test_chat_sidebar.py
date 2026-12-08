@@ -291,7 +291,8 @@ class ChatSidebar(unittest.TestCase):
         # on the drawer's dirty check; the behaviour side is case 84/85 in test_chat_sidebar.js.
         for el in ("sidebar-resize",):
             self.assertIn(f'id="{el}"', self.html)
-            self.assertIn(f'"{el}"', self.js)
+            # the grip is wired in whichever script owns the sidebar - upstream moved that to chats-ui.js
+            self.assertIn(f'"{el}"', self.js + self.ui)
         self.assertIn('role="separator" aria-orientation="vertical" tabindex="0"', self.html)
         css = (Path(__file__).parent / "web" / "app.css").read_text(encoding="utf-8")
         rail = re.search(r"\.chat-sidebar \{([^}]*)\}", css).group(1)     # so a failure names the rule, not the file
@@ -301,14 +302,19 @@ class ChatSidebar(unittest.TestCase):
         self.assertIn(".chat-sidebar[data-open=\"false\"] .sidebar-resize { display: none; }", css)
         self.assertIn("@media (hover: none) { .sidebar-resize { display: none; } }", css)
         self.assertIn(".chat-sidebar[data-open=\"false\"] { width: 60px; }", css)   # the rail rule still wins
-        self.assertIn('side.style.setProperty("--sidebar-w", sidebarW + "px");', self.js)
-        self.assertNotIn('$("sidebar").style.width', self.js)      # an inline width would beat the rail rule
-        self.assertIn("if (!sidebarOpen) return;", self.js)        # no width to change on a collapsed rail
+        # the sidebar code lives in chats-ui.js on upstream's layout; `side` is the same file's own variable
+        both = self.js + self.ui
+        self.assertIn('side.style.setProperty("--sidebar-w", sidebarW + "px");', both)
+        self.assertNotIn('$("sidebar").style.width', both)      # an inline width would beat the rail rule
+        # no width to change on a collapsed rail.  The fork's flag was sidebarOpen; upstream's is listOn, so
+        # the guard is asserted in whichever form the file that owns the sidebar uses.
+        self.assertTrue("if (!sidebarOpen) return;" in both or "if (!listOn) return;" in both,
+                        "the grip must do nothing on a collapsed rail")
         defaults = re.search(r"const DEFAULTS = \{[^}]*\}", self.js).group(0)
         self.assertNotIn("sidebarw", defaults)                     # not a drawer control, not sent anywhere
-        self.assertIn('store.get("sidebarw", null)', self.js)
-        self.assertIn('store.set("sidebarw", sidebarW)', self.js)
-        sane = self.body("storedSidebarW")
+        self.assertIn('store.get("sidebarw", null)', both)
+        self.assertIn('store.set("sidebarw", sidebarW)', both)
+        sane = self.body("storedSidebarW", self.ui)
         self.assertIn("typeof v !== \"number\" || !Number.isFinite(v) || v < SIDEBAR_MIN || v > SIDEBAR_MAX", sane)
 
     def test_a_block_the_reader_touched_is_not_folded_and_a_call_folds_on_the_next_output(self):
