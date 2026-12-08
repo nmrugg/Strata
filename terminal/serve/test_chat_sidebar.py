@@ -711,19 +711,18 @@ console.log(JSON.stringify(bad));
         self.assertIn("(m.rts = m.rts || [])[roundCuts(m).length] = m.text.length;", self.body("startTurn"))
         self.assertIn("p.secs = w.secs; p.cut = w.cut;", self.js)            # the part refreshes the ones that grow
 
-    def test_the_single_chat_mode_is_gone_and_its_key_is_migrated(self):
-        # todo #drop-single-chat: "off" used to mean one chat in localStorage, cleared by New chat.  The switch,
-        # the flag and that whole branch are gone; what must SURVIVE is the migration, or every browser that has
-        # only "strata.chat" would open on an empty list and look like it lost the conversation.
-        self.assertNotIn("historyOn", self.js)
-        self.assertNotIn("function setHistory", self.js)
-        self.assertNotIn('store.get("history"', self.js)
-        self.assertNotIn('store.set("chat"', self.js)                     # nothing writes the single-chat key now
-        self.assertNotIn("id=\"history-toggle\"", self.html)
-        self.assertIn('dropToolOpen(store.get("chat", []))', self.body("openHistory"))   # ... and it is read once
-        # the storage helper is as it was: the list did not add a method to it
-        helper = re.search(r"const store = \{.*?\n\};", self.js, re.S).group(0)
-        self.assertEqual(sorted(re.findall(r"^\s{2}(\w+)\(", helper, re.M)), ["get", "set"])
+    def test_the_single_chat_mode_and_its_migration(self):
+        """DROPPED FEATURE, KEPT MODE (owner's decision): the fork removed single-chat mode entirely
+        (todo #drop-single-chat). Upstream keeps it behind the drawer's chatList switch, default off, and the
+        owner chose to keep upstream's. So the fork's "the mode is gone" assertions are withdrawn rather than
+        re-implemented.
+
+        What still has to be true, and is what the original test was really protecting: a browser that only
+        ever had "strata.chat" must not open on an empty list and look like it lost the conversation.
+        Upstream reads that key once, when the store is empty, in openChats()."""
+        self.assertIn('const old = fromScreen ? messages : store.get("chat", []);', self.ui)
+        self.assertIn("chats = [c];", self.ui)                       # the migrated chat becomes a record
+        self.assertIn("chatStore.put(H.cleanChat(c));", self.ui)     # ... and is written back like any other
 
     def test_the_list_stays_in_the_browser(self):
         self.assertIn('indexedDB.open("strata", 1)', self.js)             # a chat can be megabytes; localStorage is ~5 MB
