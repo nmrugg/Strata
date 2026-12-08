@@ -22,7 +22,17 @@ class WebApiKey(unittest.TestCase):
 const data = new Map(Object.entries({json.dumps(stored or {})}));
 const field = {{value: ""}};
 const notices = [];
-const $ = () => field;
+// The slice below runs at import, so it has to cover everything that region touches at load time - not only
+// the API-key field this test drives.  On this tree the slice also carries the chat-list spinner block
+// (todo #sidebar-spinner-states), whose top-level $("spin-toggle").onclick = ... and .setAttribute(...) are
+// the first statements to execute; a $ that answered every id with the bare field object died there with
+// "setAttribute is not a function", before any of the code under test ran.
+const els = {{}};
+const el = (id) => (els[id] ||= {{id, value: "", hidden: false, textContent: "",
+  setAttribute() {{}}, removeAttribute() {{}}, getAttribute: () => null,
+  addEventListener() {{}}, style: {{}}, dataset: {{}},
+  classList: {{toggle() {{}}, add() {{}}, remove() {{}}}}}});
+const $ = (id) => (id === "api-key" ? field : el(id));
 const toast = (...args) => notices.push(args);
 const localStorage = {{
   getItem(k) {{
