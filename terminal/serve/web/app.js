@@ -1023,8 +1023,13 @@ function markdown(text) {
 // fields: the server picks the card's set for the request's thinking state (thinking 1.0 / 0.95 / 20, not thinking
 // 0.7 / 0.8 / 20 with a presence penalty). Before 0.1.45 the page sent 0.6 itself; a stored 0.6 with the other two
 // values untouched counts as "not set" too.
+// PORT (fork, todo #drop-single-chat): upstream defaults to the single-chat mode and makes the saved-chats
+// list opt-in. The fork made the list the only mode, because "one chat, cleared by New chat" read as lost
+// conversations. Kept upstream's switch - it is one setting, not a fork of the architecture - but the
+// default is the list, so a fresh browser gets the model the owner chose. Anyone who wants the single-chat
+// mode has it in the drawer.
 const DEFAULTS = {thinking: "high", temperature: 1.0, top_p: 0.95, top_k: 20, max: "", seed: "", show: true, esp: true, mcp: true, mcpthink: false, math: false,
-                  chatList: false, chatEdit: false, whileBusy: "wait"};
+                  chatList: true, chatEdit: false, whileBusy: "wait"};
 const OLD_DEFAULT_TEMPERATURE = 0.6;
 function samplingUntouched(s) {
   const t = +s.temperature;

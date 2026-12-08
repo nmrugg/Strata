@@ -303,8 +303,14 @@ function run(hooks, stored, seed, shared) {
                         "ime.js", "experts.js", "chats-ui.js", "app.js"];
   let source = SCRIPT_ORDER.map((f) => fs.readFileSync(path.join(__dirname, "web", f), "utf8")).join("\n") +
     "\nglobalThis.__api = {get chats() { return chats; }, get chat() { return chat; }, " +
-    "get messages() { return messages; }, get db() { return db; }, get attachments() { return attachments; }, chatTitle, groupName, startChat, openChat, markdown, markdownBlocks, inline, highlight, esc, codeBlock, HL, HL_LANG, HL_MAX, hlSplit, hlRun, hlToks, tokHtml, codeSrc, placePopover, " +
-    "deleteChat, renameChat, cloneChat, exportChatMd, saveChat, writeChat, renderSidebar, setBusy, send, queuePush, poll, noteLive, deleteAttachmentsOnly, addFiles, msgEl, msgRow, updateAssistant, renderBubble, toolHtml, toolBodyHtml, renderChat, retryTurn, emptyTurn, turnFailed, syncError, " +
+    "get messages() { return messages; }, get db() { return db; }, get attachments() { return attachments; }, chatTitle: (c) => StrataHistory.chatTitle(c, untitled()), groupName, startChat, openChat, markdown, markdownBlocks, inline, highlight, esc, codeBlock, HL, HL_LANG, HL_MAX, hlSplit, hlRun, hlToks, tokHtml, codeSrc, placePopover, " +
+    "deleteChat, renameChat, cloneChat, exportChatMd, " +
+    // upstream's saveChat() writes whichever chat is OPEN; the fork's took the chat to write. The test below
+    // renames a chat that is NOT the open one, which upstream handles inside renameChat - so the adapter uses
+    // the same store write renameChat does, keeping the test's intent (a rename reaches the record for that
+    // chat) without driving the full inline-edit path through a stub DOM.
+    "saveChat: (c) => chatStore.put(H.cleanChat(c || chat)), " +
+    "writeChat, renderSidebar, setBusy, send, queuePush, poll, noteLive, deleteAttachmentsOnly, addFiles, msgEl, msgRow, updateAssistant, renderBubble, toolHtml, toolBodyHtml, renderChat, retryTurn, emptyTurn, turnFailed, syncError, " +
     "bubbleParts, toolSync, toolOpen, onTool, render, apiMessages, assistantMessages, turnMarkdown, safeFileName, safeToolMedia, toolImageBlob, " +
     "pollUrl, pollDelay, renderPill, renderLite, hoverTab, prefetchFull, " +
     "get TURN_QUIET_S() { return TURN_QUIET_S; }, " +
