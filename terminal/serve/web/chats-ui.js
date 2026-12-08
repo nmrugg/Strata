@@ -66,6 +66,10 @@ async function openChats(fromScreen) {
   if (!chats.includes(chat)) chats.push(chat);
   chatId = chat.id;
   setMessages(chat.messages);
+  // PORT (fork, #per-chat-drafts): the box takes on the text that belongs to the chat the store opened.
+  // Anything typed before the store answered has nowhere to go, so it is claimed by this chat first.
+  if (!store.get(draftKey(), "")) saveDraft();
+  loadDraft();
 }
 async function setChatList(on, fromScreen) {
   listOn = on;
@@ -118,10 +122,12 @@ function renderSidebar() {
 
 function showChat(c) {
   clearUndo();
+  if (c.id !== chatId) saveDraft();      // PORT (fork, #per-chat-drafts): what you typed belongs to the chat you are leaving
   chat = c; chatId = c.id; messages = c.messages;
   store.set("chatId", chatId);
   chatStore.put(H.cleanChat(chat));       // renderChat renders the list, so the write here does not render it again
   renderChat();
+  loadDraft();                            // and the box takes on the text that belongs to the chat you are entering
 }
 function openChat(id) {
   if (busy) { stillWriting(); return; }
@@ -136,7 +142,13 @@ function startChat() {
   if (!messages.length && !chat.parent) { $("input").focus(); return; }          // already a fresh chat
   releasePending();
   closePanel();
-  const prev = chatId, c = H.newChat();
+  const prev = chatId;
+  // PORT (fork, #per-chat-drafts): the list holds at most one blank chat. Pressing New chat a few times
+  // while you think otherwise leaves a pile of empty rows, and a blank chat's draft is keyed "blank" - so a
+  // second blank chat would also hide the text you typed in the first.
+  const blank = chats.find((c) => !c.messages.length);
+  if (blank) { showChat(blank); $("input").focus(); return; }
+  const c = H.newChat();
   chats.push(c);
   showChat(c);
   $("input").focus();

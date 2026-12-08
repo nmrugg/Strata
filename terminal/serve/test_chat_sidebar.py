@@ -25,11 +25,15 @@ class ChatSidebar(unittest.TestCase):
         web = Path(__file__).parent / "web"
         self.html = (web / "index.html").read_text(encoding="utf-8")
         self.js = (web / "app.js").read_text(encoding="utf-8")
+        # upstream split the chat-list code into chats-ui.js; the checks that were about app.js are now about
+        # whichever file holds the function, so both are read and body()/uiBody() look in the right one.
+        self.ui = (web / "chats-ui.js").read_text(encoding="utf-8")
 
-    def body(self, name):
+    def body(self, name, src=None):
         """the source of a function, so a check is about what it does, not about one line of it"""
-        found = re.search(rf"function {name}\(.*?\n}}", self.js, re.S)
-        self.assertTrue(found, f"{name} is not in app.js")
+        src = self.js if src is None else src
+        found = re.search(rf"function {name}\(.*?\n}}", src, re.S)
+        self.assertTrue(found, f"{name} is not in the page's scripts")
         return found.group(0)
 
     def test_the_page_has_the_sidebar_and_its_switch(self):
@@ -199,14 +203,13 @@ class ChatSidebar(unittest.TestCase):
         # empty rows, and the list had no reason to hold more than one blank chat anyway.
         self.assertIn('const draftKeyOf = (id, blank) => "draft." + (blank ? "blank" : id);', self.js)
         self.assertIn("const draftKey = () => draftKeyOf(chatId, !messages.length);", self.js)
-        show = self.body("showChat")
+        show = self.body("showChat", self.ui)
         self.assertIn("if (c.id !== chatId) saveDraft();", show)
         self.assertIn("loadDraft();", show)
         self.assertIn('addEventListener("input", () => { autosize(); saveDraft(); });', self.js)
         self.assertIn("store.set(key, \"\");", self.body("send"))      # the key is taken before the message lands
-        self.assertNotIn("if (db) writeChat(chat);", self.body("openHistory"))
-        self.assertIn("const blank = chats.find((c) => !c.messages.length);", self.body("startChat"))
-        self.assertIn("loadDraft();", self.body("openHistory"))          # the list loads it once the store answers
+        self.assertIn("const blank = chats.find((c) => !c.messages.length);", self.body("startChat", self.ui))
+        self.assertIn("loadDraft();", self.body("openChats", self.ui))   # the list loads it once the store answers
 
     def test_the_thinking_block_follows_only_if_you_were_at_its_bottom(self):
         # the thinking body is its own scroll container (.st-collapse__body.thinking, max-height 420px in

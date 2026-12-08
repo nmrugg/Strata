@@ -1434,11 +1434,13 @@ async function send(payload) {
   if (panel) return;                                  // something is open above (an edit): finish it first
   if (busy) { park(p, own); return; }
   clearUndo();
+  const key = draftKey();                            // taken BEFORE the message lands: a blank chat is keyed differently, and after the push it would not be
   messages.push({role: "user", text: p.text, images: p.images, files: p.files, time: Date.now()});
   if (own) {
     attachments = [];
     renderAttachments();
     $("input").value = "";
+    store.set(key, "");                              // the text is in the conversation now; the draft is spent
     autosize();
   }
   return generateReply();
@@ -1576,7 +1578,15 @@ $("input").addEventListener("keydown", (e) => {
   if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); }
 });
 function autosize() { const t = $("input"); t.style.height = "auto"; t.style.height = `${Math.min(t.scrollHeight, innerHeight * 0.4)}px`; }
-$("input").addEventListener("input", autosize);
+// PORT (fork, todo #per-chat-drafts): the composer keeps what you typed - per conversation across a switch,
+// and across a reload.  A chat with no messages is keyed "blank" rather than by its id: blank chats are
+// never written to the store and a fresh id is invented on every load, so persisting them just to stabilise
+// the id would fill the list with empty rows.
+const draftKeyOf = (id, blank) => "draft." + (blank ? "blank" : id);
+const draftKey = () => draftKeyOf(chatId, !messages.length);
+function saveDraft() { store.set(draftKey(), $("input").value); }
+function loadDraft() { const t = store.get(draftKey(), ""); if ($("input").value !== t) { $("input").value = t; autosize(); } }
+$("input").addEventListener("input", () => { autosize(); saveDraft(); });
 
 // one chat, as before: New chat clears it, with an Undo (with the saved-chats list on, its own New chat button does this job)
 $("new-btn").onclick = () => {
