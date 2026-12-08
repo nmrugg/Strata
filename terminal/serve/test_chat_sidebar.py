@@ -26,6 +26,7 @@ class ChatSidebar(unittest.TestCase):
         self.html = (web / "index.html").read_text(encoding="utf-8")
         self.js = (web / "app.js").read_text(encoding="utf-8")
         self.preview = (web / "preview.js").read_text(encoding="utf-8")
+        self.store = (web / "chatstore.js").read_text(encoding="utf-8")
         # upstream split the page into modules. Most of these checks are about the page, not about one file,
         # so they read the whole thing; self.js stays for the few that are specifically about app.js.
         self.page = "".join((web / f).read_text(encoding="utf-8") for f in
@@ -739,21 +740,21 @@ console.log(JSON.stringify(bad));
 
     def test_the_read_takes_the_result_from_the_request(self):
         # oncomplete is the transaction's event, and the store has no result: reading there gives nothing
-        read = self.body("openChats", self.ui)
+        read = self.body("all", self.store)      # PORT: upstream moved the read into chatstore.js
         self.assertIn("req.onsuccess", read)
         self.assertIn("req.transaction.onabort", read)                 # an aborted read fires abort, not error
         self.assertNotIn("store.result", read)
         self.assertNotIn(".oncomplete", read)
 
     def test_the_store_is_opened_at_start_and_memory_only_still_works(self):
-        open_db = self.body("openChats", self.ui)
+        open_db = self.body("open", self.store)   # PORT: upstream moved the open into chatstore.js
         self.assertIn("catch (e) { resolve(null); return; }", open_db)    # private mode: memory only
         self.assertIn("r.onblocked = () => resolve(null)", open_db)       # another tab holds an older version
         # a database already at version 1 does not run onupgradeneeded, so the store may not be there
         self.assertIn('objectStoreNames.contains("chats") ? r.result : null', open_db)
-        self.assertIn("openHistory(false).then(renderChat);", self.js)   # start-up, not behind a switch - and the
+        self.assertIn("await chatStore.start();", self.body("openChats", self.ui))   # start-up, not behind a switch the
                                                                         # list is drawn when the read comes back
-        self.assertIn("if (!db) warnStorage(", self.body("openHistory"))  # private mode: in memory, and it says so
+        self.assertIn('if (!db) problem("memory");', self.body("start", self.store))   # private mode: memory, and it says so
 
     def test_a_write_the_browser_refuses_still_shows_the_change(self):
         for name in ("putChat", "dropChat"):
@@ -842,7 +843,7 @@ class NothingGoesToTheServer(unittest.TestCase):
     def test_the_page_and_its_script_are_served(self):
         code, body = self.get("/web/app.js")
         self.assertEqual(code, 200)
-        self.assertIn("indexedDB.open(\"strata\", 1)", body)              # the script that keeps the list
+        self.assertIn('idb.open("strata", 1)', body)                       # the script that keeps the list
 
     def test_there_is_no_chat_history_endpoint(self):
         for path in ("/chats", "/api/chats", "/history", "/api/history"):
