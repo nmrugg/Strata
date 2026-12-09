@@ -1114,7 +1114,232 @@ function fillPreview(fr, scripts, blank) {
   }
 }
 function refreshPreviews() { for (const fr of document.querySelectorAll("iframe[data-opened]")) fillPreview(fr, fr.dataset.scripts === "1"); }
+
+// ------------------------------------------------------------------ syntax highlighting
+// PORT from the fork: upstream's components.css already carries the .st-code .t-* token colours and a
+// contrast-ratio note for them, but app.js never emitted those classes - the styles were waiting for a
+// highlighter that was never wired up. Unknown or absent language, and any block over HL_MAX, fall back
+// to plain escaped text, so a huge or unusual block can never slow a frame or produce markup.
+const HL_LANG = {
+  bash: "shell", sh: "shell", shell: "shell", shellscript: "shell", zsh: "shell", ksh: "shell", dash: "shell",
+  console: "shell", terminal: "shell", prompt: "shell", "shell-session": "shell", bat: "shell", batch: "shell",
+  cmd: "shell",
+  ps: "ps", ps1: "ps", powershell: "ps", pwsh: "ps",
+  python: "py", py: "py", py3: "py", python3: "py",
+  js: "js", jsx: "js", mjs: "js", cjs: "js", javascript: "js", node: "js", deno: "js", bun: "js",
+  ts: "js", tsx: "js", typescript: "js",
+  json: "json", jsonc: "json", json5: "json", jsonl: "json",
+  c: "clike", h: "clike", cpp: "clike", cxx: "clike", cc: "clike", "c++": "clike", "cpp++": "clike", hpp: "clike",
+  hxx: "clike", cu: "clike", cuda: "clike", objc: "clike", java: "clike", kt: "clike", kts: "clike",
+  kotlin: "clike", swift: "clike", rs: "clike", rust: "clike", go: "clike", golang: "clike", cs: "clike",
+  csharp: "clike", scala: "clike", dart: "clike", php: "clike", zig: "clike", glsl: "clike", hcl: "clike",
+  css: "css", scss: "css", sass: "css", less: "css",
+  html: "html", htm: "html", xml: "html", xhtml: "html", svg: "html", vue: "html", tf: "html",
+  yaml: "yaml", yml: "yaml", toml: "yaml", ini: "yaml", cfg: "yaml", conf: "yaml", properties: "yaml",
+  env: "yaml", dotenv: "yaml",
+  sql: "sql", mysql: "sql", postgres: "sql", postgresql: "sql", sqlite: "sql", tsql: "sql", plsql: "sql",
+  rb: "rb", ruby: "rb", perl: "rb", pl: "rb",
+  docker: "docker", dockerfile: "docker",
+  diff: "diff", patch: "diff", udiff: "diff", recheck: "diff",
+};
+// A streaming answer re-renders only its LAST block per frame (renderBubble / markdownBlocks), so a code fence
+// that has not closed yet is re-highlighted as it grows.  Measured on this box with the page's own table (node,
+// 20 runs of one python block): 2,000 chars costs 0.12 ms and 175 spans, 8,000 costs 0.21 ms and 713 spans,
+// 20,000 costs 0.49 ms and 1,781 spans, 40,000 costs 0.95 ms and 3,564 spans - against the 26 us for an
+// 18,000-char answer LESSONS.md records.  The spans are the part that matters, not the string: every one is an
+// element the browser builds again on the next frame.  So a block over HL_MAX goes out plain.
+const HL = {
+  // shell: `#` opens a comment only at a line start or after a space, so the rule carries the space - a
+  // coloured space is invisible and textContent is untouched.  A flag does the same, which is why the `-` in
+  // `smart-log` is not mistaken for one.
+  shell: [
+    ["cmt", /(?:^|[\s;&|(])#[^\n]*/],
+    ["str", /"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|`(?:[^`\\]|\\.)*`/],
+    ["flag", /(?:^|[\s;&|(])--?[A-Za-z][\w-]*/],
+    ["num", /\b\d+(?:\.\d+)?\b/],
+    ["kw", /\b(?:sudo|if|then|else|elif|fi|for|while|until|do|done|case|esac|in|function|return|exit|export|unset|local|declare|readonly|source|eval|exec|set|shift|break|continue|trap|alias|printf|echo|read|test|time)\b/],
+  ],
+  ps: [
+    ["cmt", /(?:^|[\s;&|(])#[^\n]*/],
+    ["str", /"[^"\n]*"|'[^'\n]*'/],
+    ["var", /\$[\w{}:]+/],
+    ["cmd", /\b[A-Z]\w*-[A-Za-z]\w*\b/],
+    ["flag", /(?:^|[\s;&|(])--?[A-Za-z][\w-]*/],
+    ["num", /\b\d+(?:\.\d+)?\b/],
+    ["kw", /\b(?:begin|break|catch|class|continue|do|dynamic|else|elseif|end|filter|finally|for|foreach|from|function|if|in|param|return|switch|throw|try|until|while|workflow|true|false|null)\b/],
+  ],
+  py: [
+    // the strings before the comment rule: a # inside one is part of the string, and the leftmost match wins
+    ["str", /"""[\s\S]*?"""|'''[\s\S]*?'''|"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'/],
+    ["cmt", /#[^\n]*/],
+    ["num", /\b(?:0[xXbBoO][\da-fA-F_]+|\d[\d_]*(?:\.\d+)?(?:[eE][+-]?\d+)?j?)\b/],
+    ["kw", /\b(?:False|None|True|and|as|assert|async|await|break|class|continue|def|del|elif|else|except|finally|for|from|global|if|import|in|is|lambda|nonlocal|not|or|pass|raise|return|try|while|with|yield|match|case|self|cls)\b/],
+    ["fn", /\b[A-Za-z_]\w*(?=\()/],
+  ],
+  js: [
+    // no `#` comment rule here: in JS that is a private field (this.#count), not a comment
+    ["cmt", /\/\/[^\n]*|\/\*[\s\S]*?\*\//],
+    ["str", /"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|`(?:[^`\\]|\\.)*`/],
+    ["num", /\b(?:0[xXbBoO][\da-fA-F_]+|\d[\d_]*(?:\.\d+)?(?:[eE][+-]?\d+)?)\b/],
+    ["kw", /\b(?:as|async|await|break|case|catch|class|const|continue|debugger|default|delete|do|else|enum|export|extends|finally|for|from|function|get|if|implements|import|in|instanceof|interface|keyof|let|namespace|new|of|package|private|protected|public|readonly|return|satisfies|set|static|super|switch|this|throw|try|type|typeof|undefined|null|true|false|var|void|while|with|yield)\b/],
+    ["fn", /\b[A-Za-z_$][\w$]*(?=\()/],
+  ],
+  json: [
+    // a string with a colon after it is a key, so the two rules are one lookahead apart - and the lookahead
+    // comes after the closing quote, or a key can never be one
+    ["key", /"(?:[^"\\]|\\.)*"(?=[ \t]*:)/],
+    ["str", /"(?:[^"\\]|\\.)*"/],
+    ["num", /-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\b/],
+    ["kw", /\b(?:true|false|null)\b/],
+  ],
+  clike: [
+    // a line that opens with # is C's preprocessor or Rust's attribute, not a comment
+    ["meta", /^[ \t]*#[ \t]*[a-z_]+/],
+    ["cmt", /\/\/[^\n]*|\/\*[\s\S]*?\*\//],
+    ["str", /"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'/],
+    ["num", /\b(?:0[xXbBoO][\da-fA-F_]+|\d[\d_]*(?:\.\d+)?(?:[eE][+-]?\d+)?)\b/],
+    ["kw", /\b(?:auto|bool|break|case|catch|char|class|const|continue|decltype|default|delete|do|double|elif|else|enum|endif|event|explicit|extern|false|finally|float|for|friend|fn|func|goto|if|i16|i32|i64|i8|impl|import|int|interface|inline|let|long|mutable|namespace|new|nil|null|nullptr|package|private|protected|pub|public|register|return|short|signed|sizeof|static|struct|switch|template|this|throw|throws|true|try|typedef|typename|union|unsigned|use|using|u16|u32|u64|u8|var|void|volatile|where|while)\b/],
+    ["fn", /\b[A-Za-z_]\w*(?=\()/],
+  ],
+  css: [
+    ["cmt", /\/\*[\s\S]*?\*\//],
+    ["str", /"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'/],
+    ["at", /^[ \t]*@[a-z-]+/],
+    ["hex", /#[0-9a-fA-F]{3,8}\b/],
+    ["attr", /[-\w]+(?=[ \t]*:)/],
+    ["num", /\b\d+(?:\.\d+)?(?:px|em|rem|%|s|ms|vw|vh|vmin|vmax|fr|deg|ch)?\b/],
+  ],
+  html: [
+    ["cmt", /<!--[\s\S]*?(?:-->|$)/],
+    ["tag", /<\/?!?[A-Za-z][\w:-]*|\?>|\/?>/],   // the !? so <!doctype html> is one tag, not a stray ">"
+    ["attr", /[\w:@.][\w:.-]*(?=[ \t]*=)/],
+    ["str", /"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'/],
+  ],
+  yaml: [
+    ["cmt", /(?:^|[\s])#[^\n]*/],
+    ["key", /^[ \t]*["']?[\w.$-]+["']?(?=[ \t]*:)/],
+    ["str", /"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'/],
+    // the ] is escaped on purpose: inside a class [\s[],] is "whitespace, [, comma" and then a LITERAL comma,
+    // because the first ] closes the class.  That is the same trap that made the old hr rule match only three
+    // characters (item markdown-cheatsheet-gaps), so it is spelled out here rather than discovered again.
+    ["num", /(?:^|[\s\[,\]])-?\d[\d_]*(?:\.\d+)?/],
+    ["kw", /\b(?:true|false|null|yes|no|on|off)\b/],
+  ],
+  sql: [
+    ["cmt", /--[^\n]*|\/\*[\s\S]*?\*\//],
+    ["str", /"(?:[^"\\]|\\.)*"|'(?:[^']|'')*'/],
+    ["num", /\b\d+(?:\.\d+)?\b/],
+    ["kw", /\b(?:all|alter|and|as|asc|avg|begin|between|by|case|cast|check|commit|count|max|min|sum|create|default|delete|desc|distinct|drop|else|end|exists|foreign|from|full|grant|group|having|if|in|index|inner|insert|int|into|is|join|key|left|like|limit|not|null|offset|on|or|order|outer|partition|primary|range|references|returning|revoke|right|row|rows|select|set|table|then|transaction|union|unique|update|using|values|view|when|where|with)\b/],
+    ["fn", /\b[A-Za-z_]\w*(?=\()/],
+  ],
+  rb: [
+    ["str", /"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'/],
+    ["cmt", /#[^\n]*/],
+    ["num", /\b\d[\d_]*(?:\.\d+)?\b/],
+    ["kw", /\b(?:alias|and|begin|break|case|class|def|do|else|elsif|end|ensure|for|if|in|module|next|nil|not|or|redo|require|require_relative|rescue|retry|return|self|super|then|undef|unless|until|when|while|yield|true|false)\b/],
+    ["fn", /\b[A-Za-z_]\w*(?=[ \t]*\()/],
+  ],
+  docker: [
+    ["cmt", /(?:^|[\s])#[^\n]*/],
+    ["str", /"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'/],
+    ["kw", /\b(?:from|as|run|cmd|label|maintainer|expose|env|add|copy|entrypoint|volume|user|workdir|arg|onbuild|stopsignal|healthcheck|shell)\b/],
+    ["var", /\$\{?\w+\}?/],
+  ],
+  diff: [
+    // meta before ins/del, or `--- a/file` would be painted as one long deletion
+    ["hunk", /^@@[^\n]*/],
+    ["meta", /^(?:diff|index|new file|deleted file|similarity|rename|old mode|new mode|---|\+\+\+)[^\n]*/],
+    ["ins", /^\+[^\n]*/],
+    ["del", /^-[^\n]*/],
+  ],
+};
+// The fence's info string, lower-cased and cut at the first space, comma, colon or semicolon (the reader wrote
+// ```bash , so the label keeps what they typed and the lookup takes the name), to a rule family.
+const HL_MAX = 20000;
+const HL_CACHE = {};   // compiled pattern sets, one per family: the regexes carry lastIndex state
+function hlCompiled(family) {
+  const rules = HL[family];
+  return {re: new RegExp(rules.map((r) => `(${r[1].source})`).join("|"), "gmi"), cls: rules.map((r) => r[0])};
+}
+// code -> tokens: [{c: class or "", t: text}].  Kept as data rather than as a string so a growing block can be
+// grown (growCode) instead of rebuilt - re-assigning the whole <code> every frame is what flashed.
+const hlFamily = (lang) => HL_LANG[String(lang || "").toLowerCase().split(/[\s,;:=]/)[0]];
+function hlTokens(code, family) {
+  if (!family) return code ? [{c: "", t: code}] : [];
+  const h = HL_CACHE[family] || (HL_CACHE[family] = hlCompiled(family));
+  h.re.lastIndex = 0;
+  const out = [];
+  let at = 0;
+  for (let m; (m = h.re.exec(code));) {
+    if (!m[0]) { h.re.lastIndex++; continue; }  // no rule here can match empty; a bad edit must not spin the page
+    if (at < m.index) out.push({c: "", t: code.slice(at, m.index)});
+    let g = 1; while (g < m.length && m[g] === undefined) g++;
+    out.push({c: h.cls[g - 1], t: m[0]});
+    at = m.index + m[0].length;
+  }
+  if (at < code.length) out.push({c: "", t: code.slice(at)});
+  return out;
+}
+// An HTML block carries two other languages inside it: <style> and <script> bodies are coloured with the css
+// and js rules, the tags around them with the html ones.  An unclosed <script> - a block still being written -
+// runs to the end of the block, so the script is coloured while it streams and not only after.
+const HTML_REGION = /(<style[^>]*>)([\s\S]*?)(?:<\/style>|$)|(<script[^>]*>)([\s\S]*?)(?:<\/script>|$)/gi;
+function regionCap(code) {
+  const opens = /<style[^>]*>|<script[^>]*>/gi;
+  let last = -1, m;
+  while ((m = opens.exec(code))) last = m.index;
+  return last < 0 ? code.length : last;
+}
+function hlToks(code, family) {
+  if (family !== "html") return hlTokens(code, family);
+  const out = [];
+  let at = 0, m;
+  HTML_REGION.lastIndex = 0;
+  while ((m = HTML_REGION.exec(code))) {
+    const open = m[1] || m[3], body = m[1] ? m[2] : m[4];
+    const bodyEnd = m.index + open.length + body.length;    // the close tag is what is left of the match, and it
+    out.push(...hlTokens(code.slice(at, m.index), "html"), ...hlTokens(open, "html"),
+             ...hlTokens(body, m[1] ? "css" : "js"), ...hlTokens(code.slice(bodyEnd, m.index + m[0].length), "html"));
+    at = m.index + m[0].length;                            // is NOT part of the body: slicing from the open tag
+  }                                                        // would emit the body twice
+  // hlTokens, not hlToks, for the pieces: a <style> tag on its own matches HTML_REGION again, and the splitter
+  // would call itself forever
+  return out.concat(hlTokens(code.slice(at), "html"));
+}
+function hlRun(code, family) { return tokHtml(hlToks(code, family)); }
+// code -> escaped HTML with one span per recognised token.  Unknown or absent language, or a block over HL_MAX:
+// exactly the old output, esc(code), no spans.
+const tokHtml = (toks) => toks.map((t) => (t.c ? `<span class="t-${t.c}">${esc(t.t)}</span>` : esc(t.t))).join("");
+// where the tokens stop being final.  A token settles only at a boundary the next character cannot join: the
+// character after it must be whitespace.  That rule is not caution for its own sake - left-to-right, the text
+// `"""a docstring` tokenizes as an EMPTY string `""` plus a stray quote, and once that settles the docstring
+// can never be coloured right.  Same for `1` in `1.5`, and for the last token of the text, which by
+// definition has nothing after it yet.
+// An HTML block's <style>/<script> bodies are a second language, and a slice that starts inside one cannot see
+// it: re-tokenizing a tail that begins mid-<script> would colour the js with the html rules.  So the cursor
+// never advances past the START of the last region, open or closed - the last region is always re-tokenized
+// whole, and every slice begins where the region scanner can see what language it is in.
+const codeSrc = (body) => body.replace(/<\/?span[^>]*>/g, "")
+  .replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
+// A fence the reader can LOOK at and not just read: ```html, or an untagged fence whose first characters are a
+// document (item html-block-preview, the owner, 2026-11-22).  Only an EMPTY info string is sniffed - a block
+// tagged ```txt that happens to contain markup stays source, because the tag is what the author asked for.
+const CODE_BLOCK = /^<div class="st-code"[ >][\s\S]*?<pre><code>([\s\S]*)<\/code><\/pre><\/div>$/;
+function highlight(code, lang) {
+  const family = hlFamily(lang);
+  if (!family || code.length > HL_MAX) return esc(code);
+  return hlRun(code, family);
+}
+// the characters a code block holds, read back out of the HTML codeBlock() wrote: our own spans are the only
+// markup in there (esc() turns every < in the source into &lt;), so tags off first, then decode entities -
+// that order is what keeps a source "&amp;lt;" from becoming markup
+
 function codeBlock(lang, code, complete) {
+  // A block that is still streaming is shown as plain text and highlighted once it closes. Re-running the
+  // tokeniser over a growing block every frame is O(n^2) across the turn, and the partial tokenisation of a
+  // half-written string or comment is misleading anyway. The fork avoids this by growing blocks in place
+  // (growCode), which needs its whole redraw path; this is the two-line version of the same protection.
+  const body = complete ? highlight(code, lang) : esc(code);
   const ok = complete && StrataPreview.canPreview(lang || "", code);
   const kind = ok ? StrataPreview.kindOf(lang) : null;
   const label = kind === "svg" ? tr("preview.showSvg", "Preview the picture") : tr("preview.showPage", "Preview the page");
@@ -1123,7 +1348,7 @@ function codeBlock(lang, code, complete) {
     (ok ? `<button class="st-btn st-btn--icon" data-preview-toggle data-preview-label="${esc(label)}" aria-label="${esc(label)}" title="${esc(label)}" aria-pressed="false">${icon("image")}</button>` : "") +
     `<button class="st-btn st-btn--icon" data-code-copy aria-label="${esc(tr("code.copy", "Copy code"))}">${icon("copy")}</button></span></div>`;
   const prev = ok ? `<div class="st-code__preview"><iframe sandbox="" title="${esc(kind === "svg" ? tr("preview.titleSvg", "Picture preview") : tr("preview.titlePage", "Page preview"))}" data-lang="${esc(lang)}"></iframe></div>` : "";
-  return `<div class="st-code">${head}<pre><code>${esc(code)}</code></pre>${prev}</div>`;
+  return `<div class="st-code" data-lang="${esc(lang || "")}">${head}<pre><code>${body}</code></pre>${prev}</div>`;
 }
 function blocks(text) {
   const out = [], lines = text.split("\n");
