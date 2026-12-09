@@ -1246,7 +1246,7 @@ function msgEl(m, i) {
     meta.textContent = `${tr("chat.you", "You")} · ${timeStr(m.time)}`;
     el.appendChild(meta);
   } else {
-    el.innerHTML = `<details class="st-collapse think" hidden><summary>${icon("thinking", "st-icon st-icon--sm")}<span class="think-title"></span>` +
+    el.innerHTML = `<details class="st-collapse think" hidden><summary>${icon("thinking", "st-icon st-icon--sm")}<span class="think-title"></span><span class="think-preview muted"></span>` +
       `${icon("chevron", "st-icon st-icon--sm st-chev")}</summary><div class="st-collapse__body thinking"></div></details>` +
       `<div class="st-bubble"></div><div class="msg-error" hidden></div><div class="st-msg__meta"><span class="meta-text"></span>` +
       `<button class="st-btn st-btn--secondary msg-finish" type="button" data-msg-finish hidden ` +
@@ -1347,6 +1347,9 @@ function onTool(m, x) {
 }
 // Did this turn fail? Kept as a predicate so the error block, the retry button and the row's own state all
 // agree on one answer (PORT from the fork, todo #error-not-replace-chat).
+// PORT (fork): a collapsed thinking block shows one line of what was thought, so you can tell whether it is
+// worth opening without opening it. CSS hides it the moment the block is open.
+const thinkPreview = (t) => t.replace(/\s+/g, " ").trim().slice(0, 200);
 function turnFailed(m) { return !!m.error; }
 function syncError(el, m) {
   const box = el.querySelector(".msg-error");
@@ -1361,6 +1364,8 @@ function updateAssistant(el, m, streaming) {
     const thinkingNow = streaming && !m.text && !m.fromThinking;   // finishing a stopped reply thinks no further (#5508)
     el.querySelector(".think-title").textContent = thinkingNow ? tr("think.now", "Thinking…") :
       m.thinkSecs != null ? tr("think.for", "Thought for {s} s", {s: fmt(m.thinkSecs, 1)}) : tr("think.done", "Thoughts");
+    const preview = el.querySelector(".think-preview");
+    if (preview) { const pv = thinkPreview(m.reasoning); if (preview.textContent !== pv) preview.textContent = pv; }
     const body = el.querySelector(".thinking");
     if (det.open || thinkingNow) {
       // PORT (fork, item thinking-follow): the chat follows the answer only when you are at the bottom of it;

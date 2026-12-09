@@ -189,6 +189,10 @@ main { flex: 1; min-height: 0; display: flex; }
 .mcp-server__tools { display: flex; flex-wrap: wrap; gap: 6px; }
 /* PORT (fork): the chips and the server switch are controls, not labels - a disabled tool stays legible but
    reads as off, and the note under a switched-off server has no margin of its own. */
+/* PORT (fork): the one-line preview of a collapsed thinking block, and it goes away once the block is open. */
+.st-collapse.think .think-preview { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis;
+                                     white-space: nowrap; font-size: var(--st-fs-xs); font-weight: 400; }
+.st-collapse.think[open] .think-preview { display: none; }
 .mcp-tool { cursor: pointer; }
 .mcp-tool.off { opacity: .55; text-decoration: line-through; }
 .mcp-note { margin: 0; }
