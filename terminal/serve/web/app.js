@@ -195,7 +195,7 @@ async function loadHealth() {
 // second later. Blue for loading: the engine is producing no tokens, which is what that colour already means
 // (LESSONS.md: one colour per state).
 function healthPill() {
-  if (health.down) { setPill("reading", tr("pill.connecting", "Connecting to the server")); return true; }
+  if (health.down) { setPill("reading", tr("pill.connecting", "Connecting…")); return true; }
   if (health.loading) { setPill("reading", tr("pill.loadingModel", "Loading the model")); return true; }
   if (health.load_error) { setPill("queued", tr("pill.loadFailed", "The model did not start")); return true; }
   return false;
@@ -249,6 +249,10 @@ function setMetric(key, value, unit, sub, why) {
 }
 
 let lastMetrics = null, metricsFailures = 0, keyWarned = false, mcpTick = 0;
+// PORT (fork, todo #edit-posts): the running request's live figures from the poll (prompt_tokens, generated).
+// Between MCP rounds the server reports them as null, and a message's context would collapse to ~0 in those
+// windows - so the last known value is held, and noteLive() accumulates the output across rounds.
+let lastLive = null;
 let metricsEpoch = 0;
 // PORT (fork, todo #metrics-lite): /metrics is ~7 KB and the Chat tab shows none of it but the header pill,
 // which reads about 256 bytes of it. Upstream asked for the whole answer once a second whatever the tab and
@@ -329,6 +333,9 @@ async function poll() {
       // tab read /health once when it opened, so without this it keeps sending the old model's name and keeps
       // refusing a pasted picture because health.images says the old server had no encoder.
       if (wasDown) loadHealth();
+      if (m.live) lastLive = Object.assign({}, lastLive, Object.fromEntries(
+        Object.entries(m.live).filter(([, v]) => v != null)));
+      noteLive();                                    // accumulate the turn's output across MCP rounds
       // a lite answer carries no sparklines, request table or cache: paint what it does carry, and merge it
       // into the last full answer so switching to the Monitor paints at once rather than a poll later
       if (m.lite) { lastMetrics = {...(lastMetrics || {}), ...m}; renderLite(m); }
@@ -1670,6 +1677,7 @@ function msgEl(m, i) {
     el.appendChild(meta);
   } else {
     el.innerHTML = `<div class="st-bubble"></div><div class="msg-error" hidden></div><div class="st-msg__meta"><span class="meta-text"></span>` +
+      `<span class="ctx-pct" hidden></span>` +
       `<button class="st-btn st-btn--secondary msg-finish" type="button" data-msg-finish hidden ` +
       `title="${esc(tr("chat.finishFromThinkingTitle", "Write an answer from what the model worked out before you stopped it. It doesn't think any further."))}">` +
       `${esc(tr("chat.finishFromThinking", "Answer from this thinking"))}</button>` +
@@ -1870,8 +1878,64 @@ function syncError(el, m) {
   box.hidden = !turnFailed(m);
   if (!box.hidden && box.textContent !== m.error) box.textContent = m.error;
 }
+// The context fill of a FINISHED turn (todo #context-percent): the stream's usage chunk (prompt + completion)
+// over the engine's window, with a hover breakdown naming the cached prefix - "54% full" is far more
+// actionable when you can see that 40 points of it was a reused prefix. Null until a turn has usage, or when
+// the engine has not reported a window size (health.max_context is 0 before /health answers).
+function ctxInfo(m) {
+  const u = m.usage, max = health.max_context || 0;
+  if (!u || !max) return null;
+  const prompt = u.prompt_tokens || 0, out = u.completion_tokens || 0;
+  const cached = (u.prompt_tokens_details && u.prompt_tokens_details.cached_tokens) || 0;
+  const used = prompt + out, pct = used / max * 100, cachedPct = prompt ? cached / prompt * 100 : 0;
+  // thinking and tool tokens are not in the OpenAI usage chunk, so they are estimates (~4 chars/token);
+  // prompt / output / cached are exact.
+  const think = Math.round((m.reasoning || "").length / 4);
+  const toolRes = Math.round((m.tools || []).reduce((acc, t) =>
+    acc + (t.result || "").length + JSON.stringify(t.arguments || {}).length, 0) / 4);
+  const tip = `Context: ${fmt(used)} of ${fmt(max)} tokens (${fmt(pct, 1)}%)` +
+              `\nPrompt read: ${fmt(prompt)} tokens` +
+              (cached && prompt ? `, ${fmt(cached)} (${fmt(cachedPct, 1)}%) reused from the cache` : "") +
+              `\nGenerated: ${fmt(out)} tokens (thinking + answer)` +
+              (think ? `\nThinking: ~${fmt(think)} tokens (estimate)` : "") +
+              (toolRes ? `\nTool calls: ~${fmt(toolRes)} tokens of arguments + results (estimate)` : "");
+  return {pct: fmt(pct, 1), tip};
+}
+// A live estimate of a streaming turn's meta: tokens / rate / context refresh about once a second as the
+// answer arrives. These ARE estimates (characters over 4); the exact figures come from the usage chunk when
+// the turn ends (ctxInfo), and replace them.
+function liveMeta(m) {
+  if (!(m.reasoning || "").length && !(m.text || "").length && !(m.tools || []).length) return "";
+  // cumulative output for the WHOLE turn: the poll's `generated` counts the current round only and resets when
+  // a new round starts after a tool call, so noteLive accumulates it onto m._gen.
+  const chars = (m.text || "").length + (m.reasoning || "").length;
+  const gen = (m._gen != null) ? m._gen : Math.round(chars / 4);
+  const secs = m._firstTok ? (Date.now() - m._firstTok) / 1000 : 0;   // generation time, not the prompt read
+  const rate = secs > 0.5 ? ` · ${fmt(gen / secs, 1)} tok/s` : "";
+  const ran = (m.tools || []).length;             // count a call as soon as it starts, not when it finishes
+  const calls = ran ? ` · ${ran} tool call${ran > 1 ? "s" : ""}` : "";
+  let ctx = " (" + tr("chat.ctxUnknown", "– context") + ")";
+  if (health.max_context) {
+    const used = ((lastLive && lastLive.prompt_tokens) || 0) + gen;
+    const pct = Math.round(used / health.max_context * 100);
+    if (pct > 0) ctx = ` (~${pct}% context)`;
+  }
+  return `${tr("chat.tokens", {one: "{n} token", other: "{n} tokens"}, {n: fmt(gen), count: gen})}${rate}${calls}${ctx}`;
+}
+// `generated` counts the current round only and drops when a new round starts, so add its growth and reset the
+// round baseline when it falls. Without this the streaming count went "back to 0" at every tool round.
+function noteLive() {
+  if (!busy || !lastLive || lastLive.generated == null) return;
+  const m = busy.msg, g = lastLive.generated;
+  if (m._roundGen == null) { m._roundGen = g; m._gen = g; }
+  else if (g >= m._roundGen) { m._gen += g - m._roundGen; m._roundGen = g; }   // same round, more output
+  else { m._gen += g; m._roundGen = g; }                                       // new round: generated reset
+}
 function updateAssistant(el, m, streaming) {
   const bubble = el.querySelector(".st-bubble");
+  // the row is marked while its turn streams, so a rebuild cannot hide the reader's selection or the live
+  // figures; and (once the fork's inline editing is back) its Edit button is hidden by CSS while streaming.
+  if (streaming) el.classList.add("streaming"); else el.classList.remove("streaming");
   // PORT (fork, todo #error-not-replace-chat): the reason a turn failed is a block under the bubble, not a
   // replacement for it. Upstream overwrote the bubble with the error, which threw away the thinking, the tool
   // calls and the half-written answer - the very things you want when something went wrong - and left nothing
@@ -1916,7 +1980,21 @@ function updateAssistant(el, m, streaming) {
   // visible during a turn so the live figures have somewhere to go (PORT from the fork, #no-placeholder).
   bubble.hidden = !hasOutput;
   el.querySelector(".st-msg__meta").hidden = false;
-  el.querySelector(".meta-text").textContent = m.meta || (streaming ? "" : m.stopped ? tr("chat.stopped", "Stopped") : "");
+  // live meta while streaming (throttled to about a second: the estimate walks the history), the exact
+  // figures when it ends
+  if (streaming) {
+    if (!m._metaAt || Date.now() - m._metaAt > 1000) {
+      m._metaAt = Date.now();
+      el.querySelector(".meta-text").textContent = liveMeta(m);
+    }
+  } else el.querySelector(".meta-text").textContent =
+      m.meta || (m.stopped ? tr("chat.stopped", "Stopped") : "");
+  // the "(NN% context)" span: only once the turn has usage and the window is known, so it is absent while a
+  // turn streams and on a stopped turn that never got a usage chunk. updateAssistant runs on reload too, so a
+  // saved m.usage brings it back.
+  const ctxEl = el.querySelector(".ctx-pct"), ci = ctxInfo(m);
+  if (ci) { ctxEl.hidden = false; ctxEl.textContent = `(${ci.pct}% context)`; ctxEl.title = ci.tip; }
+  else { ctxEl.hidden = true; ctxEl.textContent = ""; ctxEl.title = ""; }
   el.querySelector("[data-msg-copy]").hidden = streaming || !m.text;
   const finish = el.querySelector("[data-msg-finish]");
   if (finish) finish.hidden = streaming || !canFinishFromThinking(m);
@@ -2253,6 +2331,7 @@ async function generateReply(opts = {}) {
   // the turn carries the chat it belongs to; the row is looked up every frame rather than captured once,
   // because switching chats (or any renderChat) destroys the element this was painting into
   const turn = {controller, msg: m, cut: false, cutAfterTool: false, chatId, chat};
+  m.turnStart = Date.now();
   turns.push(turn);
   busy = turn;
   setBusy(true);
@@ -2350,6 +2429,7 @@ async function generateReply(opts = {}) {
           // PORT (fork, item crash-recovers-last-turn): the first token is a milestone worth writing down: from
           // here the record carries what the model has actually said, not just the question.
           if (!firstAt) firstAt = performance.now();
+          if (!m._firstTok) m._firstTok = Date.now();   // the tok/s clock starts at the first token, not at send
           if (!thinkStart) thinkStart = performance.now();
           if (m._thinkAt == null) m._thinkAt = performance.now();   // #think-per-round: this run began here
           if (lastTool && m.reasoning && lastTool.rat === m.reasoning.length) m.reasoning += "\n\n";
@@ -2367,7 +2447,8 @@ async function generateReply(opts = {}) {
           milestone();          // once, at the first text: the record now has what the model actually said
         }
         if (d.content) {
-          if (!firstAt) { firstAt = performance.now(); saveChat(turn.chat); }
+          if (!firstAt) firstAt = performance.now();
+          if (!m._firstTok) m._firstTok = Date.now();
           if (thinkStart && m.thinkSecs == null) m.thinkSecs = (performance.now() - thinkStart) / 1000;
           if (lastTool && m.text && lastTool.at === m.text.length) m.text += "\n\n";
           m.text += d.content;
@@ -2388,6 +2469,7 @@ async function generateReply(opts = {}) {
   //                                     chat by now, or be null because this one already ended
   if (cut) m.interrupted = true;
   if (thinkStart && m.thinkSecs == null) m.thinkSecs = (performance.now() - thinkStart) / 1000;
+  if (usage) m.usage = usage;         // kept on the message (and so in the record) so the fill survives a reload
   const n = usage ? usage.completion_tokens : null;
   const ended = cut ? tr("chat.interruptedLower", "interrupted") : tr("chat.stoppedLower", "stopped");
   if (n && firstAt) {
@@ -2395,7 +2477,16 @@ async function generateReply(opts = {}) {
     m.meta = tr("chat.tokens", {one: "{n} token", other: "{n} tokens"}, {n: fmt(n), count: n}) + (secs > 0.25 ? ` · ${fmt(n / secs, 1)} tok/s` : "") + (m.stopped ? ` · ${ended}` : "") +
              (projectionLoaded() ? (settings.esp ? ` · ${tr("chat.projectionOn", "projection on")}` : ` · ${tr("chat.projectionOff", "projection off")}`) : "");
   } else if (m.stopped) {
-    m.meta = cut ? tr("chat.interrupted", "Interrupted") : tr("chat.stopped", "Stopped");
+    // PORT (fork, todo #edit-posts): a stopped turn never gets a usage chunk, which collapsed the meta row to
+    // just "Stopped" - the tokens you had watched arriving disappeared the moment you pressed Stop. Keep the
+    // held live figures instead, and put them on the message as usage so the context fill survives too.
+    const gen = (lastLive && lastLive.generated) || 0, prompt = (lastLive && lastLive.prompt_tokens) || 0;
+    const secs = m.turnStart ? (Date.now() - m.turnStart) / 1000 : 0;
+    m.meta = `${cut ? tr("chat.interrupted", "Interrupted") : tr("chat.stopped", "Stopped")}`
+           + ` · ${tr("chat.tokens", {one: "{n} token", other: "{n} tokens"}, {n: fmt(gen), count: gen})}`
+           + (secs > 0.25 ? ` · ${fmt(gen / secs, 1)} tok/s` : "");
+    if (prompt) m.usage = {prompt_tokens: prompt, completion_tokens: gen,
+                           prompt_tokens_details: {cached_tokens: (lastLive.reused || 0)}};
   }
   for (const t of m.tools || []) if (t.state === "writing" || t.state === "running") { t.state = "skipped"; t.ms = null; }
   const ran = (m.tools || []).filter((t) => t.state === "done" || t.state === "error").length;

@@ -295,5 +295,12 @@
   "mcp.aliasNone": "אף אחד",
   "mcp.aliasDead": "אין כלי בשם {tool} להגיע אליו",
   "mcp.aliasesSaved": "הכינויים נשמרו",
-  "page.failed": "משהו בדף נכשל"
+  "page.failed": "משהו בדף נכשל",
+  "chat.ctxUnknown": "– הקשר",
+  "chat.emptyLoading": "{model} נטען; ההפעלה הראשונה לוקחת דקה-שתיים.",
+  "pill.loadFailed": "המודל לא עלה",
+  "pill.loadingModel": "המודל נטען",
+  "turn.lostServer": "השרת הפסיק לענות",
+  "turn.serverGone": "השרת נעלם",
+  "turn.serverGoneText": "{n} תורים הסתיימו: {why}. שלח שוב אחרי שהשרת חוזר."
 }

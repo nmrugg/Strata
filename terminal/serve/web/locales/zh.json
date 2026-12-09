@@ -283,5 +283,12 @@
   "mcp.aliasNone": "无",
   "mcp.aliasDead": "不存在名为 {tool} 的工具可到达",
   "mcp.aliasesSaved": "别名已保存",
-  "page.failed": "页面中有操作失败"
+  "page.failed": "页面中有操作失败",
+  "chat.ctxUnknown": "– 上下文",
+  "chat.emptyLoading": "{model} 正在加载；首次启动需要一两分钟。",
+  "pill.loadFailed": "模型未能启动",
+  "pill.loadingModel": "正在加载模型",
+  "turn.lostServer": "服务器停止响应",
+  "turn.serverGone": "服务器已断开",
+  "turn.serverGoneText": "{n} 个回合已结束：{why}。服务器恢复后请重新发送。"
 }

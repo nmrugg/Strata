@@ -289,5 +289,12 @@
   "mcp.aliasNone": "keine",
   "mcp.aliasDead": "es gibt kein Werkzeug namens {tool}, das erreicht würde",
   "mcp.aliasesSaved": "Aliase gespeichert",
-  "page.failed": "Etwas auf der Seite ist fehlgeschlagen"
+  "page.failed": "Etwas auf der Seite ist fehlgeschlagen",
+  "chat.ctxUnknown": "– Kontext",
+  "chat.emptyLoading": "{model} lädt; der erste Start dauert ein bis zwei Minuten.",
+  "pill.loadFailed": "Das Modell ist nicht gestartet",
+  "pill.loadingModel": "Das Modell wird geladen",
+  "turn.lostServer": "der Server antwortet nicht mehr",
+  "turn.serverGone": "Der Server ist nicht mehr erreichbar",
+  "turn.serverGoneText": "{n} Turn(s) endeten: {why}. Senden Sie erneut, sobald er zurück ist."
 }

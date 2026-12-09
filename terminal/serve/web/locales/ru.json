@@ -301,5 +301,12 @@
   "mcp.aliasNone": "нет",
   "mcp.aliasDead": "инструмента с именем {tool} не существует",
   "mcp.aliasesSaved": "Псевдонимы сохранены",
-  "page.failed": "Что-то на странице не удалось"
+  "page.failed": "Что-то на странице не удалось",
+  "chat.ctxUnknown": "– контекст",
+  "chat.emptyLoading": "{model} загружается; первый запуск занимает одну-две минуты.",
+  "pill.loadFailed": "Модель не запустилась",
+  "pill.loadingModel": "Загрузка модели",
+  "turn.lostServer": "сервер перестал отвечать",
+  "turn.serverGone": "Сервер недоступен",
+  "turn.serverGoneText": "{n} ход(ов) прервано: {why}. Отправьте снова, когда сервер вернётся."
 }

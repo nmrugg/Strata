@@ -289,5 +289,12 @@
   "mcp.aliasNone": "aucun",
   "mcp.aliasDead": "il n'y a pas d'outil nommé {tool} à atteindre",
   "mcp.aliasesSaved": "Alias enregistrés",
-  "page.failed": "Un élément de la page a échoué"
+  "page.failed": "Un élément de la page a échoué",
+  "chat.ctxUnknown": "– contexte",
+  "chat.emptyLoading": "{model} est en cours de chargement ; le premier démarrage prend une à deux minutes.",
+  "pill.loadFailed": "Le modèle n'a pas démarré",
+  "pill.loadingModel": "Chargement du modèle",
+  "turn.lostServer": "le serveur ne répond plus",
+  "turn.serverGone": "Le serveur a disparu",
+  "turn.serverGoneText": "{n} tour(s) terminé(s) : {why}. Renvoyez une fois le serveur de retour."
 }

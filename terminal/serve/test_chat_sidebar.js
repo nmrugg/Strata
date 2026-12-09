@@ -380,7 +380,8 @@ function run(hooks, stored, seed, shared) {
     "get settings() { return settings; }, setSettings: (s) => { settings = {...DEFAULTS, ...s}; }, get DEFAULTS() { return DEFAULTS; }, " +
     "openDrawer, closeDrawer, loadDrawer, drawerSettings, drawerDirty, get sharedOn() { return sharedOn; }, " +
     "loadMcp, renderMcp, mcpServers, get mcpInfo() { return mcpInfo; }, " +
-    "renderPill, renderLite, pollUrl, pollDelay, schedulePoll, pollNow, prefetchFull, hoverTab, " +
+    "renderPill, renderLite, pollUrl, pollDelay, schedulePoll, pollNow, prefetchFull, hoverTab, noteLive, liveMeta, ctxInfo, " +
+    "get lastLive() { return lastLive; }, " +
     "getLastHoverFetch: () => lastHoverFetch, setLastHoverFetch: (t) => { lastHoverFetch = t; }, " +
     "aliasPairs, aliasText, renderMcpAliases, mcpAliasSave, " +
     "setQuery: (v) => { sidebarQuery = v; renderSidebar(); }, el: document.getElementById, row: (cls) => document.getElementById(\"sidebar-list\").children.find((c) => c.className.includes(cls))};";
@@ -1996,9 +1997,51 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
   // calendar-day rule underneath it - which was a real bug, 23:59 yesterday calling itself Today - IS ported,
   // and is pinned in both places now: case 51 above and the groupKey assertions in test_web_history.js.
 
-  // 53. RETIRED - see the OPEN GAPS block at the top of this run: this case pins
-  // "the context percent on a finished answer", a page feature that is not on this branch.
-
+  // 53. the context percent on a finished answer (todo #context-percent).  Driven through send(): the stream's
+  // final usage chunk carries prompt_tokens/completion_tokens and the reused count (prompt_tokens_details.
+  // cached_tokens), send() stores m.usage, and the meta row grows a "(NN% context)" span whose hover title
+  // breaks it down.  health.max_context is the denominator, so the fake fetch answers /health with a window size.
+  // Used = prompt + completion = 4,040 of 8,192 -> 49%; the reused 3,200 is 80% of the 4,000-token prompt.
+  const ctl53 = {step: null, flush: null}, q53 = [];
+  const read53 = () => new Promise((res) => {
+    ctl53.step = () => {
+      if (ctl53.flush) ctl53.flush();
+      res(q53.length ? {done: false, value: new TextEncoder().encode(q53.shift())} : {done: true});
+    };
+  });
+  const cpr = run({fetch: async (u) => {
+    if (u === "health") return {ok: true, json: async () => ({status: "ok", model: "strata", max_context: 8192, images: false, loaded: true})};
+    if (String(u).startsWith("v1/chat/completions")) return {ok: true, body: {getReader: () => ({read: read53})}};
+    return {ok: true, json: async () => ({}), text: async () => ""};
+  }}, {});
+  await wait();                                       // loadHealth answered /health, so health.max_context is 8192
+  ctl53.flush = cpr.flush;
+  const f53 = (o) => "data: " + JSON.stringify(o) + "\n\n";
+  q53.push(f53({choices: [{delta: {content: "the answer"}}]}),
+         f53({choices: [{}], usage: {prompt_tokens: 4000, completion_tokens: 40, total_tokens: 4040,
+                                      prompt_tokens_details: {cached_tokens: 3200}}}));
+  cpr.s.el("input").value = "go";
+  const run53 = cpr.s.send();
+  await wait();
+  ctl53.step(); await wait(); cpr.flush();             // the content frame
+  ctl53.step(); await wait(); cpr.flush();             // the usage frame
+  ctl53.step(); await wait();                          // end of stream, then the fin paint
+  await run53;
+  const m53 = cpr.s.messages[1];
+  assert.ok(m53.usage, "send() stored the usage chunk on the message");
+  assert.strictEqual(m53.usage.prompt_tokens, 4000, "prompt tokens kept for the breakdown");
+  const row53 = cpr.s.el("chat").children.find((c) => (c.className || "").includes("st-msg--assistant"));
+  const pct53 = row53.querySelector(".ctx-pct");
+  assert.strictEqual(pct53.hidden, false, "the percent span shows once the turn has usage");
+  assert.strictEqual(pct53.textContent, "(49.3% context)", "4,040 of 8,192 tokens is 49.3% (to the tenth)");
+  assert.ok(String(pct53.title).includes("3,200"), "the hover title names the reused prefix");
+  assert.ok(String(pct53.title).includes("80.0%"), "and how much of the prompt was reused (3,200 of 4,000)");
+  // no percent while a turn streams (no usage yet), and a re-render brings it back from the stored usage
+  const live53 = {role: "assistant", text: "partial", reasoning: "", time: Date.now()};
+  assert.strictEqual(cpr.s.msgEl(live53, 0).querySelector(".ctx-pct").hidden, true, "no percent before the turn has usage");
+  assert.strictEqual(cpr.s.msgEl(m53, 0).querySelector(".ctx-pct").textContent, "(49.3% context)",
+                     "a re-render shows it again from the stored usage (the reload path)");
+  done.push("context percent: (NN% context) on a finished answer; the hover title breaks it into prompt / reused / output");
   // 54. pressing Enter polls at once (todo #poll-on-enter).  Idle polling is POLL_IDLE_MS = 15 s, so before the
   // fix the pill could read "Idle" for up to 15 s into a turn - the next poll was whatever the previous idle
   // cycle had already scheduled.  send() arms the poll itself (it used to ride inside setBusy(true)); pollNow
@@ -2058,18 +2101,99 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
 
   // 65. RETIRED - see OPEN GAPS below: "switching chats while an edit box is open" is a page feature not on this branch.
 
-  // 66. RETIRED - see OPEN GAPS below: "a streaming message's meta updates live" is a page feature not on this branch.
-
+  // 66. a streaming message's meta updates live (estimated tokens/context) and its Edit button is hidden until
+  // the turn ends (todo #edit-posts).
+  const ctl66 = {step: null, flush: null}, q66 = [];
+  const read66 = () => new Promise((res) => { ctl66.step = () => { if (ctl66.flush) ctl66.flush(); res(q66.length ? {done: false, value: new TextEncoder().encode(q66.shift())} : {done: true}); }; });
+  const lm66 = run({fetch: async (u) => {
+    if (u === "health") return {ok: true, json: async () => ({status: "ok", model: "strata", max_context: 8192, images: false, loaded: true})};
+    if (String(u).startsWith("v1/chat/completions")) return {ok: true, body: {getReader: () => ({read: read66})}};
+    return {ok: true, json: async () => ({}), text: async () => ""};
+  }}, {});
+  await wait(); ctl66.flush = lm66.flush;
+  lm66.s.el("input").value = "go";
+  const f66 = (o) => "data: " + JSON.stringify(o) + "\n\n";
+  q66.push(f66({choices: [{delta: {content: "hello there this is a longer answer"}}]}),
+         f66({choices: [{}], usage: {prompt_tokens: 100, completion_tokens: 12, total_tokens: 112, prompt_tokens_details: {cached_tokens: 50}}}));
+  const run66 = lm66.s.send();
+  await wait();
+  const row66a = lm66.s.el("chat").children.find((c) => (c.className || "").includes("st-msg--assistant"));
+  assert.strictEqual(row66a.querySelector(".meta-text").textContent, "", "no stats before thinking/output starts");
+  ctl66.step(); await wait(); lm66.flush();            // the content frame paints (live meta)
+  const row66 = lm66.s.el("chat").children.find((c) => (c.className || "").includes("st-msg--assistant"));
+  assert.ok((row66.className || "").includes("streaming"), "the streaming row is marked (its Edit button is hidden by CSS)");
+  const meta66 = row66.querySelector(".meta-text").textContent;
+  assert.ok(meta66.includes("tokens") && meta66.includes("– context"),
+            "tokens show once output starts; context is '-' until the poll reports the prompt: " + meta66);
+  ctl66.step(); await wait(); lm66.flush();            // the usage frame
+  ctl66.step(); await wait();                        // end of stream
+  await run66;
+  const row66b = lm66.s.el("chat").children.find((c) => (c.className || "").includes("st-msg--assistant"));
+  assert.ok(!(row66b.className || "").includes("streaming"), "the streaming class is gone when the turn ends (Edit button back)");
+  assert.ok((row66b.querySelector(".meta-text").textContent || "").includes("12 tokens"), "the exact final meta replaces the estimate");
   // 67. RETIRED - see OPEN GAPS below: "deleting a chat asks first" is a page feature not on this branch.
 
   // 68. RETIRED - see OPEN GAPS below: "deleting a post (todo #edit-posts)" is a page feature not on this branch.
 
-  // 69. RETIRED - see OPEN GAPS below: "the poll holds the live prompt/generated figures" is a page feature not on this branch.
-
-  // 70. RETIRED - see OPEN GAPS below: "stopping a turn keeps the token count" is a page feature not on this branch.
-
-  // 71. RETIRED - see OPEN GAPS below: "the live token count ACCUMULATES" is a page feature not on this branch.
-
+  // 69. the poll holds the live prompt/generated figures across the null gaps between MCP rounds, so a message's
+  // context does not collapse to 0 between rounds (todo #edit-posts).
+  let pollN69 = 0;
+  const hold = run({fetch: async (u) => {
+    if (String(u).startsWith("metrics")) { pollN69++;
+      return {ok: true, json: async () => pollN69 === 1 ? {live: {state: "generating", prompt_tokens: 5000, generated: 10}}
+                                                        : {live: {state: "idle", prompt_tokens: null, generated: null}}}; }
+    return {ok: true, json: async () => ({}), text: async () => ""};
+  }}, {});
+  await wait();
+  await hold.s.poll();
+  assert.strictEqual(hold.s.lastLive.prompt_tokens, 5000, "the first poll records the prompt size");
+  hold.timers.filter((t) => t.f).pop().f();          // the poll re-armed itself; run the (null) second poll
+  await wait();
+  assert.strictEqual(hold.s.lastLive.prompt_tokens, 5000, "a null round keeps the last known prompt (no collapse to 0)");
+  assert.strictEqual(hold.s.lastLive.generated, 10, "and the last known generated count");
+  // 70. stopping a turn keeps the token count, not just "Stopped" (todo #edit-posts).
+  const st = run({fetch: async (u) => {
+    if (u === "health") return {ok: true, json: async () => ({status: "ok", model: "strata", max_context: 8192, images: false, loaded: true})};
+    if (String(u).startsWith("v1/chat/completions")) return {ok: true, body: {getReader: () => ({n: 0, read() {
+      if (this.n === 0) { this.n++; return Promise.resolve({done: false, value: new TextEncoder().encode("data: " + JSON.stringify({choices: [{delta: {content: "partial answer"}}]}) + "\n\n")}); }
+      const e = new Error("aborted"); e.name = "AbortError"; return Promise.reject(e);   // simulate a stop mid-turn
+    }})}};
+    return {ok: true, json: async () => ({}), text: async () => ""};
+  }}, {});
+  await wait();
+  st.s.el("input").value = "go";
+  const run70 = st.s.send();
+  await run70;
+  const msg70 = st.s.messages[1];
+  assert.ok(msg70.stopped, "the turn is marked stopped");
+  assert.ok((msg70.meta || "").includes("Stopped") && (msg70.meta || "").includes("tokens"),
+            "the stopped meta keeps the token count, not just 'Stopped': " + msg70.meta);
+  done.push("edit-posts: the poll holds live figures across the null gaps between rounds; stopping a turn keeps the token count");
+  // 71. the live token count ACCUMULATES across MCP rounds - the poll's `generated` resets each round, so
+  // noteLive must add the growth, not read the current round (this was the "back to 0 tokens" bug).
+  let mN71 = 0;
+  const acc = run({fetch: async (u) => {
+    if (u === "health") return {ok: true, json: async () => ({status: "ok", model: "strata", max_context: 8192, images: false, loaded: true})};
+    if (String(u).startsWith("metrics")) { mN71++; const gen = [10, 15, 3][mN71 - 1];
+      return {ok: true, json: async () => ({live: {state: "generating", prompt_tokens: 5000, generated: gen}})}; }
+    if (String(u).startsWith("v1/chat/completions")) return {ok: true, body: {getReader: () => ({n: 0, read() {
+      if (!this.n++) return Promise.resolve({done: false, value: new TextEncoder().encode("data: " + JSON.stringify({choices: [{delta: {content: "x"}}]}) + "\n\n")});
+      return new Promise(() => {});   // stay open: the turn is still running
+    }})}};
+    return {ok: true, json: async () => ({}), text: async () => ""};
+  }}, {});
+  await wait();
+  mN71 = 0;                             // start() polled once at boot; the three below are the test's own
+  acc.s.el("input").value = "go";
+  acc.s.send();                       // start a turn (busy set); the stream stays open
+  await wait();
+  await acc.s.poll();                 // round 1 grew to 10
+  assert.strictEqual(acc.s.busy.msg._gen, 10, "round 1: 10 tokens");
+  await acc.s.poll();                 // same round grew to 15
+  assert.strictEqual(acc.s.busy.msg._gen, 15, "same round grew to 15");
+  await acc.s.poll();                 // NEW round: generated reset to 3 -> accumulate, not reset
+  assert.strictEqual(acc.s.busy.msg._gen, 18, "a new round accumulates (15 + 3), it does not drop to 3 or 0");
+  done.push("edit-posts: the live token count accumulates across MCP rounds (does not reset when a new round starts)");
   // 72. RETIRED - see the OPEN GAPS block at the top of this run: this case pins
   // "thinking renders as markdown once settled", a page feature that is not on this branch.
 

@@ -56,6 +56,11 @@ main { flex: 1; min-height: 0; display: flex; }
 .st-msg__meta .st-btn--icon { width: 28px; height: 28px; }
 .st-msg__meta .st-btn--icon .st-icon { width: 16px; height: 16px; }
 .st-msg__meta .msg-finish { min-height: 28px; padding: 2px 10px; font-size: var(--st-fs-xs); }   /* #5508: "Answer from this thinking" under a reply Stop left empty */
+/* PORT (fork, todo #context-percent): the turn's own context fill, in its meta row. `cursor: help` because the
+   hover title breaks the number into prompt / reused prefix / generated - "54% full" is far more actionable
+   when you can see that 40 points of it was a prefix the engine already had. */
+.st-msg__meta .ctx-pct { color: var(--st-ink-muted); cursor: help; white-space: nowrap; }
+.st-msg__meta .ctx-pct[hidden] { display: none; }
 /* PORT (fork, #no-placeholder): the streaming caret went with the fake "Writing" label - nothing on the page
    now pretends to be output. @keyframes blink stays: the Running/Writing tool badge blinks, and that IS real
    output. */

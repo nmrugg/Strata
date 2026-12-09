@@ -283,5 +283,12 @@
   "mcp.aliasNone": "없음",
   "mcp.aliasDead": "{tool}이라는 이름의 도구가 없습니다",
   "mcp.aliasesSaved": "별칭 저장됨",
-  "page.failed": "페이지에서 문제가 발생했습니다"
+  "page.failed": "페이지에서 문제가 발생했습니다",
+  "chat.ctxUnknown": "– 컨텍스트",
+  "chat.emptyLoading": "{model}을(를) 불러오는 중입니다. 첫 시동은 1~2분 걸립니다.",
+  "pill.loadFailed": "모델이 시작되지 않았습니다",
+  "pill.loadingModel": "모델 불러오는 중",
+  "turn.lostServer": "서버가 응답을 멈췄습니다",
+  "turn.serverGone": "서버가 사라졌습니다",
+  "turn.serverGoneText": "{n}개 턴이 끝났습니다: {why}. 서버가 돌아온 뒤 다시 보내세요."
 }
