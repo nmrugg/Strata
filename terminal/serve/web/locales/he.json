@@ -391,5 +391,6 @@
   "drawer.mdTheirs": "עצב את הודעות המודל",
   "drawer.mdTheirsNote": "פועל: מודגש, רשימות, בלוקי קוד. כבוי: בדיוק התווים שכתב",
   "drawer.sampling": "דגימה וחשיבה",
-  "sidebar.settings": "הגדרות צ'אט"
+  "sidebar.settings": "הגדרות צ'אט",
+  "post.mdTitle": "הצג הודעה זו כ־Markdown ({state})"
 }

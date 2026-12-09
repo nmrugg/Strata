@@ -385,5 +385,6 @@
   "drawer.mdTheirs": "Formater les messages du modèle",
   "drawer.mdTheirsNote": "actif : gras, listes, blocs de code. inactif : exactement les caractères écrits",
   "drawer.sampling": "Échantillonnage et raisonnement",
-  "sidebar.settings": "Paramètres du chat"
+  "sidebar.settings": "Paramètres du chat",
+  "post.mdTitle": "Afficher ce message en Markdown ({state})"
 }

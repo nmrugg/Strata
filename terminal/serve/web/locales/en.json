@@ -290,6 +290,7 @@
   "post.editAria": "Edit this message",
   "post.editAriaBox": "Edit message",
   "post.emptyQuote": "(empty)",
+  "post.mdTitle": "Render this message as markdown ({state})",
   "post.modeEntire": "Edit entire (drops its tool calls)",
   "post.modeFinal": "Edit final output only",
   "post.picWord": "picture",

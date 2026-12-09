@@ -379,5 +379,6 @@
   "drawer.mdTheirs": "모델 메시지 서식 지정",
   "drawer.mdTheirsNote": "켜기: 굵게, 목록, 코드 블록. 끄기: 모델이 쓴 문자 그대로",
   "drawer.sampling": "샘플링과 사고",
-  "sidebar.settings": "채팅 설정"
+  "sidebar.settings": "채팅 설정",
+  "post.mdTitle": "이 메시지를 Markdown으로 표시({state})"
 }

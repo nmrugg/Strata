@@ -379,5 +379,6 @@
   "drawer.mdTheirs": "モデルのメッセージを整書",
   "drawer.mdTheirsNote": "オン：強調・リスト・コードブロック。オフ：モデルが書いた文字どおり",
   "drawer.sampling": "サンプリングと思考",
-  "sidebar.settings": "チャット設定"
+  "sidebar.settings": "チャット設定",
+  "post.mdTitle": "このメッセージを Markdown で表示（{state}）"
 }

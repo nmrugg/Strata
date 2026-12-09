@@ -4243,12 +4243,36 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
               "and the tag I typed stays text - the renderer escapes before it formats: " + html2);
 
     // the model's own messages
-    assert.ok(md.s.answerMarkdown("**b**").includes("<strong>b</strong>"), "the answer is formatted by default");
+    const ans = {role: "assistant", text: "**b**", time: Date.now()};
+    assert.ok(md.s.answerMarkdown(ans, "**b**").includes("<strong>b</strong>"), "the answer is formatted by default");
     md.s.setSettings({...md.s.settings, mdtheirs: false});
-    assert.strictEqual(md.s.answerMarkdown("**b**"), '<p class="md-plain">**b**</p>',
+    assert.strictEqual(md.s.answerMarkdown(ans, "**b**"), '<p class="md-plain">**b**</p>',
                        "off: exactly the characters it wrote, in a box that still wraps");
     md.s.setSettings({...md.s.settings, mdtheirs: true, mdmine: false});
-    done.push("md-switches: the model's messages formatted and mine verbatim by default, both opt-in, and the renderer escapes first");
+
+    // and the per-message button overrides the drawer setting for one message, in both directions.
+    // (the stub does not parse innerHTML into nodes, so the switch is found in the markup the row wrote, and
+    // the click is fired with a target that walks back the way a real button would)
+    const off = {role: "user", text: "**b**", time: Date.now(), md: true};
+    md.s.messages.length = 0; md.s.messages.push(off);
+    const e3 = md.s.msgEl(off, 0); md.s.el("chat").appendChild(e3);
+    const metaHtml = e3.querySelector(".st-msg__meta")._html || "";
+    assert.ok(metaHtml.includes('data-md-toggle') && metaHtml.includes('st-btn--md'),
+              "every message's meta line carries its own md switch: " + metaHtml.slice(0, 200));
+    assert.ok(metaHtml.includes('aria-checked="true"'), "showing this message's own choice, not the drawer's");
+    const btn = {attrs: {"aria-checked": "true"},
+                 setAttribute(k, v) { this.attrs[k] = v; },
+                 closest(sel) { return sel === "[data-md-toggle]" ? this : (sel === ".st-msg" ? e3 : null); }};
+    md.s.el("chat")._l["click"]({target: btn});
+    assert.strictEqual(off.md, false, "the click flips it, and the message now has a choice of its own");
+    assert.strictEqual(btn.attrs["aria-checked"], "false", "the switch shows the new state");
+    assert.strictEqual(bubbleOf(e3).textContent, "**b**", "and that message is plain text with the drawer off");
+
+    const on = {role: "user", text: "**b**", time: Date.now(), md: true};
+    assert.ok((bubbleOf(md.s.msgEl(on, 0))._html || "").includes("<strong>b</strong>"),
+              "a message switched on is formatted even with the drawer off");
+    md.s.setSettings({...md.s.settings, mdtheirs: true, mdmine: false});
+    done.push("md-switches: the drawer sets it per author, the button overrides per message, and the renderer escapes first");
 }
 
 

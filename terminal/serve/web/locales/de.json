@@ -385,5 +385,6 @@
   "drawer.mdTheirs": "Nachrichten des Modells formatieren",
   "drawer.mdTheirsNote": "an: Fett, Listen, Code-Blöcke. aus: genau die Zeichen, die es geschrieben hat",
   "drawer.sampling": "Stichproben und Denken",
-  "sidebar.settings": "Chat-Einstellungen"
+  "sidebar.settings": "Chat-Einstellungen",
+  "post.mdTitle": "Diese Nachricht als Markdown darstellen ({state})"
 }

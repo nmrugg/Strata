@@ -620,9 +620,9 @@ console.log(JSON.stringify(bad));
             self.assertIn(f'id="{el}"', self.html)
             self.assertIn(f'"{el}"', self.js)
         self.assertIn("mdtheirs: true, mdmine: false", self.js)      # the model's formatted, mine verbatim
-        self.assertIn('if (settings.mdmine) b.innerHTML = markdown(m.text || ""); else b.textContent = m.text;',
+        self.assertIn('if (msgMd(m)) b.innerHTML = markdown(m.text || ""); else b.textContent = m.text;',
                       self.body("msgEl"))
-        self.assertIn('if (settings.mdtheirs === false) return `<p class="md-plain">${esc(text)}</p>`;',
+        self.assertIn('if (!msgMd(m)) return `<p class="md-plain">${esc(text)}</p>`;',
                       self.body("answerMarkdown"))
         self.assertIn("mdtheirs: checked(\"s-mdtheirs\"), mdmine: checked(\"s-mdmine\"),", self.body("drawerSettings"))
         self.assertIn("settings.mdmine !== prev.mdmine", self.js)    # Apply redraws the chat for the author switches
@@ -635,9 +635,11 @@ console.log(JSON.stringify(bad));
         self.assertIn("esc(", self.body("inline", self.js))
         self.assertIn("blocks(", self.body("markdown", self.js))
         self.assertIn("inline(", self.body("blocks", self.js))
-        # the per-MESSAGE override button is still out: it was the fork's, and the drawer switch covers the
-        # want without a control on every bubble
-        self.assertNotIn("data-md-toggle", self.js)
+        # the per-MESSAGE override: the drawer sets the default per author, this button decides for one post,
+        # and the message keeps the choice so it survives a redraw and a reload
+        self.assertIn("data-md-toggle", self.js)
+        self.assertIn("const msgMd = (m) => (m.md === undefined", self.js)
+        self.assertIn("m.md = !msgMd(m);", self.js)
 
     def test_the_answer_is_updated_in_place_and_not_rebuilt(self):
         """RETIRED with the fork's bubble layer (HANDOFF item 3, and the owner's decision to adopt upstream's

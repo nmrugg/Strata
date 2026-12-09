@@ -385,5 +385,6 @@
   "drawer.mdTheirs": "Formatear los mensajes del modelo",
   "drawer.mdTheirsNote": "encendido: negrita, listas, bloques de código. apagado: exactamente los caracteres que escribió",
   "drawer.sampling": "Muestreo y razonamiento",
-  "sidebar.settings": "Ajustes del chat"
+  "sidebar.settings": "Ajustes del chat",
+  "post.mdTitle": "Renderizar este mensaje como Markdown ({state})"
 }

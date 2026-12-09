@@ -819,6 +819,14 @@ function openChatPicker({title, verb, danger, list, onRun, onBack, toggles}) {
 // different operation from "rewrite the whole thing and drop the calls"), a delete modal with a
 // "delete all below" checkbox, and one box at a time.
 let activeEdit = null;
+// PORT (fork, todo #md-per-author / #6): the drawer sets the default per author, and this button overrides
+// that choice for ONE message. The message keeps it (m.md), so it survives a redraw and a reload; undefined
+// means "follow the drawer", which is what keeps old records and old chats behaving as they did.
+const msgMd = (m) => (m.md === undefined
+  ? (m.role === "user" ? settings.mdmine === true : settings.mdtheirs !== false)
+  : !!m.md);
+const mdBtn = (m) => `<button class="st-btn st-btn--md" data-md-toggle role="switch" aria-checked="${msgMd(m)}"` +
+  ` title="${esc(tr("post.mdTitle", "Render this message as markdown ({state})", {state: msgMd(m) ? "on" : "off"}))}">md</button>`;
 const editBtn = () => `<button class="st-btn st-btn--icon" data-msg-edit aria-label="${esc(tr("post.editAria", "Edit this message"))}" title="${esc(tr("post.edit", "Edit"))}">${icon("edit")}</button>`;
 const delBtn = () => `<button class="st-btn st-btn--icon" data-msg-delete aria-label="${esc(tr("post.deleteAria", "Delete this message"))}" title="${esc(tr("post.delete", "Delete"))}">${icon("trash")}</button>`;
 
@@ -2294,14 +2302,14 @@ function msgEl(m, i) {
     b.className = "st-bubble";
     // "Format my messages" is off by default: what you typed is shown exactly as you typed it. On, it goes
     // through the same renderer the answers use, which escapes first - a tag in your own post stays text.
-    if (settings.mdmine) b.innerHTML = markdown(m.text || ""); else b.textContent = m.text;
+    if (msgMd(m)) b.innerHTML = markdown(m.text || ""); else b.textContent = m.text;
     el.appendChild(b);
     const meta = document.createElement("div");
     meta.className = "st-msg__meta";
     // a user post gets a copy button too: what the reader copied out of the page should be what the model saw
     meta.innerHTML = `<span class="meta-text">${esc(`${tr("chat.you", "You")} · ${timeStr(m.time)}`)}</span>` +
       `<button class="st-btn st-btn--icon" data-msg-copy aria-label="${esc(tr("post.copyMine", "Copy your message"))}" title="${esc(tr("chat.copy", "Copy"))}">${icon("copy")}</button>` +
-      editBtn() + delBtn();
+      editBtn() + delBtn() + mdBtn(m);
     el.appendChild(meta);
   } else {
     el.innerHTML = `<div class="st-bubble"></div><div class="msg-error" hidden></div><div class="st-msg__meta"><span class="meta-text"></span>` +
@@ -2310,7 +2318,7 @@ function msgEl(m, i) {
       `title="${esc(tr("chat.finishFromThinkingTitle", "Write an answer from what the model worked out before you stopped it. It doesn't think any further."))}">` +
       `${esc(tr("chat.finishFromThinking", "Answer from this thinking"))}</button>` +
       `<button class="st-btn st-btn--icon" data-msg-copy aria-label="${esc(tr("chat.copyAnswer", "Copy the answer"))}" title="${esc(tr("chat.copy", "Copy"))}">${icon("copy")}</button>` +
-      editBtn() + delBtn() + `</div>`;
+      editBtn() + delBtn() + mdBtn(m) + `</div>`;
     updateAssistant(el, m, false);
   }
   const actions = msgActions(m, i);                 // edit / regenerate / rewind (chats-ui.js), when switched on
@@ -2377,11 +2385,11 @@ function toolImages(t) {
 }
 // the answer's text with the tool blocks where the model called them
 // math (opt-in, serve/web/math.js): formulas become placeholders before the Markdown runs and are drawn after it
-function answerMarkdown(text) {
-  // "Format the model's messages" off: exactly the characters it wrote, still wrapped. Note that markdown()
-  // escapes before it formats, so turning a switch on was never an injection risk - these two switches are
-  // about what the reader wants to see.
-  if (settings.mdtheirs === false) return `<p class="md-plain">${esc(text)}</p>`;
+function answerMarkdown(m, text) {
+  // Off for this message: exactly the characters it wrote, still wrapped. Note that markdown() escapes
+  // before it formats, so turning a switch on was never an injection risk - the choice is about what the
+  // reader wants to see, per message as well as per author.
+  if (!msgMd(m)) return `<p class="md-plain">${esc(text)}</p>`;
   return settings.math ? StrataMath.markdown(text, markdown) : markdown(text);
 }
 
@@ -2448,19 +2456,19 @@ function answerHtml(m) {
   // interleaves text and calls; this extends that to the reasoning, using t.rat, which it already records.
   const tools = m.tools || [];
   const streaming = !!(busy && busy.msg === m);
-  if (!tools.length) return thinkHtml(m, thinkRuns(m)[0]) + answerMarkdown(m.text || "");
+  if (!tools.length) return thinkHtml(m, thinkRuns(m)[0]) + answerMarkdown(m, m.text || "");
   const runs = thinkRuns(m), cutFirst = new Map(roundCuts(m).map((c, i) => [c.first, i]));
   let html = "", pos = 0, ri = 0;
   const flushTo = (upto) => { while (ri <= upto && ri < runs.length) { html += thinkHtml(m, runs[ri]); ri++; } };
   tools.forEach((t, k) => {
     if (cutFirst.has(k)) flushTo(cutFirst.get(k));
     const at = Math.min(Math.max(t.at || 0, pos), m.text.length);
-    if (at > pos) html += answerMarkdown(m.text.slice(pos, at));
+    if (at > pos) html += answerMarkdown(m, m.text.slice(pos, at));
     pos = at;
     html += toolHtml(t, k, m, streaming) + toolImages(t);
   });
   flushTo(runs.length);                       // thinking with no call after it
-  return html + answerMarkdown(m.text.slice(pos));
+  return html + answerMarkdown(m, m.text.slice(pos));
 }
 // a tool event from the stream (the `strata_mcp` field of a chunk)
 function onTool(m, x) {
@@ -3044,6 +3052,20 @@ $("chat").addEventListener("click", (e) => {
   if (md) {
     const row = md.closest(".st-msg"), i = +row.dataset.i;
     if (messages[i]) openDeletePostModal(messages[i], i);
+    return;
+  }
+  const mb = e.target.closest("[data-md-toggle]");
+  if (mb) {
+    const row = mb.closest(".st-msg"), m = messages[+row.dataset.i];
+    if (!m) return;
+    m.md = !msgMd(m);                                  // this message now has a choice of its own
+    mb.setAttribute("aria-checked", String(m.md));
+    mb.title = tr("post.mdTitle", "Render this message as markdown ({state})", {state: m.md ? "on" : "off"});
+    if (m.role === "user") {
+      const b = row.querySelector(".st-bubble");
+      if (m.md) b.innerHTML = markdown(m.text || ""); else b.textContent = m.text;
+    } else updateAssistant(row, m, !!busy && busy.msg === m);
+    if (!busy) saveChat();                             // the choice belongs to the conversation, not the visit
     return;
   }
   const mc = e.target.closest("[data-msg-copy]");
