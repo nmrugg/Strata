@@ -32,7 +32,37 @@ const chatStore = StrataChatStore.createChatStore({
       : kind === "quota" ? tr("store.quota", "This browser cannot keep more. The chats on the screen are still there.")
       : tr("store.failed", "The chat list could not be saved. The chats on the screen are still there."), 6000);
   },
+  // PORT (fork, todo #multi-tab-sync): another tab changed something in the one IndexedDB we share.
+  onRemote(m) {
+    if (m.kind === "deleted") dropLocalChat(m.id);
+    else if (m.kind === "chat") adoptRemote(m.id, m.restored === true);
+  },
 });
+
+// Take another tab's version of a chat, unless this tab is the one working on it: a live turn means local is
+// ahead, because the other tab cannot see the stream and overwriting here would lose the answer being written.
+// An open edit panel is the same kind of local-ahead state.
+async function adoptRemote(id, restored) {
+  if (!chatStore.usable || turnIn(id) || panel) return;
+  if (restored) chatStore.relive(id);            // an Undo elsewhere: the chat is back on purpose
+  else if (chatStore.tombstoned(id)) return;     // deleted elsewhere: do not resurrect it by re-reading it
+  const rec = await chatStore.get(id);
+  if (!rec) return;
+  const i = chats.findIndex((c) => c.id === id);
+  if (i >= 0) chats[i] = rec; else chats.push(rec);
+  if (id === chatId) { chat = rec; chatId = rec.id; setMessages(rec.messages); renderChat(); }
+  else renderSidebar();
+}
+function dropLocalChat(id) {
+  const i = chats.findIndex((c) => c.id === id);
+  if (i >= 0) chats.splice(i, 1);
+  if (id === chatId) {
+    const next = chats[0] || H.newChat();
+    if (!chats.includes(next)) chats.push(next);
+    showChat(next);
+  }
+  renderSidebar();
+}
 
 // the open chat's messages are the page's `messages`; with the list on they are also the chat's, the same array
 function setMessages(next) {
@@ -232,8 +262,11 @@ function deleteChat(c) {
   } else renderSidebar();
   toast("info", tr("chat.deleted", "Chat deleted"), H.chatTitle(c, untitled()), 6000, {label: tr("undo", "Undo"), run: () => {
     if (chats.includes(c)) return;                  // already put back
+    // PORT (fork, todo #multi-tab-sync): lifting the tombstone first is what makes an Undo deliberate rather
+    // than a stale tab resurrecting a chat the user deleted in another tab.
+    chatStore.relive(c.id);
     chats.splice(Math.min(i, chats.length), 0, c);  // the display is sorted by time, so only the index matters
-    if (wasOpen) showChat(c); else { chatStore.put(H.cleanChat(c)); renderSidebar(); }
+    if (wasOpen) showChat(c); else { chatStore.put(H.cleanChat(c), true); renderSidebar(); }
   }});
 }
 // rename: the row turns into a field; Enter or a click outside keeps the name, Escape gives it up

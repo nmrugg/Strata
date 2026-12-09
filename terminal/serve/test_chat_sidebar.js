@@ -363,6 +363,7 @@ function run(hooks, stored, seed, shared) {
     // chat) without driving the full inline-edit path through a stub DOM.
     "saveChat: (c) => chatStore.put(H.cleanChat(c || chat)), " +
     "renderSidebar, setBusy, send, poll, addFiles, msgEl, msgActions, updateAssistant, toolHtml, renderChat, turnFailed, syncError, " +
+    "chatStore, adoptRemote, dropLocalChat, " +
     "toolOpen, onTool, render, apiMessages, assistantMessages, toolImages, TOOL_IMAGE, " +
     "get TURN_QUIET_S() { return TURN_QUIET_S; }, " +
     "loadHealth, get health() { return health; }, " +
@@ -1823,7 +1824,9 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
   //  7. The prompt inspector: a card measuring this chat's own outgoing body against what the server counted.
   //  8. Incremental code-block growth (growCode / syncCode / hlSplit): a growing fence keeps its <pre>
   //     instead of being rebuilt. HANDOFF item 2; mitigated by highlighting a fence only once it closes.
-  //  9. Multi-tab sync over one IndexedDB (BroadcastChannel) - two tabs of this page, one list.
+  // (9 is ported: a write announces itself on a BroadcastChannel and the other tab re-reads the record
+  //     before it writes; a chat deleted in one tab is tombstoned so a stale tab cannot write it back.
+  //     Case 112 drives two tabs over one stub database.)
   // 10. A queue that lives on the chat record (several messages, surviving a reload, firing on their own as
   //     the turns ahead of them end). Upstream parks one message in memory only.
   // 11. Send never disabled: the fork queued a second message in a chat by default, where upstream asks
@@ -2901,9 +2904,70 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
     done.push("crash-recovers-last-turn: the record is written when the question is sent and again at each milestone, so a crash mid-turn keeps what happened");
   }
 
-  // 112. RETIRED - see the OPEN GAPS block at the top of this run: this case pins
-  // "multi-tab-sync:", a page feature that is not on this branch.
-
+  // 112. multi-tab-sync: two tabs over one database. Before this, every save wrote the WHOLE record, so the
+  // tab that saved last silently deleted whatever the other one had written. A write now announces itself and
+  // the other tab re-reads the record before it writes anything.
+  {
+    closeChannels();
+    const shared = makeIdb({}, {});
+    let releaseA = null;
+    const stream = {fetch: async (u) => {
+        if (u === "v1/chat/completions") return {ok: true, body: {getReader: () => ({
+          read: () => new Promise((res) => { releaseA = () => res({value: undefined, done: true}); })})}};
+        return {ok: true, json: async () => ({model: "m", max_context: 4096, loaded: true})};
+      }};
+    const A = run(stream, {}, {}, shared);
+    await wait();
+    const B = run(stream, {}, {}, shared);
+    await wait();
+    // A renames its chat: that writes the record and announces it
+    const rowOf = (s, id) => s.el("sidebar-list").children.find((r) => (r.dataset || {}).id === id);
+    const idA = A.s.chatId;
+    A.s.renameChat(rowOf(A.s, idA), A.s.chat);
+    const field = rowOf(A.s, idA).children.find((c) => (c.className || "").includes("chat-item__input"));
+    field.value = "written by A";
+    field._l["keydown"]({key: "Enter", preventDefault() {}});
+    for (let i = 0; i < 6; i++) await wait();
+    const inB = B.s.chats.find((c) => c.id === idA);
+    assert.ok(inB, "B learned about the chat without reloading");
+    assert.strictEqual(inB.title, "written by A", "with the name A gave it: " + JSON.stringify(inB.title));
+    // A sends a message (the stream stays open); B adopts the record at the question milestone
+    A.s.openChat(idA); await wait();
+    A.s.el("input").value = "asked in A";
+    A.s.send();
+    for (let i = 0; i < 6; i++) await wait();
+    assert.strictEqual((shared.records[idA].messages || []).length, 2,
+                       "the record holds the question and the streaming answer");
+    // B, which now holds the same chat, writes something of its own. Its write must be based on the copy it
+    // adopted, not the stale one it loaded at open - that is the clobber this whole item is about.
+    B.s.openChat(idA); await wait();
+    B.s.renameChat(rowOf(B.s, idA), B.s.chat);
+    const f2 = rowOf(B.s, idA).children.find((c) => (c.className || "").includes("chat-item__input"));
+    f2.value = "renamed by B";
+    f2._l["keydown"]({key: "Enter", preventDefault() {}});
+    for (let i = 0; i < 6; i++) await wait();
+    const after = shared.records[idA];
+    assert.strictEqual(after.title, "renamed by B", "B's rename landed");
+    assert.strictEqual((after.messages || []).length, 2,
+                       "and it did not delete what A had written: " + JSON.stringify(after.messages || []).slice(0, 160));
+    if (releaseA) releaseA();
+    for (let i = 0; i < 4; i++) await wait();
+    // and a tab that still holds a chat deleted elsewhere must not write it back
+    const stale = A.s.chats.find((c) => c.id === idA);
+    const inB2 = B.s.chats.find((c) => c.id === idA);
+    B.s.deleteChat(inB2);
+    for (let i = 0; i < 6; i++) await wait();
+    assert.ok(!shared.records[idA], "the delete landed in the store");
+    assert.ok(!A.s.chats.some((c) => c.id === idA), "and A dropped it from its own list");
+    // the save that was already in flight when the delete arrived - there is no UI left to drive it, because
+    // A has already dropped the chat from its list, so this is the one place calling writeChat directly is the
+    // faithful model rather than the function-call trap
+    if (stale) A.s.chatStore.put(stale);
+    for (let i = 0; i < 4; i++) await wait();
+    assert.ok(!shared.records[idA], "a stale tab's write did not bring the chat back");
+    closeChannels();
+    done.push("multi-tab-sync: a write announces itself and the other tab re-reads before writing, so neither tab deletes the other's work");
+  }
   // 113. code-syntax-highlight: a fence that NAMES a language gets its comments, strings, numbers and
   //      keywords coloured; a fence that names nothing, or names something the table does not know, is
   //      emitted exactly as it was - one esc(), no spans.  Driven through the page's own renderer and the

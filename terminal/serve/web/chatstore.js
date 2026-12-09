@@ -7,9 +7,41 @@
 // onProblem(kind) tells the page once: "memory" (no store), "quota" (full), "failed" (a write the browser refused).
 "use strict";
 (function (root) {
-  function createChatStore({indexedDB: idb = root.indexedDB, onProblem = () => {}} = {}) {
+  function createChatStore({indexedDB: idb = root.indexedDB, onProblem = () => {}, onRemote = () => {}} = {}) {
     let db = null, told = false;
     const problem = (kind) => { if (!told) { told = true; onProblem(kind); } };
+
+    // PORT (fork, todo #multi-tab-sync): two tabs are two apps over one IndexedDB, and every save writes the
+    // WHOLE chat record - so the tab that saves last silently overwrites the other's work. This is the cheap
+    // half of the fix: say what changed, and let the other tab re-read it before it writes. The stream itself
+    // cannot be shared (an in-flight answer belongs to one tab's fetch and AbortController) - that is a
+    // different item. The tombstone is the other half: without it, a tab still holding a chat that another tab
+    // deleted writes it back on its next save.
+    const TAB_ID = Math.random().toString(36).slice(2);
+    const chan = (typeof root.BroadcastChannel === "function") ? new root.BroadcastChannel("strata") : null;
+    // A BroadcastChannel keeps its process alive until it is closed - harmless in a browser tab, which is
+    // alive anyway, and a hang in the node harnesses that load this file (serve/test_web_history.js). unref()
+    // says "do not hold the event loop for me" where it exists; browsers have no such method and are unaffected.
+    if (chan && typeof chan.unref === "function") chan.unref();
+    const tombstones = new Map();
+    const TOMBSTONE_MS = 10 * 60 * 1000;
+    const tell = (kind, id, extra) => {
+      if (!chan) return;
+      try { chan.postMessage({kind, id, tab: TAB_ID, at: Date.now(), ...(extra || {})}); }
+      catch (e) { /* a closed channel changes nothing */ }
+    };
+    const tombstoned = (id) => {
+      const at = tombstones.get(id);
+      if (!at) return false;
+      if (Date.now() - at > TOMBSTONE_MS) { tombstones.delete(id); return false; }
+      return true;
+    };
+    if (chan) chan.onmessage = (e) => {
+      const m = (e && e.data) || {};
+      if (m.tab === TAB_ID) return;                     // our own echo
+      if (m.kind === "deleted") tombstones.set(m.id, m.at || Date.now());
+      onRemote(m);
+    };
 
     function open() {
       return new Promise((resolve) => {
@@ -46,28 +78,48 @@
         req.transaction.onabort = () => resolve([]);        // an aborted read fires abort, not error: do not hang
       });
     }
+    // one record read, for the other tab's re-read before a write
+    function get(id) {
+      return new Promise((resolve) => {
+        if (!db) { resolve(null); return; }
+        let req, t;
+        try { t = db.transaction("chats", "readonly"); req = t.objectStore("chats").get(id); }
+        catch (e) { resolve(null); return; }              // the connection is closed: nothing to read
+        req.onsuccess = () => resolve(req.result || null);
+        req.onerror = () => resolve(null);
+        t.onabort = () => resolve(null);
+      });
+    }
     // a request that fails because the storage is full aborts the transaction, so it fires abort rather than error
     function watch(t) {
       const warn = () => problem(t.error && t.error.name === "QuotaExceededError" ? "quota" : "failed");
       t.onerror = warn; t.onabort = warn;
     }
-    function put(chat) {                                  // one record per chat: not the whole list for one message
+    function put(chat, restored) {                        // one record per chat: not the whole list for one message
       if (!db) return;
+      if (tombstoned(chat.id) && !restored) return;       // deleted in another tab: this one must not bring it back
+      if (restored) tombstones.delete(chat.id);           // an Undo is deliberate, not a stale tab writing
+      chat.rev = (chat.rev || 0) + 1;                     // a counter another tab can compare against
       // the same closed connection as above: a write that cannot start is a write that did not happen, and the
       // reader is told once - it must not take the turn, or the chat, down with it
       let t;
       try { t = db.transaction("chats", "readwrite"); } catch (e) { problem("failed"); return; }
       t.objectStore("chats").put(chat);
       watch(t);
+      tell("chat", chat.id, restored ? {restored: true} : {});
     }
     function remove(id) {
       if (!db) return;
+      tombstones.set(id, Date.now());
       let t;
       try { t = db.transaction("chats", "readwrite"); } catch (e) { problem("failed"); return; }
       t.objectStore("chats").delete(id);
       watch(t);
+      tell("deleted", id);
     }
-    return {start, all, put, remove, get usable() { return !!db; }};
+    return {start, all, get, put, remove,
+            tombstoned, relive: (id) => tombstones.delete(id),
+            get usable() { return !!db; }};
   }
   const api = {createChatStore};
   root.StrataChatStore = api;

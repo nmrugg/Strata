@@ -2347,6 +2347,10 @@ async function generateReply(opts = {}) {
   if (finishing) { delete m.stopped; delete m.meta; m.fromThinking = true; }
   else messages.push(m);
   renderChat();
+  saveChat(chat, false);       // PORT (fork, item crash-recovers-last-turn): the answer's row exists in the
+                               //                       record from the moment the turn starts, so a tab that
+                               //                       dies mid-turn leaves the question AND the turn it was
+                               //                       answering, and another tab can see both.
   const controller = new AbortController();
   // the turn carries the chat it belongs to; the row is looked up every frame rather than captured once,
   // because switching chats (or any renderChat) destroys the element this was painting into

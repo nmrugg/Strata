@@ -738,7 +738,7 @@ console.log(JSON.stringify(bad));
         # browser's, not the server's" is the point.
         self.assertIn('idb.open("strata", 1)', self.store)
         self.assertIn('createObjectStore("chats", {keyPath: "id"})', self.store)
-        self.assertIn("function put(chat)", self.store)                   # one record per chat, not the whole list
+        self.assertIn("function put(chat, restored)", self.store)         # one record per chat, not the whole list
         self.assertIn("function remove(id)", self.store)
         self.assertIn("chatStore.put(H.cleanChat(c", self.ui)             # the page writes through that store
         for src in (self.js, self.ui, self.store):
@@ -776,7 +776,7 @@ console.log(JSON.stringify(bad));
         quota = self.body("watch", self.store)
         self.assertIn("t.onerror = warn; t.onabort = warn;", quota)
         self.assertIn('t.error.name === "QuotaExceededError"', quota)      # the message is about a full storage
-        self.assertIn('return {start, all, put, remove, get usable()', self.store)   # the page asks, once
+        self.assertIn("return {start, all, get, put, remove,", self.store)            # one store, one way in
         # and a connection the browser closed under the page degrades to memory rather than taking the start
         # down with it (the transaction THROWS; case 126 of the harness drives it)
         self.assertEqual(self.store.count("catch (e) { problem(\"failed\")"), 3)
