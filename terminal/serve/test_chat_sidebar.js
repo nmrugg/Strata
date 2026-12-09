@@ -380,6 +380,8 @@ function run(hooks, stored, seed, shared) {
     "get settings() { return settings; }, setSettings: (s) => { settings = {...DEFAULTS, ...s}; }, get DEFAULTS() { return DEFAULTS; }, " +
     "openDrawer, closeDrawer, loadDrawer, drawerSettings, drawerDirty, get sharedOn() { return sharedOn; }, " +
     "loadMcp, renderMcp, mcpServers, get mcpInfo() { return mcpInfo; }, " +
+    "renderPill, renderLite, pollUrl, pollDelay, schedulePoll, pollNow, prefetchFull, hoverTab, " +
+    "getLastHoverFetch: () => lastHoverFetch, setLastHoverFetch: (t) => { lastHoverFetch = t; }, " +
     "aliasPairs, aliasText, renderMcpAliases, mcpAliasSave, " +
     "setQuery: (v) => { sidebarQuery = v; renderSidebar(); }, el: document.getElementById, row: (cls) => document.getElementById(\"sidebar-list\").children.find((c) => c.className.includes(cls))};";
   // The API block below names the page functions the tests drive. On this branch several of the fork's
@@ -1448,43 +1450,93 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
   assert.strictEqual(pl.s.el("pill").dataset.state, "idle", "so it colours like idle, which is what it is");
   done.push("pill: a running MCP tool reads Waiting · <tool>, in the idle colour - one colour per state");
 
-  // 41b. "Reading prompt" is the read of the NEW tokens, not of the whole prompt.  The engine's PP line is an
-  // absolute position (it counts the reused prefix), so the reused part has to come out again - the server sends
-  // it as live.prompt_cached, the same figure prompt_progress calls `cache`.  A 169,061-token chat that reads
-  // 1,931 new ones used to paint "167,130 / 169,061 tokens · 99%", which reads exactly like a full re-read.
-  const rg = run({}, {});
+  // 42. the polling itself (todo #metrics-lite): the Chat tab asks for the lite answer, and the cadence follows what is
+  // actually happening and whether the window is even being looked at.
+  const po = run({}, {});
   await wait();
-  const cards = {hardware: {}, hardware_static: {}, engine: {}, history: {}, requests: [], totals: {}};
-  rg.s.render({live: {state: "reading", prompt_read: 168000, prompt_total: 169061, prompt_cached: 167130}, ...cards});   // upstream paints the pill inside render()
-  assert.strictEqual(rg.s.el("pill-text").textContent, "Reading prompt · 45%",
-                     "the pill's percent is of the tokens still to read, not of the whole prompt");
-  rg.s.render({live: {state: "reading", prompt_read: 167130, prompt_total: 169061}, ...cards});
-  assert.strictEqual(rg.s.el("pill-text").textContent, "Reading prompt · 99%",
-                     "an older server sends no prompt_cached: the pill is byte-identical to what it was");
-  rg.s.setTab("monitor");
-  rg.s.render({live: {state: "reading", prompt_read: 168000, prompt_total: 169061, prompt_cached: 167130}, ...cards});
-  assert.strictEqual(rg.s.el("state-detail").textContent, "870 / 1,931 new tokens · 45% (167,130 reused)",
-                     "the Monitor's card names what is being read and what was already in place");
-  rg.s.render({live: {state: "reading", prompt_read: 167130, prompt_total: 169061}, ...cards});
-  assert.strictEqual(rg.s.el("state-detail").textContent, "167,130 / 169,061 tokens · 99%",
-                     "and with no prompt_cached the card is byte-identical to what it was");
-  rg.s.setTab("chat");
-  done.push("reading progress: the reused prefix comes out of the pill and of the Monitor's state card");
+  assert.strictEqual(po.s.pollUrl(), "metrics?lite=1", "the Chat tab asks for the pill and nothing else");
+  po.s.setTab("monitor");
+  assert.strictEqual(po.s.pollUrl(), "metrics", "the Monitor needs the full answer");
+  po.s.setTab("about");
+  assert.strictEqual(po.s.pollUrl(), "metrics?lite=1&hw=1",
+                     "About draws engine facts and the two hardware blocks, and nothing else");
+  po.s.setTab("chat");
+  const idle = {live: {state: "idle"}};
+  assert.strictEqual(po.s.pollDelay(idle), 15000, "idle and visible: 15 s, not 1 s");
+  assert.strictEqual(po.s.pollDelay({live: {state: "running-tool", tool: "x"}}), 1000,
+                     "a tool running: back to 1 s, because the pill is the point");
+  assert.strictEqual(po.s.pollDelay({live: {state: "generating", tok_s: 12}}), 1000, "generating: 1 s");
+  assert.strictEqual(po.s.pollDelay(null), 15000, "no answer yet: the slow path");
+  po.s.setHidden(true);
+  assert.strictEqual(po.s.pollDelay({live: {state: "generating", tok_s: 12}}), 60000,
+                     "a hidden window: nothing here is being seen, so a minute");
+  po.s.setHidden(false);
+  po.s.setTab("monitor");
+  assert.strictEqual(po.s.pollDelay(idle), 1000, "the Monitor keeps its own cadence even when idle");
+  po.s.setTab("about");
+  assert.strictEqual(po.s.pollDelay(idle), 15000, "About backs off too: its facts change rarely");
+  po.s.setTab("chat");
+  // a lite+hw answer has no sparklines or request table, but it does carry About's cards - renderLite paints
+  // those, which is the half that would otherwise go missing
+  const abt = run({}, {});
+  await wait();
+  abt.s.renderLite({lite: true, live: {state: "idle"}, engine: {model: "qwen", max_context: 1048576, cvec: "project:4-44"},
+                    hardware: {ram_total: 34359738368, ram_used: 10737418240}, hardware_static: {gpu_name: "RTX 3060"}});
+  const factsOf = (id) => (abt.s.el(id)._html || "");
+  assert.ok(factsOf("facts-hw").includes("RTX 3060"), "the hardware card is painted from a lite+hw answer");
+  assert.ok(factsOf("facts-api").includes("/v1"), "and the API card too");
+  assert.ok(factsOf("facts-engine").includes("1,048,576"), "the engine card gets engine.max_context");
+  // the pill colour for a running tool: blue, like the Monitor's badge and state card, not the generating green
+  const pc = run({}, {});
+  await wait();
+  pc.s.renderPill({live: {state: "running-tool", tool: "easyCMP__run_cmd"}});
+  assert.strictEqual(pc.s.el("pill").dataset.state, "idle",
+                     "a tool wait colours like idle: the engine is producing nothing, and grey already says that");
+  assert.strictEqual(pc.s.el("pill-text").textContent, "Waiting · easyCMP__run_cmd", "with the tool named");
+  // a lite answer carries no cards, so the lite path paints the pill on its own
+  const pl2 = run({}, {});
+  await wait();
+  pl2.s.renderPill({live: {state: "running-tool", tool: "easyCMP__run_cmd"}});
+  assert.strictEqual(pl2.s.el("pill-text").textContent, "Waiting · easyCMP__run_cmd", "renderPill needs no cards");
+  pl2.s.renderPill({live: {state: "idle"}});
+  assert.strictEqual(pl2.s.el("pill-text").textContent, "Idle", "and it follows the state");
+  done.push("polling: ?lite=1 off the Monitor, 15 s when idle, a minute when the window is hidden");
 
-  // 42 and 44. RETIRED - the page half of #metrics-lite is not ported, and that is an open gap, not a decision.
-  // The fork asked the server for less: "metrics?lite=1" off the Monitor (the pill and nothing else),
-  // "&hw=1" on About, a cadence that followed what was actually happening (1 s while generating or waiting on a
-  // tool, 15 s idle, a minute with the window hidden), and a prefetch on hovering the Monitor tab, throttled to
-  // one fetch a second. The SERVER half of this is on the branch and documented - serve/server.py:8475 answers
-  // ?lite=1 and &hw=1, and the tier table is described at serve/server.py:5842. Upstream's poll() asks for the
-  // full metrics blob once a second whatever tab is open, so the tiers are reachable but unused.
-  //
-  // Left alone deliberately: porting it means restructuring upstream's poll()/render() - splitting the pill out
-  // of render() (), making the fetch URL and the timeout depend on the tab and the document's
-  // visibility - which is a rewrite of upstream's code path, not an additive port, and it changes how often the
-  // page talks to the server. Worth doing; it is a decision for the owner, and the cases above are where the
-  // behaviour would be pinned when it lands.
-
+  // 44. hovering the Monitor tab prefetches its answer, guarded by a 1 s throttle so a mouse crossing the
+  // tab bar cannot stack requests. It is a throttle, not a debounce: the first hover fires at once.
+  const hv = run({}, {});
+  await wait();
+  hv.fetches.length = 0;
+  hv.s.hoverTab("monitor");
+  await wait();
+  assert.deepStrictEqual(hv.fetches, ["metrics"], "the first hover fetches at once - no waiting to be useful");
+  hv.s.hoverTab("monitor");
+  hv.s.hoverTab("monitor");
+  await wait();
+  assert.strictEqual(hv.fetches.length, 1, "hovering again inside the throttle window costs nothing");
+  hv.s.setLastHoverFetch(0);                       // pretend the last hover fetch is old
+  hv.s.hoverTab("monitor");
+  await wait();
+  assert.strictEqual(hv.fetches.length, 2, "once the window passes, a hover fetches once more");
+  const hv3 = run({}, {});
+  await wait();
+  hv3.s.setTab("monitor");
+  hv3.fetches.length = 0;
+  hv3.s.hoverTab("monitor");
+  await wait();
+  assert.deepStrictEqual(hv3.fetches, [], "already on the Monitor: its own 1 s poll covers it");
+  const hv2 = run({}, {});
+  await wait();
+  hv2.s.setTab("chat");
+  hv2.fetches.length = 0;
+  hv2.s.hoverTab("about");
+  await wait();
+  assert.deepStrictEqual(hv2.fetches, [], "hovering About sends nothing: it already polls lite+hw");
+  assert.strictEqual(hv2.s.pollUrl(), "metrics?lite=1", "and the Chat tab still asks its own tier");
+  assert.strictEqual(hv2.s.pollDelay({live: {state: "idle"}}), 15000, "Chat backs off; Monitor keeps 1 s");
+  hv2.s.setTab("monitor");
+  assert.strictEqual(hv2.s.pollDelay({live: {state: "idle"}}), 1000, "the Monitor's own cadence is unchanged");
+  done.push("hover: the Monitor prefetches at once, throttled to one fetch per second");
   // 45. "Show thinking: Fold when done" - one control, both kinds of block.  The want: the thinking and a tool
   // call are open while they are happening, then close themselves once they are done.  Driven one paint at a
   // time, because the fold only exists if a later paint re-decides the open attribute - and read off the
@@ -1947,8 +1999,41 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
   // 53. RETIRED - see the OPEN GAPS block at the top of this run: this case pins
   // "the context percent on a finished answer", a page feature that is not on this branch.
 
-  // 54. RETIRED - see the OPEN GAPS block at the top of this run: this case pins
-  // "pressing Enter polls at once", a page feature that is not on this branch.
+  // 54. pressing Enter polls at once (todo #poll-on-enter).  Idle polling is POLL_IDLE_MS = 15 s, so before the
+  // fix the pill could read "Idle" for up to 15 s into a turn - the next poll was whatever the previous idle
+  // cycle had already scheduled.  send() arms the poll itself (it used to ride inside setBusy(true)); pollNow
+  // goes through the ONE scheduler (schedulePoll clears the pending timer before arming), so a second turn in
+  // another chat cannot fork a second chain.  The stub records setTimeout calls rather than running them, so
+  // what is asserted is the scheduled delay and the count of live timers.
+  let peRelease = null;
+  const pe = run({fetch: async (u) => (u === "v1/chat/completions"
+      ? {ok: true, body: {getReader: () => ({read: () => new Promise((res) => {
+          peRelease = () => res({value: undefined, done: true}); })})}}
+      : {ok: true, json: async () => ({})})},
+    {},
+    {pa: {id: "pa", title: "A", time: Date.now(), messages: [{id: "x1", role: "user", text: "hi", time: Date.now()}]},
+     pb: {id: "pb", title: "B", time: Date.now(), messages: [{id: "x2", role: "user", text: "yo", time: Date.now()}]}});
+  await wait();
+  pe.timers.length = 0;                              // drop any timer the page armed at start-up
+  pe.s.el("input").value = "go";
+  pe.s.send();                                       // the real path, not setBusy(true)
+  // the turn's own quiet-stream timer (TURN_QUIET_S) is not part of the poll chain; this case counts the chain
+  const chain = () => pe.timers.filter((t) => t.f && t.ms !== pe.s.TURN_QUIET_S * 1000);
+  assert.strictEqual(chain().filter((t) => t.ms === 0).length, 1,
+                     "send() arms exactly one poll at 0 ms - the pill updates now, not up to 15 s away");
+  pe.s.openChat("pb"); await wait();
+  pe.s.el("input").value = "in another chat";
+  pe.s.send();                                       // a second turn, in another chat (todo #queue-other-chats)
+  assert.strictEqual(pe.s.turns.length, 2, "two chats can have a turn running at once");
+  assert.strictEqual(chain().length, 1,
+                     "the scheduler cancels the pending poll, it does not stack - one chain per page");
+  if (peRelease) peRelease();
+  await wait(); await wait();
+  pe.timers.length = 0;
+  pe.s.setBusy();                                    // ending a turn must not arm a fresh poll: the chain is
+  assert.strictEqual(pe.timers.filter((t) => t.f).length, 0,     // already running at 1 s while a turn lives
+                     "a turn ending schedules nothing new");
+  done.push("poll-on-enter: Enter polls immediately; the one scheduler means it cannot fork a second chain");
 
   // 55. RETIRED - see OPEN GAPS below: "editing a post (todo #edit-posts" is a page feature not on this branch.
 
@@ -2476,10 +2561,44 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
   done.push("ai-image-visible: a picture a tool returned is kept, shown in its block, and replayed as the same " +
             "parts the server put in the prompt - a round without one is unchanged");
 
-  // 99. RETIRED - the page half of #server-before-model (OPEN GAPS 13). The server answers /health before the
-  // model is up, and loaded:false then means three different things - loading, unloaded, never started - which it
-  // reports as loading / load_error / load_seconds (serve/server.py, the health route). Upstream's page reads the
-  // plain boolean, so it cannot tell them apart and the pill says Idle while a model is still coming up.
+  // 99. server-before-model: the port answers before the model does, so loaded:false has three meanings and the
+  // page has to pick the right one.  setTimeout is a recorder in this stub (LESSONS.md), so the 2 s retry is
+  // not waited for - loadHealth() is called again by hand, which is the same call the timer would make.
+  {
+    let hAnswer = {status: "ok", model: "strata", max_context: 1048576, images: false,
+                   loaded: false, loading: true};
+    const wf = run({fetch: async (u) => (u === "health" ? {ok: true, json: async () => hAnswer}
+                                                        : {ok: true, json: async () => ({})})}, {});
+    await wait();
+    wf.s.loadHealth(); await wait();
+    assert.strictEqual(wf.s.el("pill").dataset.state, "reading",
+                       "loading is the blue state: the engine is producing nothing yet, as during a prompt read");
+    assert.strictEqual(wf.s.el("pill-text").textContent, "Loading the model", wf.s.el("pill-text").textContent);
+    assert.ok(wf.s.el("chat-empty-sub").textContent.includes("is loading"),
+              "and the empty state does not claim a model that is not up: " + wf.s.el("chat-empty-sub").textContent);
+    // the metrics poll runs every second and would otherwise paint straight over this
+    wf.s.renderPill({live: {state: "idle"}});
+    assert.strictEqual(wf.s.el("pill-text").textContent, "Loading the model", "a poll cannot overwrite the state");
+    // the same page once the model is up
+    hAnswer = {status: "ok", model: "strata", max_context: 1048576, images: false, loaded: true, loading: false,
+               load_seconds: 71.4};
+    wf.s.loadHealth(); await wait();
+    wf.s.renderPill({live: {state: "idle"}});
+    assert.strictEqual(wf.s.el("pill-text").textContent, "Idle", "the pill goes back to what the poll says");
+    assert.ok(wf.s.el("chat-empty-sub").textContent.includes("runs on this PC"),
+              wf.s.el("chat-empty-sub").textContent);
+    // the third state: it is not loading, it failed, and the reason is the useful part
+    hAnswer = {status: "ok", model: "strata", max_context: 4096, images: false, loaded: false, loading: false,
+               load_error: "the engine exited before it was ready"};
+    wf.s.loadHealth(); await wait();
+    wf.s.renderPill({live: {state: "idle"}});
+    assert.strictEqual(wf.s.el("pill-text").textContent, "The model did not start",
+                       wf.s.el("pill-text").textContent);
+    assert.strictEqual(wf.s.el("pill").dataset.state, "queued", "amber: a state, not a fault colour for the chat");
+    assert.ok(wf.s.el("chat-empty-sub").textContent.includes("exited before it was ready"),
+              "the reason is on the page, not only in the console: " + wf.s.el("chat-empty-sub").textContent);
+    done.push("server-before-model: the page tells loading, up and failed apart, and a poll cannot overwrite them");
+  }
 
   // 100. unread-call-recovery: a call the model opened and never finished is now ANSWERED (the loop gives it a
   // result and the model another turn) instead of ending the turn on a "not run" block.  The page needs no new

@@ -145,13 +145,28 @@ function syncThinkingUI() {
 function renderEmptyChat() {
   $("attach-btn").title = health.images ? tr("composer.attachPictures", "Attach a text file or a picture (or drop it here)")
                                         : tr("composer.attach", "Attach a text file (or drop it here). Pictures are not available with this model.");
-  $("chat-empty-sub").textContent = health.down
-    ? tr("chat.emptyDown", "{model} is not running right now. Start the server, or reload once it is up.", {model: health.model})
+  $("chat-empty-sub").textContent =
+    health.load_error ? health.load_error
+    : health.loading ? tr("chat.emptyLoading", "{model} is loading; the first start takes a minute or two.", {model: health.model})
+    : health.down ? tr("chat.emptyDown", "{model} is not running right now. Start the server, or reload once it is up.", {model: health.model})
     : tr("chat.emptyModel", "{model} runs on this PC. Nothing leaves it.", {model: health.model});
 }
 async function loadHealth() {
+  let h;
   try {
-    health = {...await (await fetch("health")).json(), down: false};
+    h = await (await fetch("health")).json();
+  } catch (e) {
+    // Nothing is answering at all - not started, or stopped, and this page was opened from the worker's cache.
+    // Say what is true then, rather than keeping the claim the page booted with (#offline-web-assets), and keep
+    // the pill on "Connecting" rather than letting a poll paint "Idle" over a server that is not there.
+    health = {...health, down: true, loading: false};
+    renderEmptyChat();
+    healthPill();
+    setTimeout(loadHealth, 2000);
+    return;
+  }
+  try {
+    health = {...h, down: false};
     store.set("model", health.model);              // the name a later offline boot will need
     // Inkling-2-Mini: a page that never saved a thinking level starts at the server's own default level (low), not at the Qwen default (high)
     if (health.family === "inkling2" && typeof settings !== "undefined" && !(store.get("sampling", {}) || {}).thinking) settings.thinking = "low";
@@ -161,11 +176,29 @@ async function loadHealth() {
     if (location.hash === "#images" && health.image_generation) showTab("images");
     StrataExperts.init({headers, timeStr});
     StrataExperts.probe().then((on) => { $("tab-btn-experts").hidden = !on; if (on && bootHash === "#experts" && tab === "chat") showTab("experts"); fitHeader(); });
+    if (health.load_error) {                        // the model did not come up: the reason is the sentence
+      $("chat-empty-sub").textContent = health.load_error;
+    }
+    if (health.loading) setTimeout(loadHealth, 2000);   // still loading: keep asking, and say so meanwhile
+    healthPill();
   } catch (e) {
-    health = {...health, down: true};              // nothing answered: say so where the page makes a claim
-    renderEmptyChat();
+    // a 200 we cannot read is still a server that answered; leave the last good health alone and retry
     setTimeout(loadHealth, 2000);
   }
+}
+
+// PORT (fork, item server-before-model): "loaded: false" means three different things once the port answers
+// before the model does - still loading, unloaded between requests, and never started (or failed to). The
+// server tells them apart with loading / load_error / load_seconds (serve/server.py, /health); without that
+// the pill read "Idle" through a two-minute first start, which is what this page's whole first run looks like.
+// One place decides what the pill says about the MODEL, so the metrics poll cannot paint "Idle" over it a
+// second later. Blue for loading: the engine is producing no tokens, which is what that colour already means
+// (LESSONS.md: one colour per state).
+function healthPill() {
+  if (health.down) { setPill("reading", tr("pill.connecting", "Connecting to the server")); return true; }
+  if (health.loading) { setPill("reading", tr("pill.loadingModel", "Loading the model")); return true; }
+  if (health.load_error) { setPill("queued", tr("pill.loadFailed", "The model did not start")); return true; }
+  return false;
 }
 
 // ------------------------------------------------------------------ Monitor
@@ -217,6 +250,54 @@ function setMetric(key, value, unit, sub, why) {
 
 let lastMetrics = null, metricsFailures = 0, keyWarned = false, mcpTick = 0;
 let metricsEpoch = 0;
+// PORT (fork, todo #metrics-lite): /metrics is ~7 KB and the Chat tab shows none of it but the header pill,
+// which reads about 256 bytes of it. Upstream asked for the whole answer once a second whatever the tab and
+// whether the page was even visible - about 26 MB an hour per open tab, and the server rebuilt the telemetry
+// snapshot and re-read the engine log to answer it. The server has answered ?lite=1 and &hw=1 all along
+// (serve/server.py:8475); this is the half that asks.
+const POLL_FULL_MS = 1000, POLL_LIVE_MS = 1000, POLL_IDLE_MS = 15000, POLL_HIDDEN_MS = 60000;
+const ACTIVE_STATES = ["reading", "generating", "running-tool", "queued"];
+function pollUrl() {
+  if (tab === "monitor") return reqShowAll ? "metrics?requests=all" : "metrics";
+  // About draws three blocks: engine facts and the two hardware ones. No sparklines, no request table, no
+  // conversation cache - so it asks for lite plus hardware rather than the whole answer.
+  if (tab === "about") return "metrics?lite=1&hw=1";
+  return "metrics?lite=1";          // the Chat tab: the pill and the projection flag, nothing else
+}
+function pollDelay(m) {
+  if (document.hidden) return POLL_HIDDEN_MS;                    // another window: nothing here is being seen
+  if (tab === "monitor") return POLL_FULL_MS;                    // the cards and sparklines keep their own cadence
+  if (turns.length || (m && ACTIVE_STATES.includes(m.live && m.live.state))) return POLL_LIVE_MS;
+  return POLL_IDLE_MS;                                           // idle: the pill has nothing new to say
+}
+// ONE scheduler, so a fresh poll always cancels the pending one: holding the handle is what makes pollNow()
+// mean "now" instead of "and also a second chain of polls from here on".
+let pollTimer = null;
+function schedulePoll(delay) { clearTimeout(pollTimer); pollTimer = setTimeout(poll, delay); }
+function pollNow() { schedulePoll(0); }
+document.addEventListener("visibilitychange", () => { if (!document.hidden) pollNow(); });
+
+// PORT (fork, todo #metrics-lite): hovering the Monitor tab fetches the full answer before the click, so its
+// cards paint at once instead of a second later. Chat and About already poll their own tiers, so only Monitor
+// needs this. A THROTTLE, not a debounce: at most one hover fetch a second, so a mouse crossing the tab bar
+// cannot stack requests, and the first hover fires at once. It runs outside the poll scheduler, so it cannot
+// fork a second chain.
+const HOVER_THROTTLE_MS = 1000;
+let lastHoverFetch = 0;
+function prefetchFull() {
+  fetch("metrics", {headers: headers()})
+    .then((r) => (r.ok ? r.json() : null))
+    .then((m) => { if (m) lastMetrics = m; })
+    .catch(() => {});                          // a failed prefetch is not a failure of anything
+}
+function hoverTab(name) {
+  if (name !== "monitor" || tab === "monitor") return;
+  const now = Date.now();
+  if (now - lastHoverFetch <= HOVER_THROTTLE_MS) return;
+  lastHoverFetch = now;
+  prefetchFull();
+}
+for (const b of document.querySelectorAll(".st-tab")) b.addEventListener("mouseenter", () => hoverTab(b.dataset.tab));
 // After Load or Unload returns, a poll that started earlier can still say the opposite. Hold the POST's state until a later
 // poll agrees, or until the first poll that started after the POST arrives. (PR #3550 by sakuumomo)
 let metricsHold = null;
@@ -231,28 +312,56 @@ const keyFrom = () => tr("toast.keyFrom", "That is the key the server was starte
 async function poll() {
   const epoch = ++metricsEpoch;
   try {
-    const r = await fetch(reqShowAll ? "metrics?requests=all" : "metrics", {headers: headers()});
+    const r = await fetch(pollUrl(), {headers: headers()});
     if (r.status === 401) {
       setPill("error", tr("pill.keyNeeded", "API key needed"));
       if (!keyWarned) { keyWarned = true; toast("warn", tr("pill.keyNeeded", "API key needed"), tr("toast.keyAbout", "This server needs a key: add it under About > Settings.") + " " + keyFrom(), 12000); }
     } else if (r.ok) {
       const m = await r.json();
       if (metricsHold && epoch <= metricsHold.after && !metricsAgree(m.live, metricsHold.state)) {
-        setTimeout(poll, 1000);
+        schedulePoll(POLL_LIVE_MS);            // a Load/Unload POST is still deciding: ask again soon
         return;
       }
       if (metricsHold && (metricsAgree(m.live, metricsHold.state) || epoch > metricsHold.after)) metricsHold = null;
-      lastMetrics = m;
+      const wasDown = metricsFailures >= 3;                       // the port answered again after refusing us
       metricsFailures = 0;
-      render(lastMetrics);
+      // A server that came back can be a DIFFERENT one: another model, another context, vision on or off. The
+      // tab read /health once when it opened, so without this it keeps sending the old model's name and keeps
+      // refusing a pasted picture because health.images says the old server had no encoder.
+      if (wasDown) loadHealth();
+      // a lite answer carries no sparklines, request table or cache: paint what it does carry, and merge it
+      // into the last full answer so switching to the Monitor paints at once rather than a poll later
+      if (m.lite) { lastMetrics = {...(lastMetrics || {}), ...m}; renderLite(m); }
+      else { lastMetrics = m; render(m); }
+      schedulePoll(pollDelay(m));
+      if (tab === "monitor" && ++mcpTick % 10 === 0) loadMcp();   // server states change rarely: every 10 s
+      return;
     } else {
       throw new Error(`HTTP ${r.status}`);
     }
   } catch (e) {
-    if (++metricsFailures === 3) setPill("error", tr("pill.unreachable", "Server not reachable"));
+    if (++metricsFailures === 3) {
+      setPill("error", tr("pill.unreachable", "Server not reachable"));
+      // PORT (fork, item dead-turn-recovers): three failed polls means nothing is listening on the port. A
+      // turn that was talking to it cannot finish and cannot error - its reader waits on a connection nobody
+      // will write to again - so it stayed in `turns` and every later message of that chat lined up behind a
+      // turn that could never end. The page looked hung on Submit; Stop was the only way out (the owner's
+      // report, 2026-11-28: the server was closed and restarted, the tab never reloaded). This clears it.
+      loseTurns(tr("turn.lostServer", "the server stopped answering"));
+    }
   }
-  if (tab === "monitor" && ++mcpTick % 10 === 0) loadMcp();       // server states change rarely: every 10 s
-  setTimeout(poll, 1000);
+  schedulePoll(pollDelay(lastMetrics));
+}
+
+// End every running turn with a reason. The turn's own catch reads turn.lost and writes it into the message,
+// instead of letting the AbortError mean "the user pressed Stop" (m.stopped).
+function loseTurns(why) {
+  const n = turns.length;
+  if (!n) return;
+  for (const t of turns) { t.lost = why; t.controller.abort(); }
+  toast("error", tr("turn.serverGone", "The server went away"),
+        tr("turn.serverGoneText", "{n} turn(s) ended: {why}. Send again once it is back.",
+           {n: n, why: why}), 6000);
 }
 
 function setPill(state, text) {
@@ -397,11 +506,13 @@ const promptCached = (live) => live.prompt_cached || 0;
 const promptNew = (live) => Math.max(0, (live.prompt_read || 0) - promptCached(live));
 const promptUnreused = (live) => Math.max(0, (live.prompt_total || 0) - promptCached(live));
 
-function render(m) {
-  const live = m.live || {}, hw = m.hardware || {}, st = m.hardware_static || {}, eng = m.engine || {}, h = m.history || {};
-  const last = (m.requests || [])[0];
-  // the header pill. modelOp and a local load win over "N queued": with parallel requests, queued stays up through
-  // ensure_loaded(), and metrics stay "unloaded" until the engine is READY. An image POST in that window is still a load.
+// The header pill, on its own: it is all a ?lite=1 answer carries, and one place deciding it is what keeps the
+// full and the lite paths from disagreeing. modelOp and a local load win over "N queued": with parallel
+// requests, queued stays up through ensure_loaded(), and metrics stay "unloaded" until the engine is READY. An
+// image POST in that window is still a load.
+function renderPill(m) {
+  if (healthPill()) return;                        // the model's own state outranks what a poll happens to say
+  const live = m.live || {};
   const localLoad = live.state === "unloaded" && (busy != null || imageBusy);
   if (modelOp === "load") {
     setPill("idle", tr("model.loading", "Loading…"));
@@ -436,6 +547,19 @@ function render(m) {
   }
   modelButton(live);
   if (!modelOp && !localLoad && live.queued > 0) setPill("queued", tr("pill.queued", "{n} queued", {n: live.queued}));
+}
+
+// what a ?lite=1 / lite+hw answer can paint: the pill, and on About the three blocks it carries. Without this
+// the lite tiers would be reachable but useless off the Monitor.
+function renderLite(m) {
+  renderPill(m);
+  if (m.hardware) renderAbout(m.engine || {}, m.hardware, m.hardware_static || {});
+}
+
+function render(m) {
+  const live = m.live || {}, hw = m.hardware || {}, st = m.hardware_static || {}, eng = m.engine || {}, h = m.history || {};
+  const last = (m.requests || [])[0];
+  renderPill(m);
   if (tab === "monitor") renderMonitor(live, hw, st, eng, h, last, m.requests || [], m.totals, m.requests_kept);
   if (tab === "monitor") renderConvCache(m.conversation_cache);
   if (tab === "about") renderAbout(eng, hw, st);
@@ -2133,6 +2257,9 @@ async function generateReply(opts = {}) {
   busy = turn;
   setBusy(true);
   paintLive();
+  pollNow();      // PORT (fork, todo #poll-on-enter): idle polling is 15 s, so the pill used to be able to read
+                  // "Idle" for a quarter of a minute into a turn. The turn asks for its own poll. It goes
+                  // through schedulePoll, so it cannot fork a second chain.
 
   const body = {model: health.model, messages: finishing ? finishMessages(m) : apiMessages(), stream: true,
                 reasoning_effort: finishing ? "none" : settings.thinking};
