@@ -66,10 +66,16 @@
   }
   const cleanChat = (c) => ({...c, messages: cleanMessages(c.messages)});
 
-  // "today" | "yesterday" | "week" | "month" | "older", by calendar days back from now
+  // "today" | "yesterday" | "week" | "month" | "older", by CALENDAR days back from now - not by a count of
+  // 24-hour periods (todo #sidebar-yesterday, PORT from the fork). A chat written at 23:59 yesterday and read at
+  // noon today is one calendar day back; the arithmetic said 0 and labelled it Today, and nothing was ever
+  // Yesterday until it was 24 to 48 hours old. The day number is the UTC midnight of the LOCAL date, so the
+  // difference is whole days whatever the clock says and whatever the reader's offset from UTC is.
+  const dayNo = (t) => { const d = new Date(t); return Math.floor(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / 86400000); };
   function groupKey(t, now = Date.now()) {
-    const days = Math.floor((now - t) / 86400000);
-    if (!days) return "today";
+    if (!Number.isFinite(t)) return "older";            // a record with no time has no group to name
+    const days = dayNo(now) - dayNo(t);
+    if (days <= 0) return "today";
     if (days === 1) return "yesterday";
     if (days <= 7) return "week";
     if (days <= 30) return "month";

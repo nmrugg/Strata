@@ -113,7 +113,10 @@ function saveApiKey(notify = false) {
 $("api-key").oninput = () => saveApiKey();
 $("api-key").onchange = () => saveApiKey(true);
 
-let health = {model: "strata", family: null, images: false, max_context: 0};
+// PORT (fork, item offline-web-assets): a page opened from the worker's cache never gets a /health to ask, so
+// the model name is remembered here, and `down` says whether this page has actually spoken to a server. Both
+// feed the one sentence the empty chat says out loud - "runs on this PC" is not true with nothing answering.
+let health = {model: store.get("model", "strata"), family: null, images: false, max_context: 0, down: false};
 function thinkingForFamily(v, family = health && health.family) {
   if (family === "hy4") {
     if (v === "none" || v === "no_think" || v === "off") return "none";
@@ -142,11 +145,14 @@ function syncThinkingUI() {
 function renderEmptyChat() {
   $("attach-btn").title = health.images ? tr("composer.attachPictures", "Attach a text file or a picture (or drop it here)")
                                         : tr("composer.attach", "Attach a text file (or drop it here). Pictures are not available with this model.");
-  $("chat-empty-sub").textContent = tr("chat.emptyModel", "{model} runs on this PC. Nothing leaves it.", {model: health.model});
+  $("chat-empty-sub").textContent = health.down
+    ? tr("chat.emptyDown", "{model} is not running right now. Start the server, or reload once it is up.", {model: health.model})
+    : tr("chat.emptyModel", "{model} runs on this PC. Nothing leaves it.", {model: health.model});
 }
 async function loadHealth() {
   try {
-    health = await (await fetch("health")).json();
+    health = {...await (await fetch("health")).json(), down: false};
+    store.set("model", health.model);              // the name a later offline boot will need
     // Inkling-2-Mini: a page that never saved a thinking level starts at the server's own default level (low), not at the Qwen default (high)
     if (health.family === "inkling2" && typeof settings !== "undefined" && !(store.get("sampling", {}) || {}).thinking) settings.thinking = "low";
     renderEmptyChat();
@@ -156,6 +162,8 @@ async function loadHealth() {
     StrataExperts.init({headers, timeStr});
     StrataExperts.probe().then((on) => { $("tab-btn-experts").hidden = !on; if (on && bootHash === "#experts" && tab === "chat") showTab("experts"); fitHeader(); });
   } catch (e) {
+    health = {...health, down: true};              // nothing answered: say so where the page makes a claim
+    renderEmptyChat();
     setTimeout(loadHealth, 2000);
   }
 }
@@ -925,7 +933,11 @@ const mcpSignature = () => mcpServers().map((s) => `${s.name}${s.off ? "-off" : 
 function mcpCostText() {
   if (!mcpChangedServers().length) return "";
   if (mcpPaid.get(chatId) === mcpSignature()) return "";   // this conversation has already read it back
-  const n = (messages[messages.length - 1] && messages[messages.length - 1].usage || {}).prompt_tokens || 0;
+  // the figure is the last one THIS conversation actually paid - not the last message's, which after a turn that
+  // sent no usage (a stopped stream, an error) would be nothing and leave the note silent when it is owed
+  const paid = (m) => (m && m.usage && m.usage.prompt_tokens) || 0;
+  let n = 0;
+  for (let i = messages.length - 1; i >= 0 && !n; i--) n = paid(messages[i]);
   return n ? `This re-reads ${fmt(n)} tokens in this conversation.` : "";
 }
 async function mcpWrite(body, label) {
@@ -1121,8 +1133,21 @@ function inline(s) {
   const codes = [];
   s = s.replace(/`([^`\n]+)`/g, (_, c) => { codes.push(c); return `\u0000${codes.length - 1}\u0000`; });
   s = esc(s)
-    .replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>")
+    // PORT (fork, todo #markdown-emphasis): the whole set of emphasis forms a reader actually types.
+    // ***both*** first, so the two-star rule below cannot eat half of it.
+    .replace(/\*\*\*([^*\n]+)\*\*\*/g, "<strong><em>$1</em></strong>")
+    // bold, allowing single stars inside: `**3. Pictures the model *types*, ...**` used to fail the whole rule
+    // (the content class excluded every asterisk), so the reader saw literal ** around bold-that-contained-italics
+    .replace(/\*\*((?:[^*\n]|\*(?!\*))+)\*\*/g, "<strong>$1</strong>")
     .replace(/(^|[^*\w])\*([^*\n]+)\*(?![*\w])/g, "$1<em>$2</em>")
+    // `__bold__` is the pair of the `_emphasis_` rule below, with the same guards: an underscore inside a word
+    // (strata__mcp__tools, a__b) is part of the identifier, not markup. Runs before the single-underscore rule;
+    // that one cannot match `__x__` anyway (its content excludes _), but the order keeps the two readable.
+    .replace(/(^|[^_\w])__([^_\n]+)__(?![_\w])/g, "$1<strong>$2</strong>")
+    // `_emphasis_` too, with the same guards: an underscore inside a word (strata_mcp_tools, a_b_c) is part of
+    // the identifier, not markup. Code spans are stashed away before this runs, so `x_y` is already safe.
+    .replace(/(^|[^_\w])_([^_\n]+)_(?![_\w])/g, "$1<em>$2</em>")
+    .replace(/~~([^~\n]+)~~/g, "<del>$1</del>")
     .replace(/\[([^\]\n]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
   return s.replace(/\u0000(\d+)\u0000/g, (_, i) => `<code class="inline">${esc(codes[+i])}</code>`);
 }
@@ -1392,7 +1417,10 @@ function blocks(text) {
     let m;
     if (!l.trim()) { flushPara(); flushList(); continue; }
     if ((m = l.match(/^(#{1,6})\s+(.*)$/))) { flushPara(); flushList(); out.push(`<${m[1].length <= 2 ? "h3" : "h4"}>${inline(m[2])}</${m[1].length <= 2 ? "h3" : "h4"}>`); continue; }
-    if (/^\s*([-*_])\s*\1\s*\1[\s\1]*$/.test(l)) { flushPara(); flushList(); out.push("<hr>"); continue; }
+    // PORT (fork, item markdown-cheatsheet-gaps): a rule of THREE OR MORE, not exactly three. The old test put
+    // the backreference inside a character class ([\s\1]), and in JavaScript that is not a backreference at all -
+    // it is a literal "1" - so "-----" and "***" with four stars fell through into a paragraph.
+    if (/^\s*([-*_])(?:\s*\1){2,}\s*$/.test(l)) { flushPara(); flushList(); out.push("<hr>"); continue; }
     if ((m = l.match(/^>\s?(.*)$/))) { flushPara(); flushList(); out.push(`<blockquote>${inline(m[1])}</blockquote>`); continue; }
     if (/^\s*\|.*\|\s*$/.test(l) && i + 1 < lines.length && /^\s*\|?[\s:-]+\|[\s|:-]*$/.test(lines[i + 1])) {
       flushPara(); flushList();
@@ -1573,37 +1601,18 @@ function toolHtml(t, k, m, streaming) {
     `<span class="st-badge ${cls}">${esc(label)}</span>${t.ms != null && t.state !== "skipped" ? `<span class="muted small">${fmt(t.ms / 1000, 1)} s</span>` : ""}` +
     `${icon("chevron", "st-icon st-icon--sm st-chev")}</summary><div class="st-collapse__body">${body}</div></details>`;
 }
-// Raster tool results are same-origin cached files; credentials stay in request headers.
-const mediaBlobs = new Map();
-let mediaEpoch = 0;
-function clearToolMedia() {
-  mediaEpoch++;
-  for (const pending of mediaBlobs.values()) pending.then((url) => URL.revokeObjectURL(url), () => {});
-  mediaBlobs.clear();
-}
-window.addEventListener("pagehide", clearToolMedia);
-window.addEventListener("pageshow", (event) => { if (event.persisted) hydrateToolImages(document); });
-function safeToolMedia(url) { return typeof url === "string" && /^tool-media\/[0-9a-f]{64}\.(png|jpg|webp)$/.test(url); }
+// Tool pictures arrive as data: URLs - the bytes belong to the conversation, not to a folder on the drive
+// (serve/mcp.py image_payloads; HANDOFF trap 11 says this is a deliberate divergence from upstream's cached
+// tool-media/<sha>.png, and that re-merging mcp.py resurrects the cache unless the page is re-applied too).
+// So there is nothing to fetch, no blob to keep alive, and no cache file that can go missing under an old chat.
+// What the page checks is the shape it was promised: one of the three image types the server admits, with a
+// base64 payload. Anything else - a file path, an http: URL, a tool's own claim about its content type - is
+// not rendered.
+const TOOL_IMAGE = /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/]+=*$/;
 function toolImages(t) {
-  return (t.images || []).filter((im) => safeToolMedia(im.url)).map((im) =>
-    `<figure class="tool-image"><img data-tool-image="${esc(im.url)}" alt="Tool image" loading="lazy">` +
-    `<figcaption><a class="st-btn" data-tool-download="${esc(im.url)}" download="${esc(im.name || "generated-image.png")}">Download image</a></figcaption></figure>`).join("");
-}
-function hydrateToolImages(root) {
-  root.querySelectorAll("[data-tool-image]").forEach((img) => {
-    const url = img.dataset.toolImage, epoch = mediaEpoch;
-    if (!safeToolMedia(url)) return;
-    if (!mediaBlobs.has(url)) mediaBlobs.set(url, fetch(url, {headers: headers()}).then((r) => {
-      if (!r.ok) throw new Error("Image unavailable");
-      return r.blob();
-    }).then((b) => URL.createObjectURL(b)).catch((e) => {if (epoch === mediaEpoch) mediaBlobs.delete(url); throw e;}));
-    mediaBlobs.get(url).then((blob) => {
-      if (epoch !== mediaEpoch || !img.isConnected) return;
-      img.src = blob;
-      const a = img.closest("figure").querySelector("[data-tool-download]");
-      a.href = blob;
-    }).catch(() => { img.alt = "Image unavailable; try refreshing"; });
-  });
+  return (t.images || []).filter((im) => TOOL_IMAGE.test(im.url || "")).map((im) =>
+    `<figure class="tool-image"><img src="${esc(im.url)}" alt="Tool image" loading="lazy">` +
+    `<figcaption><a class="st-btn" href="${esc(im.url)}" download="${esc(im.name || "tool-image.png")}">Download image</a></figcaption></figure>`).join("");
 }
 // the answer's text with the tool blocks where the model called them
 // math (opt-in, serve/web/math.js): formulas become placeholders before the Markdown runs and are drawn after it
@@ -1771,7 +1780,6 @@ function updateAssistant(el, m, streaming) {
     const was = [...bubble.querySelectorAll(SCROLL_BOXES)].map((pre) =>
       ({top: pre.scrollTop, left: pre.scrollLeft, follow: nearEnd(pre, 48)}));
     bubble.innerHTML = answerHtml(m);
-    hydrateToolImages(bubble);
     if (settings.math) StrataMath.hydrate(bubble);
     const now = [...bubble.querySelectorAll(SCROLL_BOXES)];
     for (let i = 0; i < was.length && i < now.length; i++) {
@@ -1929,9 +1937,13 @@ function assistantMessages(m) {
     out.push({role: "assistant", content: m.text.slice(pos, at).trim(),
               tool_calls: calls.map((t) => ({id: t.id, type: "function", function: {name: t.name, arguments: JSON.stringify(t.arguments || {})}}))});
     for (const t of calls) {
-      const pictures = t.vision ? (t.images || []).filter((im) => safeToolMedia(im.url)) : [];
+      // PORT of the branch's own wire shape (trap 11): the picture's bytes live in the conversation, so they go
+      // back the way they came - a data: URL, the same shape a user's own picture arrives in. Upstream sent a
+      // `strata-tool-media:<file>` reference and resolved it against a server-side cache; that cache is gone, so
+      // a reference would be a picture the model never sees and the chat would silently lose what it looked at.
+      const pictures = t.vision ? (t.images || []).filter((im) => TOOL_IMAGE.test(im.url || "")) : [];
       const content = pictures.length ? [{type: "text", text: t.result}, ...pictures.map((im) =>
-        ({type: "image_url", image_url: {url: "strata-tool-media:" + im.url.split("/").pop()}}))] : t.result;
+        ({type: "image_url", image_url: {url: im.url}}))] : t.result;
       out.push({role: "tool", tool_call_id: t.id, content});
     }
     pos = at;
@@ -2064,6 +2076,10 @@ async function send(payload) {
     store.set(key, "");                              // the text is in the conversation now; the draft is spent
     autosize();
   }
+  // PORT (fork, item crash-recovers-last-turn): the question is on disk before the answer starts. Upstream
+  // wrote the record when the turn ended, so a server that went away mid-answer took the question with it -
+  // the reload came back to a chat with no record of ever asking.
+  saveChat();
   return generateReply();
 }
 // #5508: Stop stays a plain stop. When it left thinking but no answer, the reply offers "Answer from this thinking": one new request,
@@ -2115,6 +2131,10 @@ async function generateReply(opts = {}) {
   mcpPaid.set(chatId, mcpSignature());
 
   let firstAt = null, thinkStart = null, usage = null, frame = 0;
+  // PORT (fork, item crash-recovers-last-turn): the record is written at the milestones, not only when the
+  // answer ends, so a server that goes away mid-turn leaves a chat that can be resumed instead of one that
+  // never asked. One write per milestone (the first token, each tool result), not one per chunk.
+  const milestone = (force) => { if (force || !m._milestone) { m._milestone = true; saveChat(turn.chat); } };
   const paint = () => { frame = 0; const el = rowOf(m, turn.chat); if (el) { updateAssistant(el, m, true); scrollDown(); } };
   try {
     const r = await fetch("v1/chat/completions", {method: "POST", headers: headers(true), body: JSON.stringify(body),
@@ -2144,12 +2164,15 @@ async function generateReply(opts = {}) {
         if (j.usage) usage = j.usage;
         if (j.strata_mcp) {
           onTool(m, j.strata_mcp);
+          if (j.strata_mcp.event === "result") milestone(true);   // a call that ran is on disk: re-asking cannot undo it
           // an interjection waited for a running tool: it has its result now, so the answer can stop
           if (busy.cutAfterTool && !busy.cut && !(m.tools || []).some((t) => t.state === "running")) { busy.cut = true; controller.abort(); }
         }
         const d = (j.choices && j.choices[0] && j.choices[0].delta) || {};
         const lastTool = m.tools && m.tools.length ? m.tools[m.tools.length - 1] : null;   // a new round after a tool
         if (d.reasoning_content) {
+          // PORT (fork, item crash-recovers-last-turn): the first token is a milestone worth writing down: from
+          // here the record carries what the model has actually said, not just the question.
           if (!firstAt) firstAt = performance.now();
           if (!thinkStart) thinkStart = performance.now();
           if (m._thinkAt == null) m._thinkAt = performance.now();   // #think-per-round: this run began here
@@ -2165,12 +2188,14 @@ async function generateReply(opts = {}) {
           if (!m.reasoning || (lastTool && lastTool.rat === m.reasoning.length))
             (m.rts = m.rts || [])[roundCuts(m).length] = (m.text || "").length;
           m.reasoning += d.reasoning_content;
+          milestone();          // once, at the first text: the record now has what the model actually said
         }
         if (d.content) {
-          if (!firstAt) firstAt = performance.now();
+          if (!firstAt) { firstAt = performance.now(); saveChat(turn.chat); }
           if (thinkStart && m.thinkSecs == null) m.thinkSecs = (performance.now() - thinkStart) / 1000;
           if (lastTool && m.text && lastTool.at === m.text.length) m.text += "\n\n";
           m.text += d.content;
+          milestone();
         }
         if (!frame) frame = requestAnimationFrame(paint);
       }
@@ -2205,6 +2230,10 @@ async function generateReply(opts = {}) {
   const fin = rowOf(m, turn.chat);
   if (fin) updateAssistant(fin, m, false);
   saveChat(turn.chat);                           // the chat the TURN belongs to, not whichever is on screen
+  // PORT (fork): the cost note under the MCP switches is a promise about THIS conversation's next message, and
+  // the turn just ended IS that message. Repaint the card so the note goes quiet when it is paid, rather than
+  // going on warning at whoever switches until the next poll happens to redraw it.
+  if (turn.chatId === chatId) renderMcp();
   scrollDown();
   settlePending(cut, !m.stopped && !m.error);
 }
@@ -2235,7 +2264,6 @@ $("new-btn").onclick = () => {
   releasePending();
   if (!messages.length) return;
   const backup = messages;
-  clearToolMedia();
   messages = [];
   saveChat();
   renderChat();
@@ -2541,6 +2569,14 @@ async function start() {
   requestAnimationFrame(fitHeader);
 }
 start();
+
+// PORT (fork, item offline-web-assets): the worker that keeps the page's own scripts and icons after the
+// server goes away. Relative to the page, and served at the root (serve/server.py), so its scope is "/" and it
+// can actually control this document; a worker under /web/ could not. Only in a secure context - a LAN address
+// over http is not one - and a failure is silent, because a page that cannot register a worker is still a page.
+if (window.isSecureContext && "serviceWorker" in navigator) {
+  navigator.serviceWorker.register("sw.js", {scope: "./"}).catch(() => {});
+}
 
 // ------------------------------------------------------------------ images (POST /v1/images/generations)
 $("img-form").onsubmit = async (ev) => {
