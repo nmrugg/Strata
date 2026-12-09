@@ -1833,9 +1833,8 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
   //     counted. Neither the page nor the server half is on the branch.
   // 13. The health pill while the server is up but the model is not: /health says loaded:false for three
   //     different reasons, and the page cannot tell them apart (case 99).
-  // 14. "The reader is reading this box, leave it open" (#keep-boxes-open-on-interact): a scroll inside a
-  //     thinking block or a tool result pinned it open for the rest of the turn. Upstream re-decides every
-  //     frame from the policy, with no per-element memory to hang that on.
+  // (14 is ported: a scroll inside a box pins it open for the turn, recorded on the message rather than on
+  //     the element - case 87.)
   // (15 is ported: the page replays each round's reasoning_content when GET /mcp says the server keeps
   //     round thinking - case 33b. It stayed on this list until the flag came from the server rather than
   //     from a page switch of its own, which is what makes the two rebuilds agree.)
@@ -2358,11 +2357,44 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
   done.push("tool-fold: a settled call stays open until the next output starts - a later call, a new thought, " +
             "or new answer text - and a finished turn still renders folded");
 
-  // 87. RETIRED - the fork remembered "the reader scrolled inside this box" on the element (dataset.touched)
-  // and the fold control left it alone for the rest of the turn. Upstream's boxes are re-made from a string on
-  // every paint, so there is no element to mark and no equivalent rule: a block folds when the policy says it
-  // does, even if you were reading it. Gap 14 in the OPEN GAPS list. The scroll that matters - a box keeping
-  // its position across the rebuild - is case 30, and it is ported and pinned.
+  // 87. scrolling inside a box is an interaction, like a click: the fold control leaves it alone for the rest
+  // of the turn (todo #keep-boxes-open-on-interact). A thought you had scrolled into collapsed under you when
+  // the run ended, and so did a tool result you were checking. The fork marked the element; upstream rebuilds
+  // the element every frame, so the mark goes on the message - which is where it has to live anyway.
+  {
+    const s87 = run({}, {});
+    await wait();
+    const m87 = {role: "assistant", text: "", reasoning: "a long thought", time: Date.now(), rts: [0], tools: []};
+    const el87 = s87.s.msgEl(m87, 0);
+    s87.s.runTurnFor(m87);
+    const bub87 = el87.querySelector(".st-bubble");
+    const det87 = makeEl(); det87.tagName = "DETAILS"; det87.dataset.think = "0";
+    det87.getAttribute = (k) => (k === "data-think" ? det87.dataset.think : undefined);
+    det87.hasAttribute = (k) => k === "data-think";
+    const body87 = makeEl(); body87.className = "st-collapse__body thinking"; body87._parent = det87;
+    bub87.querySelectorAll = () => [body87];
+    body87.clientHeight = 300; body87.scrollHeight = 1400; body87.scrollTop = 400;   // the reader is mid-way
+    s87.s.onTool(m87, {event: "start", id: "c1", name: "x"});   // a call lands: the run is over, the policy folds it
+    s87.s.updateAssistant(el87, m87, true);
+    assert.ok(thinkOpenIn(bub87.innerHTML || "", 0), "scrolled into: the block stays open when the run ends");
+    assert.strictEqual(m87._thinkOpen[0], true, "and the choice lives on the message, not the element");
+    // the page's own follow - the box sitting at its end - is not the reader's interaction, and does not pin
+    const m88 = {role: "assistant", text: "", reasoning: "another thought", time: Date.now(), rts: [0], tools: []};
+    const el88 = s87.s.msgEl(m88, 0);
+    s87.s.runTurnFor(m88);
+    const bub88 = el88.querySelector(".st-bubble");
+    const det88 = makeEl(); det88.tagName = "DETAILS"; det88.dataset.think = "0";
+    det88.getAttribute = (k) => (k === "data-think" ? det88.dataset.think : undefined);
+    det88.hasAttribute = (k) => k === "data-think";
+    const body88 = makeEl(); body88.className = "st-collapse__body thinking"; body88._parent = det88;
+    bub88.querySelectorAll = () => [body88];
+    body88.clientHeight = 300; body88.scrollHeight = 1400; body88.scrollTop = 1100;   // at the end: following
+    s87.s.onTool(m88, {event: "start", id: "c1", name: "x"});
+    s87.s.updateAssistant(el88, m88, true);
+    assert.ok(!thinkOpenIn(bub88.innerHTML || "", 0), "following the text is not a claim on the block: it folds");
+    s87.s.endTurn();
+    done.push("box-interact: scrolling inside a thinking block or a tool result pins it open for the turn; the page's own follow does not");
+  }
 
   // 89. the follow backs off when the reader fights it (todo #autoscroll-cooldown).  The follow rule has 120 px
   //     of slack, so a 100 px scroll up during a turn was undone on the next frame, and the next, and the next -

@@ -1872,6 +1872,18 @@ function readerHasSelection(el) {
   return !!(sel && !sel.isCollapsed && sel.anchorNode && el.contains(sel.anchorNode));
 }
 function turnFailed(m) { return !!m.error; }
+// The reader scrolled inside this box, so the box is theirs for the rest of the turn: record it on the
+// message, keyed the same way a click records it (m._thinkOpen by round, t.open by call). Both are stripped
+// when the next turn starts and never reach the saved record - the choice holds for the turn it was made in.
+function pinOpen(m, box) {
+  const det = box.closest ? box.closest("details") : null;
+  if (!det || !det.hasAttribute) return;
+  if (det.hasAttribute("data-think")) (m._thinkOpen = m._thinkOpen || {})[+det.getAttribute("data-think")] = true;
+  else if (det.hasAttribute("data-tool")) {
+    const t = (m.tools || [])[+det.getAttribute("data-tool")];
+    if (t) t.open = true;
+  }
+}
 function syncError(el, m) {
   const box = el.querySelector(".msg-error");
   if (!box) return;                                     // a user post: it cannot have failed a turn
@@ -1965,8 +1977,16 @@ function updateAssistant(el, m, streaming) {
     // box and restoring only .st-code pre would (a) never restore a tool box or a thinking body at all, and
     // (b) hand a code block the scroll offset of whichever box happened to come first. That is what this said
     // it did and did not do; found while driving it from serve/test_chat_sidebar.js case 30.
-    const was = [...bubble.querySelectorAll(SCROLL_BOXES)].map((pre) =>
-      ({top: pre.scrollTop, left: pre.scrollLeft, follow: nearEnd(pre, 48)}));
+    const was = [...bubble.querySelectorAll(SCROLL_BOXES)].map((pre) => {
+      const at = nearEnd(pre, 48);
+      // PORT (fork, todo #keep-boxes-open-on-interact): a box the reader has scrolled away from the end is a
+      // box they are READING. The fold policy would collapse it under them the moment the run ends - a thought
+      // you were part-way through, or a tool result you were checking. So the scroll counts as the reader's
+      // interaction, and the choice is recorded where it has to live: on the message, because the element is
+      // thrown away on the next frame.
+      if (!at) pinOpen(m, pre);
+      return {top: pre.scrollTop, left: pre.scrollLeft, follow: at};
+    });
     bubble.innerHTML = answerHtml(m);
     if (settings.math) StrataMath.hydrate(bubble);
     const now = [...bubble.querySelectorAll(SCROLL_BOXES)];
