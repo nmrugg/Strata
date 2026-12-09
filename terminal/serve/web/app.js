@@ -2230,7 +2230,7 @@ function markdown(text) {
 // values untouched counts as "not set" too.
 const DEFAULTS = {thinking: "high", temperature: 1.0, top_p: 0.95, top_k: 20, max: "", seed: "", show: "live", esp: true, mcp: true, math: false,
                   mdtheirs: true, mdmine: false,
-                  chatList: false, chatEdit: false, whileBusy: "wait"};
+                  chatList: true, chatEdit: false, whileBusy: "wait"};
 // PORT (fork, #drawer-one-fold-switch): one control for a question the page used to answer with four
 // switches that contradicted each other. Old stored settings are migrated on load, so a browser that has
 // "openthink"/"autofold" objects from an earlier page keeps its meaning instead of resetting.

@@ -6,7 +6,7 @@
 // clearing it (and an Undo). Nothing here goes to the server.
 //
 // This file is loaded before app.js and uses its globals when its functions run: $, esc, icon, node, toast, store, settings,
-// messages, attachments, busy, pending, setBusy, renderChat, renderAttachments, autosize, generateReply, releasePending.
+// messages, attachments, busy, setBusy, renderChat, renderAttachments, autosize, generateReply, releasePending.
 // app.js calls initChats() once, from start().
 "use strict";
 
@@ -546,7 +546,10 @@ function renderParent() {
 // ------------------------------------------------------------------ edit, regenerate, go back (#2615, #3823)
 // Every change keeps the messages it replaced for one Undo: a new question, another chat or a reload ends it. The controls
 // are off while an answer is written (stop it first), while something is open, and while a message waits to be sent.
-const historyLocked = () => !!turns.length || !!panel || !!pending;   // #switch-while-running: ANY chat's turn, not just the one on screen
+// #switch-while-running: ANY chat's turn, not just the one on screen. The waiting posts are on the chat
+// records now (chat.queue), so "something is waiting" asks the chats, not a page-level slot.
+const anyQueueWaiting = () => chats.some((c) => queueWaiting(c));
+const historyLocked = () => !!turns.length || !!panel || anyQueueWaiting();
 function clearUndo() { undoState = null; renderUndoBar(); }
 function renderUndoBar() {
   let el = $("history-undo");
@@ -611,7 +614,7 @@ function historyReady() {
   if (!settings.chatEdit) return false;
   if (turns.length) { stillWriting(); return false; }   // historyReady: the store is about to be rewritten
   if (panel) { toast("warn", tr("hist.finishFirst", "Finish what is open first"), tr("hist.finishFirstText", "Save it or press Cancel.")); return false; }
-  if (pending) { toast("warn", tr("hist.pendingFirst", "A message is waiting"), tr("hist.pendingFirstText", "Send it or take it back first.")); return false; }
+  if (queueWaiting(chat)) { toast("warn", tr("hist.pendingFirst", "A message is waiting"), tr("hist.pendingFirstText", "Send it or take it back first.")); return false; }
   return true;
 }
 // the action rows under the messages follow the switch, without replacing any message (an answer may be streaming into one)
@@ -738,7 +741,7 @@ function fillBox(draft) {
   if (draft.lost) toast("warn", tr("hist.lostTitle", "Attachments need to be added again"), tr("hist.lostText2", "This browser kept their names, not their contents. Attach them again."), 7000);
 }
 function rewindHere(i) {
-  if (!settings.chatEdit || busy || pending || !panel || panel.kind !== "rewind") return false;     // called from the open panel
+  if (!settings.chatEdit || busy || queueWaiting(chat) || !panel || panel.kind !== "rewind") return false;   // called from the open panel
   const plan = H.rewind(messages, i);
   if (!plan) return false;
   const draftBefore = {text: $("input").value, attachments: attachments.slice()};
@@ -749,7 +752,7 @@ function rewindHere(i) {
   return true;
 }
 function branchHere(i) {
-  if (!listOn || busy || pending || !panel || panel.kind !== "rewind") return false;
+  if (!listOn || busy || queueWaiting(chat) || !panel || panel.kind !== "rewind") return false;
   const plan = H.rewind(messages, i);
   if (!plan) return false;
   closePanel();

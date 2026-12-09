@@ -4308,6 +4308,33 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
   }
 
 
+
+  // 129. a row must build with the edit/rewind switches ON. The blank-chat bug lived in chats-ui.js reading a
+  // global that the queue port had deleted, and it only ran when chatEdit was on - so every case that left the
+  // switch off passed right over it.
+  {
+    const ed = run({}, {"strata.sampling": JSON.stringify({chatList: true, chatEdit: true})},
+      {ez: {id: "ez", title: "editable", time: Date.now(),
+            messages: [msg("a question"), {role: "assistant", text: "an answer", reasoning: "because", time: Date.now()}]}});
+    await wait();
+    assert.strictEqual(ed.s.settings.chatEdit, true, "the switch is on for this page");
+    assert.strictEqual(ed.s.settings.chatList, true, "and the saved-chats list is on by default now");
+    const rows = ed.s.el("chat").children.filter((c) => (c.className || "").includes("st-msg"));
+    assert.strictEqual(rows.length, 2, "both messages drew - no row was lost to a throw");
+    assert.ok(rows[0].children.some((c) => (c.className || "").includes("st-msg__meta")), "with its meta line");
+    // the history controls are reachable, which is the path that used to throw
+    const acts = rows[1].children.find((c) => (c.className || "").includes("history-actions"));
+    assert.ok(acts, "the answer carries its Regenerate / Edit answer / Rewind row");
+    const labels = (acts.children || []).map((b) => String(b.textContent || ""));
+    assert.ok(labels.some((x) => x.includes("Rewind")), "Rewind is there: " + labels.join(", "));
+    // and a waiting post counts as locked history, the way the deleted page-level slot used to
+    ed.s.queuePush(ed.s.chat, {text: "later", images: [], files: []}, "queue");
+    const rows2 = ed.s.el("chat").children.filter((c) => (c.className || "").includes("st-msg"));
+    assert.ok(rows2.length >= 2, "the chat still draws with a post queued");
+    done.push("edit-switches: rows build with chatEdit on, and a queued post counts as locked history");
+  }
+
+
   console.log(done.map((d) => "ok - " + d).join("\n"));
   // The scoreboard for the port: how many page functions the tests still reach for that the page does not
   // have. It shrinks as features land, and at zero this harness means what it meant before the rewrite.

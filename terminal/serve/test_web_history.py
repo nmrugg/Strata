@@ -39,7 +39,10 @@ class OffIsThePageFromBefore(unittest.TestCase):
         cls.store = (WEB / "chatstore.js").read_text(encoding="utf-8")
 
     def test_the_three_switches_start_off(self):
-        self.assertIn('chatList: false, chatEdit: false, whileBusy: "wait"', self.app)
+        # the saved-chats list is ON by default: a browser with one hidden conversation is not a feature,
+        # and the owner's word for the old default was "no one wants that". The edit/rewind switches and the
+        # while-busy mode stay off/wait, which is what leaves a first run alone.
+        self.assertIn('chatList: true, chatEdit: false, whileBusy: "wait"', self.app)
         for el in ("s-list", "s-edit"):
             self.assertIn('aria-checked="false"', re.search(rf'<button[^>]*id="{el}"[^>]*>', self.html).group(0))
         self.assertIn('data-v="wait"', self.html)
@@ -71,7 +74,10 @@ class OffIsThePageFromBefore(unittest.TestCase):
         # running), so `busy` follows whichever chat is on screen and no longer means "a turn is running".
         # The list and the edit controls rewrite the whole store, so they have to wait for ANY chat's turn -
         # turns.length is the right predicate, and leaving it as !!busy would have made this feature unsafe.
-        self.assertIn("const historyLocked = () => !!turns.length || !!panel || !!pending;", self.ui)
+        # #switch-while-running: the lock asks about ANY chat's turn, not just the one on screen. The waiting
+        # posts live on the chat records now (chat.queue), so "something is waiting" asks the chats.
+        self.assertIn("const historyLocked = () => !!turns.length || !!panel || anyQueueWaiting();", self.ui)
+        self.assertIn("const anyQueueWaiting = () => chats.some((c) => queueWaiting(c));", self.ui)
         self.assertIn('$("s-list").disabled = $("s-edit").disabled = !!busy || !!panel;', self.app)
 
     def test_an_interrupted_answer_keeps_what_was_written(self):
