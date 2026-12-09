@@ -38,6 +38,9 @@ main { flex: 1; min-height: 0; display: flex; }
 .st-bubble > :first-child { margin-top: 0; }
 .st-bubble > :last-child { margin-bottom: 0; }
 .st-bubble p, .st-bubble ul, .st-bubble ol { margin: 0 0 var(--st-s-3); }
+/* "Format the model's messages" off: no markdown interpreted, but the text still wraps and still breaks a
+   long line - the switch changes what is interpreted, not whether the message is readable */
+.st-bubble .md-plain { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; }
 .st-bubble ul, .st-bubble ol { padding-left: var(--st-s-6); }
 .st-bubble li + li { margin-top: var(--st-s-1); }
 .st-bubble h3 { font-size: var(--st-fs-lg); margin: var(--st-s-4) 0 var(--st-s-2); color: var(--st-ink); }
@@ -529,16 +532,13 @@ a.st-header__brand:hover { color: var(--st-accent-text); text-decoration: none; 
 .pending__actions { display: flex; gap: var(--st-s-2); }
 
 /* Chat settings: the button says what it is, and the drawer groups the chat switches */
-.chat-settings-button { height: 36px; padding: 0 10px; gap: 6px; white-space: nowrap; font-size: var(--st-fs-sm); }
-.chat-settings-short { display: none; }
 .drawer-group { display: flex; flex-direction: column; gap: var(--st-s-4); padding-top: var(--st-s-4); border-top: 1px solid var(--st-line); }
 .drawer-group__title { margin: 0; font-size: var(--st-fs-base); font-weight: var(--st-fw-bold); color: var(--st-ink); }
 .seg--3 { grid-template-columns: repeat(3, 1fr); }
 .seg--3 button { padding: 0 4px; }
 #lang { width: 100%; }
 @media (max-width: 640px) {
-  .chat-settings-label, .composer-hint { display: none; }
-  .chat-settings-short { display: inline; }
+  .composer-hint { display: none; }
   .st-btn--send { margin-left: auto; }
 }
 @media (max-width: 760px) {

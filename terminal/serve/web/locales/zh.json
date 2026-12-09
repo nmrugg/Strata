@@ -86,7 +86,6 @@
   "drawer.seedNote": "留空 = 随机",
   "drawer.share": "也用于其他应用",
   "drawer.shareNote": "omp 等 API 客户端未自行设置的项目会使用这些设置",
-  "drawer.short": "设置",
   "drawer.showThinking": "显示思考过程",
   "drawer.showFolded": "折叠",
   "drawer.showLive": "完成后折叠",
@@ -374,5 +373,11 @@
   "sidebar.duplicate": "复制",
   "sidebar.duplicated": "已复制",
   "sidebar.export": "导出",
-  "sidebar.importedN": "{n} 个对话"
+  "sidebar.importedN": "{n} 个对话",
+  "drawer.mdMine": "格式化我的消息",
+  "drawer.mdMineNote": "关：完全按你输入的字符。开：粗体、列表、代码块",
+  "drawer.mdTheirs": "格式化模型的消息",
+  "drawer.mdTheirsNote": "开：粗体、列表、代码块。关：完全按它写出的字符",
+  "drawer.sampling": "采样与思考",
+  "sidebar.settings": "聊天设置"
 }

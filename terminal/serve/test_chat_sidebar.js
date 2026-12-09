@@ -368,6 +368,7 @@ function run(hooks, stored, seed, shared) {
     "openMcpForm, openMcpDelete, mcpRunsText, closeModal, get msgModal() { return msgModal; }, " +
     "resolveSys, sysRowHtml, editSysRow, renderSysCard, newChat, " +
     "runInspector, renderInspect, " +
+    "answerMarkdown, markdown, " +
     "openEditBox, openDeletePostModal, confirmResend, openEditModeMenu, msgRow, " +
     "chatToJsonl, parseChatsJsonl, parseLlamaJsonl, zipTexts, unzipEntries, crc32, cloneChat, exportChatMd, exportChatsJsonl, chatMarkdown, safeFileName, importChatText, " +
     "openChatPicker, closeSettingsModal, get settingsModal() { return settingsModal; }, chatAttCount, chatSize, " +
@@ -4221,6 +4222,35 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
   }
 
   finished = true;
+
+  // 127. the drawer's two markdown switches, driven rather than pinned as text: the model's messages are
+  // formatted by default and mine are not, and turning either one on cannot turn a typed tag into markup.
+  {
+    const md = run({}, {});
+    await wait();
+    const post = {role: "user", text: "**bold** and a <img src=x onerror=alert(1)> tag", time: Date.now()};
+    const bubbleOf = (el) => el.children.find((c) => (c.className || "").split(/\s+/).includes("st-bubble"));
+    const e1 = md.s.msgEl(post, 0);
+    assert.strictEqual(bubbleOf(e1).textContent, post.text, "off by default: my post is exactly the characters I typed");
+    assert.ok(!("_html" in bubbleOf(e1)), "and nothing was parsed");
+
+    md.s.setSettings({...md.s.settings, mdmine: true});
+    const e2 = md.s.msgEl(post, 0);
+    const html2 = bubbleOf(e2)._html || "";
+    assert.ok(html2.includes("<strong>bold</strong>"), "on: the same text runs through the renderer: " + html2);
+    assert.ok(html2.includes("&lt;img src=x onerror=alert(1)&gt;") && !html2.includes("<img"),
+              "and the tag I typed stays text - the renderer escapes before it formats: " + html2);
+
+    // the model's own messages
+    assert.ok(md.s.answerMarkdown("**b**").includes("<strong>b</strong>"), "the answer is formatted by default");
+    md.s.setSettings({...md.s.settings, mdtheirs: false});
+    assert.strictEqual(md.s.answerMarkdown("**b**"), '<p class="md-plain">**b**</p>',
+                       "off: exactly the characters it wrote, in a box that still wraps");
+    md.s.setSettings({...md.s.settings, mdtheirs: true, mdmine: false});
+    done.push("md-switches: the model's messages formatted and mine verbatim by default, both opt-in, and the renderer escapes first");
+}
+
+
   console.log(done.map((d) => "ok - " + d).join("\n"));
   // The scoreboard for the port: how many page functions the tests still reach for that the page does not
   // have. It shrinks as features land, and at zero this harness means what it meant before the rewrite.

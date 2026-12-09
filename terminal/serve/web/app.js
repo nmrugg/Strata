@@ -2215,6 +2215,7 @@ function markdown(text) {
 // 0.7 / 0.8 / 20 with a presence penalty). Before 0.1.45 the page sent 0.6 itself; a stored 0.6 with the other two
 // values untouched counts as "not set" too.
 const DEFAULTS = {thinking: "high", temperature: 1.0, top_p: 0.95, top_k: 20, max: "", seed: "", show: "live", esp: true, mcp: true, math: false,
+                  mdtheirs: true, mdmine: false,
                   chatList: false, chatEdit: false, whileBusy: "wait"};
 // PORT (fork, #drawer-one-fold-switch): one control for a question the page used to answer with four
 // switches that contradicted each other. Old stored settings are migrated on load, so a browser that has
@@ -2285,7 +2286,9 @@ function msgEl(m, i) {
     }
     const b = document.createElement("div");
     b.className = "st-bubble";
-    b.textContent = m.text;
+    // "Format my messages" is off by default: what you typed is shown exactly as you typed it. On, it goes
+    // through the same renderer the answers use, which escapes first - a tag in your own post stays text.
+    if (settings.mdmine) b.innerHTML = markdown(m.text || ""); else b.textContent = m.text;
     el.appendChild(b);
     const meta = document.createElement("div");
     meta.className = "st-msg__meta";
@@ -2369,6 +2372,10 @@ function toolImages(t) {
 // the answer's text with the tool blocks where the model called them
 // math (opt-in, serve/web/math.js): formulas become placeholders before the Markdown runs and are drawn after it
 function answerMarkdown(text) {
+  // "Format the model's messages" off: exactly the characters it wrote, still wrapped. Note that markdown()
+  // escapes before it formats, so turning a switch on was never an injection risk - these two switches are
+  // about what the reader wants to see.
+  if (settings.mdtheirs === false) return `<p class="md-plain">${esc(text)}</p>`;
   return settings.math ? StrataMath.markdown(text, markdown) : markdown(text);
 }
 
@@ -3673,6 +3680,8 @@ function loadDrawer(s = settings) {
   $("s-temp").value = s.temperature; $("s-topp").value = s.top_p; $("s-topk").value = s.top_k;
   $("s-max").value = s.max; $("s-seed").value = s.seed;
   $("s-math").setAttribute("aria-checked", String(!!s.math));
+  $("s-mdtheirs").setAttribute("aria-checked", String(s.mdtheirs !== false));
+  $("s-mdmine").setAttribute("aria-checked", String(!!s.mdmine));
   for (const b of $("s-show").children) b.setAttribute("aria-checked", String(b.dataset.v === s.show));
   $("o-show").textContent = {folded: tr("drawer.showFolded", "Folded"), live: tr("drawer.showLive", "Fold when done"),
                               always: tr("drawer.showAlways", "Always")}[s.show] || "";
@@ -3754,6 +3763,7 @@ function drawerSettings() {
   return {thinking: segValue("s-thinking") || "high", temperature: +$("s-temp").value, top_p: +$("s-topp").value,
           top_k: +$("s-topk").value, max: $("s-max").value.trim(), seed: $("s-seed").value.trim(),
           math: checked("s-math"), show: segValue("s-show") || "live", esp: checked("s-esp"), mcp: checked("s-mcp"),
+          mdtheirs: checked("s-mdtheirs"), mdmine: checked("s-mdmine"),
           chatList: locked ? !!settings.chatList : checked("s-list"),
           chatEdit: locked ? !!settings.chatEdit : checked("s-edit"),
           whileBusy: segValue("s-busy") || "wait"};
@@ -3778,12 +3788,15 @@ $("s-apply").onclick = async () => {
   if (settings.chatList !== !!prev.chatList) await setChatList(settings.chatList, true);
   if (settings.chatEdit !== !!prev.chatEdit) { clearUndo(); syncActions(); }
   // (upstream used to dump a parked message back into the box when the mode went to "wait"; a waiting post
-  // now lives on its chat's record, where it stays until it fires or the reader cancels it)hing: a waiting message goes back to the box
+  // now lives on its chat's record, where it stays until it fires or the reader cancels it) back to the box
   setBusy(!!busy);
   for (const el of $("chat").querySelectorAll(".st-msg--assistant")) {
     const m = messages[+el.dataset.i];
     updateAssistant(el, m, !!busy && busy.msg === m);  // the element send() holds stays the same while an answer streams
   }
+  // a user bubble is built once rather than re-painted per frame, so changing how MY messages are formatted
+  // needs a full redraw - and only when a redraw is allowed to happen with nothing in flight
+  if ((settings.mdmine !== prev.mdmine || settings.mdtheirs !== prev.mdtheirs) && !busy && !panel) renderChat();
   const share = checked("s-share");
   openDrawer(false);
   if (share || sharedOn) {

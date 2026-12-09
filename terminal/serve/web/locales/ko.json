@@ -86,7 +86,6 @@
   "drawer.seedNote": "비우면 무작위",
   "drawer.share": "다른 앱에도 사용",
   "drawer.shareNote": "omp 등 API 클라이언트가 직접 지정하지 않은 항목에 이 설정이 적용됩니다",
-  "drawer.short": "설정",
   "drawer.showThinking": "추론 표시",
   "drawer.showFolded": "접힘",
   "drawer.showLive": "완료 후 접기",
@@ -374,5 +373,11 @@
   "sidebar.duplicate": "복제",
   "sidebar.duplicated": "복제됨",
   "sidebar.export": "내보내기",
-  "sidebar.importedN": "대화 {n}개"
+  "sidebar.importedN": "대화 {n}개",
+  "drawer.mdMine": "내 메시지 서식 지정",
+  "drawer.mdMineNote": "끄기: 입력한 문자 그대로. 켜기: 굵게, 목록, 코드 블록",
+  "drawer.mdTheirs": "모델 메시지 서식 지정",
+  "drawer.mdTheirsNote": "켜기: 굵게, 목록, 코드 블록. 끄기: 모델이 쓴 문자 그대로",
+  "drawer.sampling": "샘플링과 사고",
+  "sidebar.settings": "채팅 설정"
 }

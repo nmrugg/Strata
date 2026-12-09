@@ -92,7 +92,6 @@
   "drawer.seedNote": "пусто = случайно",
   "drawer.share": "Использовать и для других приложений",
   "drawer.shareNote": "omp и другие клиенты API получают эти настройки для всего, что не задают сами",
-  "drawer.short": "Настройки",
   "drawer.showThinking": "Показывать рассуждение",
   "drawer.showFolded": "Свёрнуто",
   "drawer.showLive": "Сворачивать по завершении",
@@ -392,5 +391,11 @@
   "sidebar.duplicate": "Дублировать",
   "sidebar.duplicated": "Дубликовано",
   "sidebar.export": "Экспорт",
-  "sidebar.importedN": "{n} диал(ог/ов)"
+  "sidebar.importedN": "{n} диал(ог/ов)",
+  "drawer.mdMine": "Форматировать мои сообщения",
+  "drawer.mdMineNote": "выключено: ровно те символы, что вы набрали. включено: жирный, списки, блоки кода",
+  "drawer.mdTheirs": "Форматировать сообщения модели",
+  "drawer.mdTheirsNote": "включено: жирный, списки, блоки кода. выключено: ровно те символы, что она написала",
+  "drawer.sampling": "Сэмплирование и размышление",
+  "sidebar.settings": "Настройки чата"
 }

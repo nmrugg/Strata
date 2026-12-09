@@ -88,7 +88,6 @@
   "drawer.seedNote": "leer = zufällig",
   "drawer.share": "Auch für andere Apps verwenden",
   "drawer.shareNote": "omp und andere API-Clients bekommen diese Einstellungen für alles, was sie nicht selbst festlegen",
-  "drawer.short": "Einstellungen",
   "drawer.showThinking": "Denken anzeigen",
   "drawer.showFolded": "Zugeklappt",
   "drawer.showLive": "Zuklappen nach Abschluss",
@@ -380,5 +379,11 @@
   "sidebar.duplicate": "Duplizieren",
   "sidebar.duplicated": "Dupliziert",
   "sidebar.export": "Exportieren",
-  "sidebar.importedN": "{n} Unterhaltung(en)"
+  "sidebar.importedN": "{n} Unterhaltung(en)",
+  "drawer.mdMine": "Eigene Nachrichten formatieren",
+  "drawer.mdMineNote": "aus: genau die Zeichen, die du getippt hast. an: Fett, Listen, Code-Blöcke",
+  "drawer.mdTheirs": "Nachrichten des Modells formatieren",
+  "drawer.mdTheirsNote": "an: Fett, Listen, Code-Blöcke. aus: genau die Zeichen, die es geschrieben hat",
+  "drawer.sampling": "Stichproben und Denken",
+  "sidebar.settings": "Chat-Einstellungen"
 }

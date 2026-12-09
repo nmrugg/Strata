@@ -86,7 +86,6 @@
   "drawer.seedNote": "空欄 = ランダム",
   "drawer.share": "他のアプリにも使う",
   "drawer.shareNote": "omp などの API クライアントが自分で指定しない項目に、この設定が使われます",
-  "drawer.short": "設定",
   "drawer.showThinking": "思考を表示",
   "drawer.showFolded": "折りたたむ",
   "drawer.showLive": "完了後に折りたたむ",
@@ -374,5 +373,11 @@
   "sidebar.duplicate": "複製",
   "sidebar.duplicated": "複製しました",
   "sidebar.export": "エクスポート",
-  "sidebar.importedN": "{n}件の会話"
+  "sidebar.importedN": "{n}件の会話",
+  "drawer.mdMine": "自分のメッセージを整書",
+  "drawer.mdMineNote": "オフ：入力した文字どおり。オン：強調・リスト・コードブロック",
+  "drawer.mdTheirs": "モデルのメッセージを整書",
+  "drawer.mdTheirsNote": "オン：強調・リスト・コードブロック。オフ：モデルが書いた文字どおり",
+  "drawer.sampling": "サンプリングと思考",
+  "sidebar.settings": "チャット設定"
 }

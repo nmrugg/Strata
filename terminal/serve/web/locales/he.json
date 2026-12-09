@@ -93,7 +93,6 @@
   "drawer.seedNote": "ריק = אקראי",
   "drawer.share": "שימוש גם לאפליקציות אחרות",
   "drawer.shareNote": "omp ולקוחות API אחרים מקבלים את ההגדרות האלה לכל מה שהם לא מגדירים בעצמם",
-  "drawer.short": "הגדרות",
   "drawer.showThinking": "הצגת החשיבה",
   "drawer.showFolded": "מקופל",
   "drawer.showLive": "לקפל בסיום",
@@ -386,5 +385,11 @@
   "sidebar.duplicate": "שכפול",
   "sidebar.duplicated": "שוכפל",
   "sidebar.export": "ייצוא",
-  "sidebar.importedN": "{n} שיחות"
+  "sidebar.importedN": "{n} שיחות",
+  "drawer.mdMine": "עצב את ההודעות שלי",
+  "drawer.mdMineNote": "כבוי: בדיוק התווים שכתבת. פועל: מודגש, רשימות, בלוקי קוד",
+  "drawer.mdTheirs": "עצב את הודעות המודל",
+  "drawer.mdTheirsNote": "פועל: מודגש, רשימות, בלוקי קוד. כבוי: בדיוק התווים שכתב",
+  "drawer.sampling": "דגימה וחשיבה",
+  "sidebar.settings": "הגדרות צ'אט"
 }

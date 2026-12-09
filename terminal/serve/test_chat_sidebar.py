@@ -614,22 +614,30 @@ console.log(JSON.stringify(bad));
 
 
     def test_markdown_for_each_author_with_a_per_message_switch(self):
-        """DROPPED, RETIRED (owner's decision, HANDOFF item 1: "per-message markdown"). The fork let the drawer
-        set markdown on or off per author and put an "md" button in every message's meta row, keeping that
-        choice on the message so it survived a reload. Upstream renders a user post as plain text (msgEl:
-        b.textContent = m.text) and the answer as markdown; the switch was not re-added.
-
-        Not silently: what the pair was really protecting is a security property, and it stays asserted - what
-        you typed can never become markup in your own bubble - which is cases 26/27 of
-        serve/test_chat_sidebar.js, and is stronger here because a user post is never parsed at all. The
-        answer's markdown renderer is pinned by test_the_page_and_its_script_are_served's siblings and by
-        case 92 of the harness (_emphasis_, ~~strike~~, rules of three or more).
-        """
-        for gone in ("s-mdmine", "s-mdtheirs", "data-md-toggle", "mdmine", "mdtheirs"):
-            self.assertNotIn(gone, self.html)
-            self.assertNotIn(gone, self.js)
-        self.assertIn("b.textContent = m.text;", self.body("msgEl"))   # a user post is never parsed
-
+        """todo #md-per-author, ported back at the owner's request: the drawer sets formatting per author -
+        the model's messages formatted by default, your own left exactly as typed."""
+        for el in ("s-mdmine", "s-mdtheirs"):
+            self.assertIn(f'id="{el}"', self.html)
+            self.assertIn(f'"{el}"', self.js)
+        self.assertIn("mdtheirs: true, mdmine: false", self.js)      # the model's formatted, mine verbatim
+        self.assertIn('if (settings.mdmine) b.innerHTML = markdown(m.text || ""); else b.textContent = m.text;',
+                      self.body("msgEl"))
+        self.assertIn('if (settings.mdtheirs === false) return `<p class="md-plain">${esc(text)}</p>`;',
+                      self.body("answerMarkdown"))
+        self.assertIn("mdtheirs: checked(\"s-mdtheirs\"), mdmine: checked(\"s-mdmine\"),", self.body("drawerSettings"))
+        self.assertIn("settings.mdmine !== prev.mdmine", self.js)    # Apply redraws the chat for the author switches
+        css = (Path(__file__).parent / "web" / "app.css").read_text(encoding="utf-8")
+        self.assertIn(".st-bubble .md-plain { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; }", css)
+        # the safety property that made this test exist at all: the renderer escapes before it formats, so
+        # switching either author's formatting on cannot turn a typed tag into markup. The chain is
+        # markdown() -> blocks() -> inline(), and the escape lives in inline() - pinned on each link.
+        # (searched in app.js, not the whole page: math.js has its own markdown(text, format))
+        self.assertIn("esc(", self.body("inline", self.js))
+        self.assertIn("blocks(", self.body("markdown", self.js))
+        self.assertIn("inline(", self.body("blocks", self.js))
+        # the per-MESSAGE override button is still out: it was the fork's, and the drawer switch covers the
+        # want without a control on every bubble
+        self.assertNotIn("data-md-toggle", self.js)
 
     def test_the_answer_is_updated_in_place_and_not_rebuilt(self):
         """RETIRED with the fork's bubble layer (HANDOFF item 3, and the owner's decision to adopt upstream's

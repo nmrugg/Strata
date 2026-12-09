@@ -50,10 +50,10 @@
         <button class="st-btn st-btn--icon" id="sidebar-toggle" type="button" title="Collapse the chat list" aria-label="Collapse the chat list" aria-expanded="true">
           <svg class="st-icon"><use href="#i-chevron"/></svg></button>
         <span class="card-title sidebar-title" data-i18n="sidebar.title">Chats</span>
+        <button class="st-btn st-btn--icon" id="sidebar-settings" type="button" title="Chat settings" aria-label="Chat settings" data-i18n-title="sidebar.settings" data-i18n-label="sidebar.settings">
+          <svg class="st-icon"><use href="#i-settings"/></svg></button>
         <button class="st-btn st-btn--icon" id="sidebar-new" type="button" title="New chat" aria-label="New chat" data-i18n-title="chat.new" data-i18n-label="chat.new">
           <svg class="st-icon"><use href="#i-new-chat"/></svg></button>
-        <button class="st-btn st-btn--icon" id="sidebar-settings" type="button" title="Chat settings" aria-label="Chat settings" data-i18n-title="drawer.title" data-i18n-label="drawer.title">
-          <svg class="st-icon"><use href="#i-settings"/></svg></button>
       </div>
       <input class="st-input sidebar-search" id="sidebar-search" type="search" placeholder="Search chats"
              autocomplete="off" aria-label="Search chats" data-i18n-placeholder="sidebar.search" data-i18n-label="sidebar.search">
@@ -87,9 +87,11 @@
               <svg class="st-icon"><use href="#i-new-chat"/></svg></button>
             <button type="button" class="st-btn st-btn--icon" id="export-btn" title="Save this chat as Markdown" aria-label="Save this chat" data-i18n-title="composer.save" data-i18n-label="composer.saveLabel">
               <svg class="st-icon"><use href="#i-download"/></svg></button>
-            <button type="button" class="st-btn st-btn--secondary chat-settings-button" id="sampling-btn" title="Chat settings" aria-label="Chat settings" data-i18n-title="drawer.title" data-i18n-label="drawer.title">
-              <svg class="st-icon st-icon--sm"><use href="#i-settings"/></svg>
-              <span class="chat-settings-label" data-i18n="drawer.title">Chat settings</span><span class="chat-settings-short" aria-hidden="true" data-i18n="drawer.short">Settings</span></button>
+            <!-- icon-only, like the other buttons in this row. It opens the sampling and thinking drawer, so
+                 it says what it opens - the rail's gear is the way to the Settings page. -->
+            <button type="button" class="st-btn st-btn--icon" id="sampling-btn" title="Sampling and thinking"
+              aria-label="Sampling and thinking" data-i18n-title="drawer.sampling" data-i18n-label="drawer.sampling">
+              <svg class="st-icon"><use href="#i-settings"/></svg></button>
             <span class="spacer"></span>
             <span class="composer-hint" id="composer-hint"></span>
             <button type="button" class="st-btn st-btn--secondary" id="stop-btn" hidden>
@@ -381,6 +383,12 @@
       </div>
       <span class="muted small" data-i18n="drawer.showThinkingNote">the thinking and the tool calls: never open, open while they happen and close when they are done, or stay open. A block you open or close by hand is left alone for that turn</span>
     </div>
+    <div class="toggle-row"><span><span data-i18n="drawer.mdTheirs">Format the model's messages</span><br><span class="muted small"
+      data-i18n="drawer.mdTheirsNote">on: bold, lists, code fences. off: exactly the characters it wrote</span></span>
+      <button class="st-toggle" id="s-mdtheirs" role="switch" aria-checked="true" aria-label="Format the model's messages" data-i18n-label="drawer.mdTheirs"></button></div>
+    <div class="toggle-row"><span><span data-i18n="drawer.mdMine">Format my messages</span><br><span class="muted small"
+      data-i18n="drawer.mdMineNote">off: exactly the characters you typed. on: bold, lists, code fences</span></span>
+      <button class="st-toggle" id="s-mdmine" role="switch" aria-checked="false" aria-label="Format my messages" data-i18n-label="drawer.mdMine"></button></div>
     <div class="toggle-row"><span><span data-i18n="drawer.math">Render math</span><br><span class="muted small"
       data-i18n="drawer.mathNote">draw equations in answers as formulas (works offline)</span></span>
       <button class="st-toggle" id="s-math" role="switch" aria-checked="false" aria-label="Render math" data-i18n-label="drawer.math"></button></div>

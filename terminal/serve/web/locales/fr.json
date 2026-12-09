@@ -88,7 +88,6 @@
   "drawer.seedNote": "vide = aléatoire",
   "drawer.share": "Utiliser aussi pour les autres applications",
   "drawer.shareNote": "omp et les autres clients API reçoivent ces réglages pour tout ce qu’ils ne définissent pas eux-mêmes",
-  "drawer.short": "Réglages",
   "drawer.showThinking": "Afficher la réflexion",
   "drawer.showFolded": "Replié",
   "drawer.showLive": "Replier à la fin",
@@ -380,5 +379,11 @@
   "sidebar.duplicate": "Dupliquer",
   "sidebar.duplicated": "Dupliqué",
   "sidebar.export": "Exporter",
-  "sidebar.importedN": "{n} conversation(s)"
+  "sidebar.importedN": "{n} conversation(s)",
+  "drawer.mdMine": "Formater mes messages",
+  "drawer.mdMineNote": "inactif : exactement les caractères saisis. actif : gras, listes, blocs de code",
+  "drawer.mdTheirs": "Formater les messages du modèle",
+  "drawer.mdTheirsNote": "actif : gras, listes, blocs de code. inactif : exactement les caractères écrits",
+  "drawer.sampling": "Échantillonnage et raisonnement",
+  "sidebar.settings": "Paramètres du chat"
 }
