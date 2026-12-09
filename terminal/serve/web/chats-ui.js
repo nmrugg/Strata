@@ -41,10 +41,13 @@ function setMessages(next) {
 }
 // Takes the chat to write. With a turn per chat (#switch-while-running) the turn that just finished may
 // belong to a chat you are no longer looking at, and saving "the open one" would write the wrong record.
-function saveChat(c = chat) {
+// `moved` says whether this write is an event in the conversation's life. A turn's milestones write the
+// record without restamping the time (todo #sidebar-send-order): the list is ordered by when you SENT, and
+// a chat that jumps to the top every time a token lands is unreadable while it answers.
+function saveChat(c = chat, moved = true) {
   if (!listOn) { store.set("chat", H.cleanMessages(messages)); return; }   // off: one chat, as before
   if (!c) return;
-  c.time = Date.now();
+  if (moved) c.time = Date.now();
   chatStore.put(H.cleanChat(c));
   renderSidebar();
 }

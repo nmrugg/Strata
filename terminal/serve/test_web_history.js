@@ -23,9 +23,18 @@ const cases = {
     assert.equal(H.chatTitle({title: "", messages: [user("x".repeat(100))]}).length, H.TITLE_MAX);
     assert.equal(H.chatTitle({title: "", messages: []}), "New chat");
     assert.equal(H.chatTitle({title: "", messages: []}, "Neuer Chat"), "Neuer Chat", "the caller's word for an unnamed chat");
-    const now = Date.UTC(2026, 9, 26, 12), day = 86400000;
+    // local noon, not Date.UTC: groupKey counts CALENDAR days in the reader's own time zone, so a fixture built
+    // from UTC instants straddles local midnight and says something different in Illinois than in Berlin
+    const now = new Date(2026, 9, 26, 12).getTime(), day = 86400000;
     const keys = [0, 0.4, 1.5, 5, 20, 40].map((d) => H.groupKey(now - d * day, now));
     assert.deepEqual(keys, ["today", "today", "yesterday", "week", "month", "older"]);
+    // calendar days, not 24-hour periods (PORT from the fork, todo #sidebar-yesterday): 23:59 yesterday read at
+    // noon today is one calendar day back, and counting hours called it Today all day long.
+    assert.equal(H.groupKey(new Date(2026, 9, 25, 23, 59).getTime(), now), "yesterday",
+                 "late yesterday is Yesterday, not Today");
+    assert.equal(H.groupKey(new Date(2026, 9, 26, 0, 30).getTime(), now), "today",
+                 "and 00:30 this morning is Today even though it is less than a day old by the clock");
+    assert.equal(H.groupKey(undefined), "older", "a record with no time gets a group, not NaN");
     const a = H.newChat(1, 0.5), b = H.newChat(2, 0.5);
     assert.notEqual(a.id, b.id); assert.deepEqual(a.messages, []);
   },

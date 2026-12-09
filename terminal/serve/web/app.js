@@ -2092,6 +2092,11 @@ function finishFromThinking(m) {
   return generateReply({into: m});
 }
 // an answer for the messages as they are: the last one is a user turn (opts.into: the stopped reply to finish, see finishFromThinking)
+// PORT (fork, item stream-goes-silent): how long a stream may say NOTHING at all before the turn is given up
+// on. The server keeps a waiting request and a held-back tool argument alive with a keep-alive every
+// KEEPALIVE_S (serve/server.py), so silence this long is a dead connection rather than a slow one.
+const TURN_QUIET_S = 60;
+
 async function generateReply(opts = {}) {
   const finishing = !!opts.into;
   const m = opts.into || {role: "assistant", text: "", reasoning: "", time: Date.now()};
@@ -2131,10 +2136,27 @@ async function generateReply(opts = {}) {
   mcpPaid.set(chatId, mcpSignature());
 
   let firstAt = null, thinkStart = null, usage = null, frame = 0;
+  // PORT (fork, item stream-goes-silent): a connection that stops answering never resolves reader.read(), and
+  // the chat waits behind a turn that cannot end - Stop cannot help, because the abort only fires when the read
+  // comes back. A healthy stream is never silent: the server sends a keep-alive while a request waits its turn
+  // and while a tool argument is held back, and tokens in between. So TURN_QUIET_S with no byte at all means
+  // the connection is dead, and the turn has to be given up on with a reason the reader can act on. The one
+  // normal silence is a tool the server is running: that re-arms the timer instead of ending the turn.
+  let quiet = null;
+  const armQuiet = () => { if (quiet) clearTimeout(quiet); quiet = setTimeout(fireQuiet, TURN_QUIET_S * 1000); };
+  function fireQuiet() {
+    // re-arm through armQuiet, which clears the id that just fired - otherwise a fired timer is still counted
+    // as pending, and a turn that has been quiet through two tools looks like it has two timers watching it
+    if ((m.tools || []).some((t) => t.state === "running" || t.state === "writing")) { armQuiet(); return; }
+    quiet = null;
+    turn.lost = m.lost = `the server said nothing for ${TURN_QUIET_S} s`;
+    controller.abort();
+  }
+  const clearQuiet = () => { if (quiet) { clearTimeout(quiet); quiet = null; } };
   // PORT (fork, item crash-recovers-last-turn): the record is written at the milestones, not only when the
   // answer ends, so a server that goes away mid-turn leaves a chat that can be resumed instead of one that
   // never asked. One write per milestone (the first token, each tool result), not one per chunk.
-  const milestone = (force) => { if (force || !m._milestone) { m._milestone = true; saveChat(turn.chat); } };
+  const milestone = (force) => { if (force || !m._milestone) { m._milestone = true; saveChat(turn.chat, false); } };
   const paint = () => { frame = 0; const el = rowOf(m, turn.chat); if (el) { updateAssistant(el, m, true); scrollDown(); } };
   try {
     const r = await fetch("v1/chat/completions", {method: "POST", headers: headers(true), body: JSON.stringify(body),
@@ -2147,9 +2169,11 @@ async function generateReply(opts = {}) {
     }
     const reader = r.body.getReader(), dec = new TextDecoder();
     let buf = "";
+    armQuiet();
     for (;;) {
       const {value, done} = await reader.read();
       if (done) break;
+      armQuiet();
       buf += dec.decode(value, {stream: true});
       let nl;
       while ((nl = buf.indexOf("\n")) >= 0) {
@@ -2166,7 +2190,10 @@ async function generateReply(opts = {}) {
           onTool(m, j.strata_mcp);
           if (j.strata_mcp.event === "result") milestone(true);   // a call that ran is on disk: re-asking cannot undo it
           // an interjection waited for a running tool: it has its result now, so the answer can stop
-          if (busy.cutAfterTool && !busy.cut && !(m.tools || []).some((t) => t.state === "running")) { busy.cut = true; controller.abort(); }
+          // the TURN's flags, not the page's: with a turn per chat (#switch-while-running) `busy` follows
+          // whichever chat is on screen, so a second chat's stream read the first one's interjection - and after
+          // that turn ended, `busy` was null and this line threw inside the stream loop.
+          if (turn.cutAfterTool && !turn.cut && !(m.tools || []).some((t) => t.state === "running")) { turn.cut = true; controller.abort(); }
         }
         const d = (j.choices && j.choices[0] && j.choices[0].delta) || {};
         const lastTool = m.tools && m.tools.length ? m.tools[m.tools.length - 1] : null;   // a new round after a tool
@@ -2201,10 +2228,15 @@ async function generateReply(opts = {}) {
       }
     }
   } catch (e) {
-    if (e.name === "AbortError") m.stopped = true;
+    clearQuiet();
+    if (e.name === "AbortError") {
+      // a silence we gave up on is not a Stop the reader pressed, and the chat should say which happened
+      if (m.lost) m.error = m.lost; else m.stopped = true;
+    }
     else { m.error = e.message || String(e); toast("error", tr("toast.requestFailed", "The request failed"), m.error, 6000); }
   }
-  const cut = busy.cut;                                      // an interjection ended it: kept as written, marked interrupted
+  const cut = turn.cut;         // this turn's own flag, for the same reason: `busy` may belong to another
+  //                                     chat by now, or be null because this one already ended
   if (cut) m.interrupted = true;
   if (thinkStart && m.thinkSecs == null) m.thinkSecs = (performance.now() - thinkStart) / 1000;
   const n = usage ? usage.completion_tokens : null;
@@ -2229,7 +2261,8 @@ async function generateReply(opts = {}) {
   if (frame) cancelAnimationFrame(frame);
   const fin = rowOf(m, turn.chat);
   if (fin) updateAssistant(fin, m, false);
-  saveChat(turn.chat);                           // the chat the TURN belongs to, not whichever is on screen
+  saveChat(turn.chat, false);                  // the chat the TURN belongs to, not whichever is on screen;
+  //                                     the turn does not move it in the list - sending did that
   // PORT (fork): the cost note under the MCP switches is a promise about THIS conversation's next message, and
   // the turn just ended IS that message. Repaint the card so the note goes quiet when it is paid, rather than
   // going on warning at whoever switches until the next poll happens to redraw it.
@@ -2374,8 +2407,11 @@ for (const id of ["chat", "composer"]) {
 }
 $("file").onchange = () => { addFiles($("file").files); $("file").value = ""; };
 $("input").addEventListener("paste", (e) => {
-  if (!health.images) return;
-  const files = [...(e.clipboardData || {}).files || []].filter((f) => f.type.startsWith("image/"));
+  // PORT (fork, item paste-a-file): anything the clipboard carries as a FILE is an attachment. Upstream took
+  // image/* only, and only while health.images happened to be true - so a text file copied from the file
+  // manager did nothing at all, and a picture did nothing in a tab whose health had gone stale. addFiles() is
+  // the one gate: it knows what this model can take, and says so out loud when it cannot.
+  const files = [...(((e.clipboardData || {}).files) || [])];
   if (files.length) { e.preventDefault(); addFiles(files); }
 });
 
@@ -2577,6 +2613,18 @@ start();
 if (window.isSecureContext && "serviceWorker" in navigator) {
   navigator.serviceWorker.register("sw.js", {scope: "./"}).catch(() => {});
 }
+
+// PORT (fork, item page-errors-reach-the-reader): a page that fails quietly is undebuggable. The owner's report
+// said a chat went blank and nothing on the path threw a name anyone could read - so an uncaught error now
+// reaches the reader, once, instead of only the console. Once, because a broken handler can throw on every
+// frame and a wall of identical toasts is worse than the silence it replaces.
+let lastPageError = null;
+window.addEventListener("error", (e) => {
+  const what = `${e.message || "an error on the page"} (${e.filename || "?"}:${e.lineno || "?"})`;
+  if (what === lastPageError) return;
+  lastPageError = what;
+  toast("error", tr("page.failed", "Something on the page failed"), what, 8000);
+});
 
 // ------------------------------------------------------------------ images (POST /v1/images/generations)
 $("img-form").onsubmit = async (ev) => {
