@@ -1281,7 +1281,7 @@ const TOOL_STATE = {writing: ["st-badge--reading", () => tr("tool.writing", "Wri
 function toolHtml(t, k) {
   const [cls, labelOf] = TOOL_STATE[t.state] || ["", () => t.state];
   const label = labelOf();
-  const args = t.arguments == null ? "" : JSON.stringify(t.arguments, null, 2);
+  const args = t.arguments != null ? JSON.stringify(t.arguments, null, 2) : (t.argsText || "");
   const preview = t.result != null ? t.result : args.replace(/\s+/g, " ");
   let body = "";
   if (t.open) {
@@ -1352,7 +1352,13 @@ function onTool(m, x) {
   m.tools = m.tools || [];
   let t = m.tools.find((y) => y.id === x.id);
   if (!t) { t = {id: x.id, name: x.name, at: m.text.length, rat: m.reasoning.length, state: "writing"}; m.tools.push(t); }
-  if (x.event === "call") {
+  if (x.event === "args") {
+    // PORT (fork, todo #tool-args-stream): the call's JSON arriving piece by piece, so a long argument - a
+    // file written out, a command with a heredoc - is readable as it is composed instead of a static
+    // "(being written)". The server only sends these for requests that ask.
+    t.argsText = (t.argsText || "") + (x.text || "");
+  } else if (x.event === "call") {
+    delete t.argsText;                    // the finished arguments replace the pieces that streamed in
     Object.assign(t, {name: x.name, server: x.server, tool: x.tool, arguments: x.arguments, round: x.round, state: "running"});
   } else if (x.event === "result") {
     Object.assign(t, {result: x.text, ok: x.ok, chars: x.chars, truncated: x.truncated, ms: x.ms, images: x.images || [], vision: x.vision === true,
@@ -1742,7 +1748,10 @@ async function generateReply(opts = {}) {
     delete body.top_p; delete body.top_k;
   }
   if (projectionLoaded()) body.experimental_speed_projection = !!settings.esp;
-  if (settings.mcp !== false && mcpInfo.tools > 0) body.strata_mcp = true;   // this server may run MCP tools for it
+  if (settings.mcp !== false && mcpInfo.tools > 0) {
+    body.strata_mcp = true;
+    body.strata_mcp_args = true;                     // the arguments as they are written, not "(being written)"
+  }   // this server may run MCP tools for it
   // the conversation has now sent with the current tool list, so it has paid any re-read the last switch
   // cost - the note under the switches goes quiet on its own rather than needing a clear button
   mcpPaid.set(chatId, mcpSignature());
