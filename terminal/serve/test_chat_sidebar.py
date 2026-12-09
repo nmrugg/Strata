@@ -242,14 +242,15 @@ class ChatSidebar(unittest.TestCase):
         # the thinking body is its own scroll container (.st-collapse__body.thinking, max-height 420px in
         # app.css).  The chat already follows the answer only when you are at the bottom of it; the block had
         # nothing, so new thinking ran out of sight below the fold.
-        # PORTED TO UPSTREAM's shape (item thinking-follow). The fork tracked thinking in "runs" (p.i / p.runs)
-        # because its bubble layer rebuilds each part separately; upstream keeps one <details> per message, so
-        # the equivalent condition is "this is the thinking that is still being written". Same rule, fewer
-        # moving parts: geometry read before the write, follow only if the reader was already at the end.
-        think = self.body("updateAssistant")
-        self.assertIn("const follow = thinkingNow && nearEnd(body, 48);", think)
-        self.assertIn("if (follow) body.scrollTop = body.scrollHeight;", think)
-        self.assertIn('function nearBottom() { return nearEnd($("chat-scroll"), 120); }', self.js)   # one helper
+        # PORTED to upstream + per-round thinking: each round's thinking body now lives in the bubble, and the
+        # follow rule is the same capture-and-restore that already protects code blocks and tool argument
+        # boxes, with the thinking body added to the selector. That covers every round rather than only the
+        # live one, and it is one mechanism instead of three.
+        upd = self.body("updateAssistant")
+        self.assertIn(".st-code pre, .tool-call__pre, .st-collapse__body.thinking", upd)
+        self.assertIn("follow: nearEnd(pre, 48)", upd)
+        self.assertIn("now[i].scrollTop = was[i].follow ? now[i].scrollHeight : was[i].top;", upd)
+        self.assertIn('function nearBottom() { return nearEnd($("chat-scroll"), 120); }', self.js)
 
     def test_the_chat_list_name_uses_the_whole_row_until_you_hover(self):
         # the edit and delete buttons used opacity: 0, which keeps their space reserved: two 30px buttons, a 2px
@@ -831,6 +832,78 @@ console.log(JSON.stringify(bad));
         self.assertIn("function apiMessages(c = chat)", self.js)
         self.assertIn("function showChat(c)", self.js)
 
+
+
+class ThinkingPerRound(unittest.TestCase):
+    """#think-per-round: each round's thinking sits next to the calls it produced, with its own duration and
+    its own fold state. Rendered through the page's own answerHtml under node, because a source pin would not
+    catch the ordering going wrong."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.app = (Path(__file__).parent / "web" / "app.js").read_text(encoding="utf-8")
+
+    def render(self, message, show="live"):
+        if not shutil.which("node"):
+            self.skipTest("node is not installed")
+        fns = []
+        for name in ("roundCuts", "thinkRuns", "thinkHtml", "answerHtml"):
+            m = re.search(rf"^function {name}\(.*?\n}}", self.app, re.S | re.M)
+            self.assertTrue(m, f"{name} is not in app.js")
+            fns.append(m.group(0))
+        js = ("const esc = (s) => String(s).replace(/[&<>\"']/g, (c) => ({\"&\":\"&amp;\",\"<\":\"&lt;\","
+              "\"\u003e\":\"&gt;\",'\"':\"&quot;\",\"'\":\"&#39;\"}[c]));\n"
+              "const icon = (n) => `<svg class=i-${n}></svg>`;\n"
+              "const tr = (k, d, p) => Object.entries(p || {}).reduce((a, [x, v]) => a.replace(\"{\" + x + \"}\", v), d);\n"
+              "const fmt = (n, d=0) => Number(n).toFixed(d);\n"
+              "const thinkPreview = (t) => t.replace(/\\s+/g, \" \").trim().slice(0, 200);\n"
+              f"let settings = {{show: {json.dumps(show)}}}; let busy = null;\n"
+              "function toolHtml(t, k) { return `[[CALL ${k}]]`; }\n"
+              "function toolImages(t) { return \"\"; }\n"
+              "function answerMarkdown(t) { return t ? `[${t}]` : \"\"; }\n"
+              + "\n".join(fns) + "\n"
+              + f"process.stdout.write(answerHtml({json.dumps(message)}));\n")
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "render.js"
+            path.write_text(js, encoding="utf-8")
+            r = subprocess.run(["node", str(path)], capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.stdout
+
+    MSG = {"text": "before callafter callfinal answer",
+           "reasoning": "thought one  thought two  thought three",
+           "tools": [{"id": "a", "at": 11, "rat": 11, "tsec": 1.2},
+                     {"id": "b", "at": 22, "rat": 24, "tsec": 2.5}],
+           "rts": [0, 11, 22]}
+
+    def test_each_rounds_thinking_precedes_the_calls_it_produced(self):
+        html = self.render(self.MSG)
+        order = [f"T{x[0]}" if x[0] else f"C{x[1]}"
+                 for x in re.findall(r'data-think="(\d+)"|CALL (\d)', html)]
+        self.assertEqual(" ".join(order), "T0 C0 T1 C1 T2",
+                         "reading down the turn gives thought, its calls, next thought, its calls, then the answer")
+
+    def test_each_finished_round_carries_its_own_duration(self):
+        html = self.render(self.MSG)
+        self.assertIn("Thought for 1.2 s", html)
+        self.assertIn("Thought for 2.5 s", html)
+        # the last run has no call after it, so it is not over and must not claim a duration
+        self.assertEqual(len(re.findall(r"Thought for ", html)), 2)
+        self.assertIn("Thoughts", html)
+
+    def test_a_block_the_reader_opened_stays_open_across_a_rebuild(self):
+        msg = dict(self.MSG, _thinkOpen={1: True})
+        html = self.render(msg, show="folded")
+        self.assertIn('data-think="1" open>', html, "the reader's choice outranks the policy")
+        self.assertNotIn('data-think="0" open>', html, "and the policy still folds the ones they did not touch")
+
+    def test_the_three_policies_differ(self):
+        self.assertEqual(len(re.findall(r" open>", self.render(self.MSG, "folded"))), 0)
+        self.assertGreaterEqual(len(re.findall(r" open>", self.render(self.MSG, "always"))), 3)
+
+    def test_the_thinking_text_is_escaped(self):
+        msg = dict(self.MSG, reasoning="x <script>alert(1)</script>")
+        self.assertNotIn("<script>", self.render(msg))
 
 class NothingGoesToTheServer(unittest.TestCase):
     """The list is the browser's; the server has no endpoint for it and never sees a chat title."""

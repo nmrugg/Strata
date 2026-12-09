@@ -1485,9 +1485,7 @@ function msgEl(m, i) {
     meta.textContent = `${tr("chat.you", "You")} · ${timeStr(m.time)}`;
     el.appendChild(meta);
   } else {
-    el.innerHTML = `<details class="st-collapse think" hidden><summary>${icon("thinking", "st-icon st-icon--sm")}<span class="think-title"></span><span class="think-preview muted"></span>` +
-      `${icon("chevron", "st-icon st-icon--sm st-chev")}</summary><div class="st-collapse__body thinking"></div></details>` +
-      `<div class="st-bubble"></div><div class="msg-error" hidden></div><div class="st-msg__meta"><span class="meta-text"></span>` +
+    el.innerHTML = `<div class="st-bubble"></div><div class="msg-error" hidden></div><div class="st-msg__meta"><span class="meta-text"></span>` +
       `<button class="st-btn st-btn--secondary msg-finish" type="button" data-msg-finish hidden ` +
       `title="${esc(tr("chat.finishFromThinkingTitle", "Write an answer from what the model worked out before you stopped it. It doesn't think any further."))}">` +
       `${esc(tr("chat.finishFromThinking", "Answer from this thinking"))}</button>` +
@@ -1598,15 +1596,43 @@ function thinkRuns(m) {
   });
 }
 
+// A thinking block for one round, in the answer's own markup so it sits where the reasoning happened instead
+// of in one lump above the work. Open state is read from the message, not the element: the bubble is rebuilt
+// every frame, and a reader who opened a block by hand must not have that choice thrown away by the next token.
+function thinkHtml(m, r) {
+  if (!r || r.to <= r.from) return "";
+  const text = (m.reasoning || "").slice(r.from, r.to);
+  const streaming = !!(busy && busy.msg === m);
+  const last = thinkRuns(m).length - 1;
+  const liveRun = streaming && r.i === last && !r.cut && !(r.tstart != null && (m.text || "").length > r.tstart);
+  const want = (m._thinkOpen && m._thinkOpen[r.i] !== undefined) ? !!m._thinkOpen[r.i]
+             : settings.show === "always" ? true
+             : settings.show === "live" ? liveRun : false;
+  const title = liveRun ? tr("think.now", "Thinking…")
+            : r.secs != null ? tr("think.for", "Thought for {s} s", {s: fmt(r.secs, 1)}) : tr("think.done", "Thoughts");
+  return `<details class="st-collapse think" data-think="${r.i}"${want ? " open" : ""}><summary>` +
+    `${icon("thinking", "st-icon st-icon--sm")}<span class="think-title">${esc(title)}</span>` +
+    `<span class="think-preview muted">${esc(thinkPreview(text))}</span>` +
+    `${icon("chevron", "st-icon st-icon--sm st-chev")}</summary>` +
+    `<div class="st-collapse__body thinking">${esc(text)}</div></details>`;
+}
+
 function answerHtml(m) {
-  if (!m.tools || !m.tools.length) return answerMarkdown(m.text || "");
-  let html = "", pos = 0;
-  m.tools.forEach((t, k) => {
+  // PORT (fork, #think-per-round): each round's thinking goes next to the work it produced. Upstream already
+  // interleaves text and calls; this extends that to the reasoning, using t.rat, which it already records.
+  const tools = m.tools || [];
+  if (!tools.length) return thinkHtml(m, thinkRuns(m)[0]) + answerMarkdown(m.text || "");
+  const runs = thinkRuns(m), cutFirst = new Map(roundCuts(m).map((c, i) => [c.first, i]));
+  let html = "", pos = 0, ri = 0;
+  const flushTo = (upto) => { while (ri <= upto && ri < runs.length) { html += thinkHtml(m, runs[ri]); ri++; } };
+  tools.forEach((t, k) => {
+    if (cutFirst.has(k)) flushTo(cutFirst.get(k));
     const at = Math.min(Math.max(t.at || 0, pos), m.text.length);
     if (at > pos) html += answerMarkdown(m.text.slice(pos, at));
     pos = at;
     html += toolHtml(t, k) + toolImages(t);
   });
+  flushTo(runs.length);                       // thinking with no call after it
   return html + answerMarkdown(m.text.slice(pos));
 }
 // a tool event from the stream (the `strata_mcp` field of a chunk)
@@ -1614,7 +1640,17 @@ function onTool(m, x) {
   if (x.event === "limit") { m.limit = x.max_rounds; return; }
   m.tools = m.tools || [];
   let t = m.tools.find((y) => y.id === x.id);
-  if (!t) { t = {id: x.id, name: x.name, at: m.text.length, rat: m.reasoning.length, state: "writing"}; m.tools.push(t); }
+  if (!t) {
+    t = {id: x.id, name: x.name, at: m.text.length, rat: m.reasoning.length, state: "writing"};
+    m.tools.push(t);
+    // PORT (fork, #think-per-round): a new call ends the thinking run that led to it. Stamp how long that run
+    // took, and how much answer text existed when the NEXT run begins (index = the number of round boundaries
+    // so far, including this one). Display only - neither m.text nor m.reasoning changes, so the replay and the
+    // engine's prefix are untouched; a chat saved before this existed simply reports null and is never folded
+    // by that rule.
+    if (m._thinkAt != null) { t.tsec = (performance.now() - m._thinkAt) / 1000; m._thinkAt = null; }
+    (m.rts = m.rts || [])[roundCuts(m).length] = (m.text || "").length;
+  }
   if (x.event === "args") {
     // PORT (fork, todo #tool-args-stream): the call's JSON arriving piece by piece, so a long argument - a
     // file written out, a command with a heredoc - is readable as it is composed instead of a static
@@ -1649,37 +1685,13 @@ function syncError(el, m) {
   if (!box.hidden && box.textContent !== m.error) box.textContent = m.error;
 }
 function updateAssistant(el, m, streaming) {
-  const det = el.querySelector("details.think");
-  if (m.reasoning) {
-    det.hidden = false;
-    const thinkingNow = streaming && !m.text && !m.fromThinking;   // finishing a stopped reply thinks no further (#5508)
-    el.querySelector(".think-title").textContent = thinkingNow ? tr("think.now", "Thinking…") :
-      m.thinkSecs != null ? tr("think.for", "Thought for {s} s", {s: fmt(m.thinkSecs, 1)}) : tr("think.done", "Thoughts");
-    const preview = el.querySelector(".think-preview");
-    if (preview) { const pv = thinkPreview(m.reasoning); if (preview.textContent !== pv) preview.textContent = pv; }
-    const body = el.querySelector(".thinking");
-    if (det.open || thinkingNow) {
-      // PORT (fork, item thinking-follow): the chat follows the answer only when you are at the bottom of it;
-      // the thinking block had nothing, so new thinking ran out of sight below the fold and the block jumped.
-      // Geometry is read BEFORE the write, and the block follows only if you were already at its end.
-      const follow = thinkingNow && nearEnd(body, 48);
-      body.textContent = m.reasoning;
-      if (follow) body.scrollTop = body.scrollHeight;
-    }
-    else body.dataset.pending = "1";
-    // open while it streams (if wanted), closed once the answer starts - unless the user toggled it themselves
-    // PORT (fork): "always" keeps the block open after the answer starts; "live" is upstream's behaviour
-    // (open while it thinks, close when the answer begins); "folded" never opens it by itself.
-    const wantOpen = settings.show === "always" ? true : (settings.show === "live" && thinkingNow);
-    if (det.dataset.touched !== "1" && det.open !== wantOpen) { det._auto = true; det.open = wantOpen; }
-  }
   const bubble = el.querySelector(".st-bubble");
   // PORT (fork, todo #error-not-replace-chat): the reason a turn failed is a block under the bubble, not a
   // replacement for it. Upstream overwrote the bubble with the error, which threw away the thinking, the tool
   // calls and the half-written answer - the very things you want when something went wrong - and left nothing
   // to retry from. The row keeps them; the reason is shown alongside.
   syncError(el, m);
-  const hasOutput = !!m.text || !!(m.tools && m.tools.length);
+  const hasOutput = !!m.text || !!(m.tools && m.tools.length) || !!m.reasoning;
   if (!hasOutput && streaming && !m.error) {
     // PORT (fork, todo #no-placeholder): nothing pretends to be output. Upstream showed a muted "Writing"
     // label and a bare caret before the first token arrived, so the page looked like it was producing
@@ -1697,8 +1709,9 @@ function updateAssistant(el, m, streaming) {
     // to 0 each frame), and the vertical position was dragged to the bottom by the follow rule below it.
     // Capture before the write, restore after: vertical follows only if the reader was already at that box's
     // end, horizontal is always preserved - nobody wants the line ending dragged past them. Tool argument
-    // boxes stream too, so they get the same treatment as code blocks.
-    const was = [...bubble.querySelectorAll(".st-code pre, .tool-call__pre")].map((pre) =>
+    // boxes stream too, so they get the same treatment as code blocks - and so does each round's thinking
+    // body (#thinking-follow), which now lives in the bubble and would otherwise jump on every token.
+    const was = [...bubble.querySelectorAll(".st-code pre, .tool-call__pre, .st-collapse__body.thinking")].map((pre) =>
       ({top: pre.scrollTop, left: pre.scrollLeft, follow: nearEnd(pre, 48)}));
     bubble.innerHTML = answerHtml(m);
     hydrateToolImages(bubble);
@@ -1803,12 +1816,18 @@ $("chat").addEventListener("click", (e) => {
   }
 });
 $("chat").addEventListener("toggle", (e) => {
+  // PORT (fork, #think-per-round): the reader's own open/close is stored on the message, keyed by round,
+  // because the bubble is rebuilt every frame and a choice kept on the element would be thrown away by the
+  // next token. thinkHtml() reads it back, so "Fold when done" folds the runs that are finished and leaves
+  // anything the reader touched alone for the turn.
   const d = e.target;
-  if (d.tagName !== "DETAILS" || !d.classList.contains("think")) return;
-  if (d._auto) { d._auto = false; return; }          // our own open/close, not the user's
-  d.dataset.touched = "1";
-  const body = d.querySelector(".thinking");
-  if (d.open && body.dataset.pending) { body.textContent = messages[+d.closest(".st-msg").dataset.i].reasoning; delete body.dataset.pending; }
+  if (d.tagName !== "DETAILS" || !d.classList.contains("think") || !d.hasAttribute("data-think")) return;
+  const row = d.closest(".st-msg");
+  if (!row) return;
+  const m = messages[+row.dataset.i];
+  if (!m) return;
+  m._thinkOpen = m._thinkOpen || {};
+  m._thinkOpen[+d.getAttribute("data-think")] = d.open;
 }, true);
 
 function apiMessages() {
@@ -2057,6 +2076,7 @@ async function generateReply(opts = {}) {
         if (d.reasoning_content) {
           if (!firstAt) firstAt = performance.now();
           if (!thinkStart) thinkStart = performance.now();
+          if (m._thinkAt == null) m._thinkAt = performance.now();   // #think-per-round: this run began here
           if (lastTool && m.reasoning && lastTool.rat === m.reasoning.length) m.reasoning += "\n\n";
           m.reasoning += d.reasoning_content;
         }
