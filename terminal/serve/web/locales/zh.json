@@ -314,5 +314,14 @@
   "mcp.removed": "已移除",
   "mcp.runsLocal": "在此电脑上以你的权限运行：{line}{cwd}{env}。",
   "mcp.runsUrl": "Strata 连接到 {url}{headers}。",
-  "save": "保存"
+  "save": "保存",
+  "sys.aria": "此对话的系统提示",
+  "sys.cost": "这会在此对话中重新读取 {n} 个标记。",
+  "sys.edit": "编辑",
+  "sys.notFilled": "未填写：{names}",
+  "sys.saved": "系统提示已保存",
+  "sys.set": "系统提示已设置",
+  "sys.setBody": "下一条消息将重新读取 {n} 个标记。",
+  "sys.title": "系统提示",
+  "sys.varTitle": "在对话开始时填入。当前：{v}"
 }

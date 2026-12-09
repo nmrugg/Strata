@@ -320,5 +320,14 @@
   "mcp.removed": "Removido",
   "mcp.runsLocal": "Executa neste PC com os seus direitos: {line}{cwd}{env}.",
   "mcp.runsUrl": "O Strata conecta-se a {url}{headers}.",
-  "save": "Salvar"
+  "save": "Salvar",
+  "sys.aria": "Prompt de sistema desta conversa",
+  "sys.cost": "Isso relê {n} tokens nesta conversa.",
+  "sys.edit": "Editar",
+  "sys.notFilled": "Não preenchido: {names}",
+  "sys.saved": "Prompt de sistema salvo",
+  "sys.set": "Prompt de sistema definido",
+  "sys.setBody": "A próxima mensagem relê {n} tokens.",
+  "sys.title": "Prompt de sistema",
+  "sys.varTitle": "Preenchido quando a conversa começa. Agora: {v}"
 }

@@ -436,6 +436,22 @@ a.st-header__brand:hover { color: var(--st-accent-text); text-decoration: none; 
 .mcp-server__edit { display: flex; gap: var(--st-s-2); }
 .mcp-server__edit .st-btn { height: 28px; padding: 0 10px; font-size: var(--st-fs-xs); }
 
+/* PORT (fork, todo #system-prompt): the prompt a chat was told, above its first message. Visible text, not a
+   fold - you scroll up and read it. A .st-input is 44px tall, which clips any multi-line field, so the
+   textarea needs the same fix the MCP form learned (LESSONS.md). */
+.sysrow { border: 1px solid var(--st-line); border-radius: var(--st-r-md, 10px); background: var(--st-surface-2);
+          padding: 10px 14px; margin-bottom: 14px; }
+.sysrow__head { display: flex; align-items: center; gap: 10px; margin-bottom: 6px; }
+.sysrow__head .st-btn { margin-left: auto; }
+.sysrow__label { font-weight: 700; font-size: var(--st-fs-sm); }
+.sysrow__text { white-space: pre-wrap; font-size: var(--st-fs-sm); color: var(--st-ink-soft); }
+.sysrow__area { height: auto; min-height: 14em; padding: 10px 14px; line-height: 1.5; resize: vertical; width: 100%; }
+.sysrow__acts { display: flex; align-items: center; gap: 10px; margin-top: 8px; }
+.sys-vars { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.sys-vars__b { border: 1px solid var(--st-line); background: var(--st-surface-2); border-radius: 999px;
+               padding: 3px 9px; font-size: var(--st-fs-sm); color: var(--st-ink-soft); cursor: pointer; }
+.sys-vars__b:hover { color: var(--st-ink); }
+
 /* PORT (fork, todo #queue-other-chats): a message waiting behind this chat's turn. The bubble is the user's
    own, dimmed because it has not been sent, with a bar that says so and the two things you can do with it. */
 .st-msg.queued { opacity: .7; }

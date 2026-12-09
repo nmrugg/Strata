@@ -274,6 +274,16 @@
         <p class="muted small">Chats, settings and the key are kept in this browser only.
           <a href="https://github.com/Niko1221/Strata" target="_blank" rel="noopener noreferrer">Strata on GitHub</a></p>
       </div>
+      <!-- PORT (fork, todo #system-prompt): the template new chats start with, and the brace words they can
+           contain. The words are filled in ONCE, when a chat starts, and frozen onto that chat. -->
+      <div class="st-card" id="sys-card">
+        <div class="req-head"><span class="card-title">System prompt</span></div>
+        <textarea class="st-input" id="sys-default" rows="5" aria-label="System prompt for new chats"
+          placeholder="Leave empty for no system prompt"></textarea>
+        <div class="sys-vars" id="sys-vars"></div>
+        <div class="cfg-actions"><button class="st-btn st-btn--primary" id="sys-save" type="button">Save</button>
+          <span class="muted small" id="sys-msg" role="status"></span></div>
+      </div>
       <div class="st-card cfg-card" id="cfg-card" hidden>
         <div class="req-head"><span class="card-title">Model settings</span><span class="muted small" id="cfg-file"></span></div>
         <p class="muted small">Kept in the model's run config for every client. An empty field is the default. They

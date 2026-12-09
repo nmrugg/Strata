@@ -314,5 +314,14 @@
   "mcp.removed": "削除しました",
   "mcp.runsLocal": "このPC上であなたの権限で実行されます: {line}{cwd}{env}。",
   "mcp.runsUrl": "Strata は {url} に接続します{headers}。",
-  "save": "保存"
+  "save": "保存",
+  "sys.aria": "この会話のシステムプロンプト",
+  "sys.cost": "これはこの会話で {n} トークンを再読み込みします。",
+  "sys.edit": "編集",
+  "sys.notFilled": "未入力: {names}",
+  "sys.saved": "システムプロンプトを保存しました",
+  "sys.set": "システムプロンプトを設定しました",
+  "sys.setBody": "次のメッセージは {n} トークンを再読み込みします。",
+  "sys.title": "システムプロンプト",
+  "sys.varTitle": "会話の開始時に埋められます。現在: {v}"
 }

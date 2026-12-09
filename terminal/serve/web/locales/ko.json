@@ -314,5 +314,14 @@
   "mcp.removed": "제거됨",
   "mcp.runsLocal": "이 PC에서 당신의 권한으로 실행됩니다: {line}{cwd}{env}.",
   "mcp.runsUrl": "Strata가 {url}에 접속합니다{headers}.",
-  "save": "저장"
+  "save": "저장",
+  "sys.aria": "이 대화의 시스템 프롬프트",
+  "sys.cost": "이 대화에서 {n} 토큰을 다시 읽습니다.",
+  "sys.edit": "편집",
+  "sys.notFilled": "채워지지 않음: {names}",
+  "sys.saved": "시스템 프롬프트 저장됨",
+  "sys.set": "시스템 프롬프트 설정됨",
+  "sys.setBody": "다음 메시지가 {n} 토큰을 다시 읽습니다.",
+  "sys.title": "시스템 프롬프트",
+  "sys.varTitle": "대화가 시작될 때 채워집니다. 현재: {v}"
 }

@@ -366,6 +366,7 @@ function run(hooks, stored, seed, shared) {
     "chatStore, adoptRemote, dropLocalChat, " +
     "queuePush, queueTake, queueWaiting, queuedEl, " +
     "openMcpForm, openMcpDelete, mcpRunsText, closeModal, get msgModal() { return msgModal; }, " +
+    "resolveSys, sysRowHtml, editSysRow, renderSysCard, newChat, " +
     "toolOpen, onTool, render, apiMessages, assistantMessages, toolImages, TOOL_IMAGE, " +
     "get TURN_QUIET_S() { return TURN_QUIET_S; }, " +
     "loadHealth, get health() { return health; }, " +
@@ -1893,9 +1894,9 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
   //     11 is NOT ported as it stood: upstream's drawer asks wait / queue / interject, which is a choice the
   //     fork never had, and the owner's policy is to keep upstream's better way. "queue" now means the fork's
   //     persisted queue rather than one in-memory slot; "wait" still leaves Send off.)
-  // 12. The system prompt: the brace words resolved once when a chat starts, the resolved prompt shown as a
-  //     row above the first message, and a card measuring this chat's outgoing body against what the server
-  //     counted. Neither the page nor the server half is on the branch.
+  // (12 is ported: the template lives in this browser, the brace words are resolved ONCE when a chat starts
+  //     and frozen onto the record, and the chat shows what it was told above its first message. Cases 103, 104.
+  //     7 - the prompt inspector, which measures the outgoing body against the server's count - is still open.)
   // 13. The health pill while the server is up but the model is not: /health says loaded:false for three
   //     different reasons, and the page cannot tell them apart (case 99).
   // (14 is ported: a scroll inside a box pins it open for the turn, recorded on the message rather than on
@@ -2970,9 +2971,45 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
               "the boot path says it too, not only a later retry");
     done.push("offline-web-assets: the empty state tells the truth with the server down, and exports keep the real model name");
   }
-
-  // 104. RETIRED - see OPEN GAPS below: "system-prompt: the brace words" is not on this branch (page or server side).
-
+  // 104. system-prompt: the brace words are filled in ONCE, when a chat starts, and the result rides to the
+  // server as a leading system message (the template merges it into the first system turn, after the tools
+  // block - pinned by serve/test_frontend.py).  A chat with none sends nothing extra: the default path is
+  // exactly what it was, which is what "opt-in, default byte-identical" means here.
+  {
+    const tpl = "Today is {{date}}. Model: {{model}}. Window: {{max_context}}. Old: {{context}}. Note: {{bogus}}";
+    const sp = run({fetch: async (u) => (u === "health" ? {ok: true, json: async () => ({status: "ok",
+        model: "qwen3.8-flash-next-iq3_s", max_context: 1048576, images: false, loaded: true})}
+        : {ok: true, json: async () => ({})})}, {"strata.sysdefault": JSON.stringify(tpl)});
+    await wait();
+    const c = sp.s.chat;
+    assert.ok(c.sys, "a chat started with a default gets the prompt resolved");
+    const today = new Date().toLocaleDateString([], {year: "numeric", month: "long", day: "numeric"});
+    assert.ok(c.sys.includes(today), "the date is filled in: " + c.sys);
+    assert.ok(c.sys.includes("qwen3.8-flash-next-iq3_s"), "and the model name: " + c.sys);
+    assert.ok(c.sys.includes((1048576).toLocaleString()), "and the context window: " + c.sys);
+    assert.ok(c.sys.includes("{{bogus}}"),
+              "a name we do not know stays as written - dropping it would hide a typo inside the prompt: " + c.sys);
+    sp.s.renderSysCard();                             // what showTab("settings") does; that wiring is pinned in
+    // serve/test_chat_sidebar.py by the branch's own text
+    const chips = (sp.s.el("sys-vars").children || []).map((b) => String(b.textContent || ""));
+    assert.ok(chips.includes("{{max_context}}") === false && chips.includes("{{context}}") === false,
+              "the window size is not offered as a chip: " + chips.join(" "));
+    assert.ok(chips.includes("{{date}}") && chips.includes("{{gpu}}"), "the ones worth using still are");
+    const seeded = run({}, {"strata.chatId": JSON.stringify("csys")},
+      {csys: {id: "csys", title: "with a prompt", time: Date.now(), sys: "You are a test.",
+              messages: [{id: "m1", role: "user", text: "hello", time: Date.now()}]}});
+    await wait();
+    const sent = seeded.s.apiMessages();
+    assert.strictEqual(JSON.stringify(sent[0]), JSON.stringify({role: "system", content: "You are a test."}),
+                       "the chat's own prompt is the first message sent: " + JSON.stringify(sent).slice(0, 140));
+    assert.strictEqual(sent[1].role, "user", "then the conversation, unchanged");
+    const none = run({}, {}, {cplain: {id: "cplain", title: "no prompt", time: Date.now(),
+        messages: [{id: "m1", role: "user", text: "hello", time: Date.now()}]}});
+    await wait();
+    assert.strictEqual(none.s.chat.sys, undefined, "a chat with no system prompt carries no such field");
+    assert.strictEqual(none.s.apiMessages()[0].role, "user", "and its request is exactly what it was before");
+    done.push("system-prompt: brace words resolve once at chat start and ride as a leading system message; unused, nothing changes");
+  }
   // 105. RETIRED - see OPEN GAPS below: "system-prompt, the visible half" is not on this branch (page or server side).
 
   // 106. RETIRED - see the OPEN GAPS block at the top of this run: this case pins

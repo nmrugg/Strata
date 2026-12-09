@@ -326,5 +326,14 @@
   "mcp.removed": "הוסר",
   "mcp.runsLocal": "רץ על מחשב זה עם ההרשאות שלך: {line}{cwd}{env}.",
   "mcp.runsUrl": "Strata מתחבר אל {url}{headers}.",
-  "save": "שמור"
+  "save": "שמור",
+  "sys.aria": "פרומפט מערכת לשיחה הזאת",
+  "sys.cost": "זה קורא שוב {n} טוקנים בשיחה הזאת.",
+  "sys.edit": "ערוך",
+  "sys.notFilled": "לא מולא: {names}",
+  "sys.saved": "פרומפט המערכת נשמר",
+  "sys.set": "פרומפט המערכת הוגדר",
+  "sys.setBody": "ההודעה הבאה קוראת שוב {n} טוקנים.",
+  "sys.title": "פרומפט מערכת",
+  "sys.varTitle": "מתמלא כשהשיחה מתחילה. עכשיו: {v}"
 }

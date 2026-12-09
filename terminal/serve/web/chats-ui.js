@@ -163,7 +163,7 @@ function dropLocalChat(id) {
   const i = chats.findIndex((c) => c.id === id);
   if (i >= 0) chats.splice(i, 1);
   if (id === chatId) {
-    const next = chats[0] || H.newChat();
+    const next = chats[0] || newChat();
     if (!chats.includes(next)) chats.push(next);
     showChat(next);
   }
@@ -224,6 +224,17 @@ const dropToolOpen = (list) => (list || []).map((m) => (m && m.tools
   ? {...m, tools: m.tools.map((t) => ({...t, open: undefined}))} : m));
 const dropToolOpenChat = (c) => ({...c, messages: dropToolOpen(c.messages)});
 
+// PORT (fork, todo #system-prompt): a chat starts with the words this browser holds as its default, resolved
+// ONCE at that moment and frozen onto the record - so a conversation keeps the date, model and hardware it
+// began with, and editing the default never rewrites a running chat. Absent when the default is empty, so old
+// records and old prompts keep matching byte for byte.
+function newChat() {
+  const c = H.newChat();
+  const t = store.get("sysdefault", "");
+  if (String(t).trim()) c.sys = resolveSys(t);
+  return c;
+}
+
 // ------------------------------------------------------------------ the saved-chats list (#1787)
 // Turning the list on: the chat on the screen becomes the first record. Only when the switch is flipped in this visit: on a page
 // load the list is the list, so a fresh chat stays empty and the single chat of before ("strata.chat") is read once, when the
@@ -243,7 +254,7 @@ async function openChats(fromScreen) {
       chatStore.put(H.cleanChat(c));                    // the migrated chat is a record like the others
     }
   }
-  chat = chats.find((c) => c.id === store.get("chatId", "")) || chats[0] || H.newChat();
+  chat = chats.find((c) => c.id === store.get("chatId", "")) || chats[0] || newChat();
   if (!chats.includes(chat)) chats.push(chat);
   chatId = chat.id;
   setMessages(chat.messages);
@@ -359,7 +370,7 @@ function startChat() {
   // second blank chat would also hide the text you typed in the first.
   const blank = chats.find((c) => !c.messages.length);
   if (blank) { showChat(blank); $("input").focus(); return; }
-  const c = H.newChat();
+  const c = newChat();
   chats.push(c);
   showChat(c);
   $("input").focus();
@@ -392,7 +403,7 @@ function deleteChat(c) {
   if (wasOpen) {
     releasePending();
     closePanel();
-    const next = chats[0] || H.newChat();
+    const next = chats[0] || newChat();
     if (!chats.includes(next)) chats.push(next);
     showChat(next);
   } else renderSidebar();

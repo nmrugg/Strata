@@ -320,5 +320,14 @@
   "mcp.removed": "Retiré",
   "mcp.runsLocal": "S'exécute sur ce PC avec vos droits : {line}{cwd}{env}.",
   "mcp.runsUrl": "Strata se connecte à {url}{headers}.",
-  "save": "Enregistrer"
+  "save": "Enregistrer",
+  "sys.aria": "Consigne système pour cette conversation",
+  "sys.cost": "Cela relit {n} jetons dans cette conversation.",
+  "sys.edit": "Modifier",
+  "sys.notFilled": "Non rempli : {names}",
+  "sys.saved": "Consigne système enregistrée",
+  "sys.set": "Consigne système définie",
+  "sys.setBody": "Le prochain message relit {n} jetons.",
+  "sys.title": "Consigne système",
+  "sys.varTitle": "Rempli au démarrage de la conversation. Maintenant : {v}"
 }

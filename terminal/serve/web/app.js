@@ -2070,6 +2070,140 @@ function syncError(el, m) {
   box.hidden = !turnFailed(m);
   if (!box.hidden && box.textContent !== m.error) box.textContent = m.error;
 }
+// PORT (fork, todo #system-prompt): the chat's system prompt is built on the client, ONCE, when the chat
+// starts. The template lives in this browser (strata.sysdefault); the brace words are filled in at that
+// moment and the result is frozen onto the chat record. That is the whole design: a conversation keeps the
+// date, model and hardware it began with, and changing the default never rewrites a running chat - so the
+// engine's cached prefix is not disturbed by something the reader did not do to THIS conversation.
+const SYS_VARS = [
+  {name: "date", get: () => new Date().toLocaleDateString([], {year: "numeric", month: "long", day: "numeric"})},
+  {name: "time", get: () => new Date().toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"})},
+  {name: "model", get: () => health.model || ""},
+  {name: "max_context", get: () => (health.max_context ? fmt(health.max_context) : ""), hidden: true},
+  // the old name, kept resolvable so a prompt saved before the rename cannot start leaking braces into the
+  // request. It is not offered: a window size is a fact about the run config, not about the conversation.
+  {name: "context", get: () => (health.max_context ? fmt(health.max_context) : ""), hidden: true},
+  {name: "gpu", get: () => (lastMetrics && lastMetrics.hardware_static || {}).gpu_name || ""},
+  {name: "vram", get: () => gib((lastMetrics && lastMetrics.hardware || {}).gpu_mem_total)},
+  {name: "ram", get: () => gib((lastMetrics && lastMetrics.hardware || {}).ram_total)},
+  {name: "cpu", get: () => (lastMetrics && lastMetrics.hardware_static || {}).cpu_name || ""},
+];
+const gib = (n) => n ? `${Math.round(n / 2 ** 30)} GB` : "";
+const sysMissing = (t) => (String(t).match(/\{\{\s*([a-z_]+)\s*\}\}/g) || [])
+  .map((m) => m.replace(/[{}\s]/g, "")).filter((n) => !SYS_VARS.some((v) => v.name === n));
+// The hardware words are not in the Chat tab's lite poll, and asking for them on every page load would be
+// traffic nobody uses - so they are asked for once, and only when the saved prompt actually names one.
+let sysHwAsked = false;
+const sysNeedHw = (t) => /\{\{\s*(gpu|vram|ram|cpu)\s*\}\}/.test(String(t));
+function sysFetchHw() {
+  if (sysHwAsked) return;
+  sysHwAsked = true;
+  fetch("metrics?lite=1&hw=1", {headers: headers()})
+    .then((r) => (r.ok ? r.json() : null))
+    .then((m) => { if (m) { lastMetrics = {...(lastMetrics || {}), ...m}; renderLite(m); } })
+    .catch(() => {});                                  // no answer: the words resolve to "unknown"
+}
+function resolveSys(t) {
+  return String(t).replace(/\{\{\s*([a-z_]+)\s*\}\}/g, (all, name) => {
+    const v = SYS_VARS.find((x) => x.name === name);
+    if (!v) return all;                                // a name we do not know stays as written: silently
+    const val = v.get();                               // dropping it would hide a typo in the prompt itself
+    return val || "unknown";
+  });
+}
+
+// The system prompt card: the template new chats start with, and the words it can contain. A chip inserts the
+// brace at the caret rather than listing values, because the values belong to the moment a chat starts.
+function renderSysCard() {
+  const t = String(store.get("sysdefault", ""));
+  if ($("sys-default").value !== t) $("sys-default").value = t;
+  const box = $("sys-vars");
+  box.innerHTML = "";
+  for (const v of SYS_VARS.filter((x) => !x.hidden)) {
+    const b = node("button", "sys-vars__b", `{{${v.name}}}`);
+    b.type = "button";
+    b.title = tr("sys.varTitle", "Filled in when the chat starts. Now: {v}", {v: v.get() || "unknown"});
+    b.onclick = () => {
+      const el = $("sys-default"), aPos = el.selectionStart ?? el.value.length, z = el.selectionEnd ?? aPos;
+      el.value = el.value.slice(0, aPos) + `{{${v.name}}}` + el.value.slice(z);
+      el.focus();
+    };
+    box.appendChild(b);
+  }
+}
+$("sys-save").onclick = () => {
+  const t = $("sys-default").value;
+  store.set("sysdefault", t);
+  renderSysCard();
+  const bad = sysMissing(t);                    // a brace word we do not know stays in the prompt as typed
+  $("sys-msg").textContent = bad.length
+    ? tr("sys.notFilled", "Not filled in: {names}", {names: bad.join(", ")}) : "";
+  if (String(t).trim() && sysNeedHw(t)) sysFetchHw();
+  toast("success", tr("sys.saved", "System prompt saved"), "");
+  // no body: what a saved prompt does is not something to narrate back ("chats keep the words they began
+  // with" was exactly that kind of sentence, and it went)
+};
+
+// The system prompt of the chat on screen: visible text above the first message, not a fold - the whole point
+// is that you scroll up and read what the conversation was told. It appears once the chat has a message: on a
+// blank chat there is nothing it belongs to yet. No caption beside it - the label says what it is.
+function sysRowHtml() {
+  const t = String((chat && chat.sys) || "");
+  if (!t.trim() || !messages.length) return "";
+  return `<div class="sysrow"><div class="sysrow__head"><span class="sysrow__label">${esc(tr("sys.title", "System prompt"))}</span>` +
+         `<button class="st-btn st-btn--secondary" data-sys-edit type="button">${esc(tr("sys.edit", "Edit"))}</button></div>` +
+         `<div class="sysrow__text">${esc(t)}</div></div>`;
+}
+// Editing it re-reads: the system turn is the first thing in the prompt, so the conversation reads its history
+// once with the new words. The number is said, not hidden, and it is the same figure the MCP note uses.
+function editSysRow() {
+  const row = $("chat").querySelector(".sysrow");
+  if (!row || !chat) return;
+  if (row._editing) return;                             // already open; a second click does not stack boxes
+  row._editing = true;                                  // a flag on the node, not a querySelector: the harness
+  // stub invents a node for any selector it cannot find, and a browser returns null - the flag is true in both
+  const head = row.querySelector(".sysrow__head");
+  const body = row.querySelector(".sysrow__text");
+  const ta = document.createElement("textarea");
+  ta.className = "st-input sysrow__area";
+  ta.value = chat.sys || "";
+  // big enough to read a whole prompt in, and it grows as you type: a system prompt is a paragraph, and a
+  // four-line box makes editing one a game of scrolling
+  ta.rows = Math.min(24, Math.max(10, (chat.sys || "").split("\n").length + 2));
+  const grow = () => {
+    if (!ta.scrollHeight) return;                      // no layout to measure (a hidden box, the test stub)
+    ta.style.height = "auto";
+    ta.style.height = `${Math.max(220, ta.scrollHeight)}px`;
+  };
+  ta.addEventListener("input", grow);
+  grow();
+  ta.setAttribute("aria-label", tr("sys.aria", "System prompt for this chat"));
+  const n = chatPromptTokens();
+  const acts = document.createElement("div");
+  acts.className = "sysrow__acts";
+  const save = document.createElement("button");
+  save.className = "st-btn st-btn--primary"; save.type = "button"; save.textContent = tr("save", "Save");
+  const cancel = document.createElement("button");
+  cancel.className = "st-btn st-btn--secondary"; cancel.type = "button"; cancel.textContent = tr("cancel", "Cancel");
+  const cost = document.createElement("span");
+  cost.className = "muted small";
+  cost.textContent = n ? tr("sys.cost", "This re-reads {n} tokens in this conversation.", {n: fmt(n)}) : "";
+  acts.append(save, cancel, cost);
+  body.replaceWith(ta);
+  head.replaceWith(acts);
+  ta.focus();
+  save.onclick = () => {
+    const v = ta.value;
+    if (String(v).trim() === String(chat.sys || "").trim()) { renderChat(); return; }   // nothing changed, nothing to pay
+    chat.sys = v;
+    saveChat(chat);
+    renderChat();
+    toast("success", tr("sys.set", "System prompt set"), String(v).trim() && n
+      ? tr("sys.setBody", "The next message reads {n} tokens again.", {n: fmt(n)}) : "");
+  };
+  cancel.onclick = () => renderChat();
+}
+
 // The context fill of a FINISHED turn (todo #context-percent): the stream's usage chunk (prompt + completion)
 // over the engine's window, with a hover breakdown naming the cached prefix - "54% full" is far more
 // actionable when you can see that 40 points of it was a reused prefix. Null until a turn has usage, or when
@@ -2245,7 +2379,10 @@ function queuedClick(e) {
 function renderChat() {
   const box = $("chat");                            // `box`, not `chat`: the queue below belongs to the chat object
   box.querySelectorAll(".st-msg").forEach((e) => e.remove());
+  box.querySelectorAll(".sysrow").forEach((e) => e.remove());
   $("chat-empty").hidden = messages.length > 0;
+  const sys = sysRowHtml();
+  if (sys) box.insertAdjacentHTML("beforeend", sys);   // before the messages below, which is what puts it first
   messages.forEach((m, i) => box.appendChild(msgEl(m, i)));
   for (const q of ((chat && chat.queue) || [])) box.appendChild(queuedEl(q));   // waiting behind the turn, in order
   renderSidebar();
@@ -2316,6 +2453,7 @@ $("chat").addEventListener("click", (e) => {
     fillPreview(fr, run);
     return;
   }
+  if (e.target.closest("[data-sys-edit]")) { editSysRow(); return; }   // the chat's own system prompt
   if (queuedClick(e)) return;
   const mc = e.target.closest("[data-msg-copy]");
   if (mc) { const i = +mc.closest(".st-msg").dataset.i; copyText(messages[i].text, mc); return; }
@@ -2352,6 +2490,10 @@ $("chat").addEventListener("toggle", (e) => {
 
 function apiMessages() {
   const out = [];
+  // The chat's own system prompt, frozen when it started. The template merges a leading system message into
+  // the first system turn, after the tools block (serve/chat_template.jinja), so the tools block and the
+  // pinned prefix keep matching and only that chat pays if it changes.
+  if (chat && String(chat.sys || "").trim()) out.push({role: "system", content: chat.sys});
   for (const m of messages) {
     if (m.role === "user") {
       const imgs = (m.images || []).filter((i) => i.url);
@@ -3063,6 +3205,10 @@ async function start() {
   $("lang").value = StrataI18n.lang;
   renderEmptyChat();
   initChats();
+  // PORT (fork, todo #system-prompt): a chat's system prompt is resolved ONCE, when the chat is created, from
+  // the model name and window size this server reports - so /health has to be read before the first chat
+  // exists, or every new chat freezes "unknown" into the words it will be read with for its whole life.
+  await loadHealth();
   if (settings.chatList) await setChatList(true, false);       // the saved-chats list is read before the first draw
   setBusy(false);
   renderChat();
@@ -3074,7 +3220,8 @@ async function start() {
     $("input").value = startQuestion;
     autosize();
   }
-  loadHealth().then(loadMcp);
+  loadMcp();
+  renderSysCard();
   showTab(location.hash.slice(1) || "chat");
   if (startQuestion && tab === "chat") $("input").focus();
   poll();

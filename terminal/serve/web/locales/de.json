@@ -320,5 +320,14 @@
   "mcp.removed": "Entfernt",
   "mcp.runsLocal": "Läuft auf diesem PC mit deinen Rechten: {line}{cwd}{env}.",
   "mcp.runsUrl": "Strata verbindet sich mit {url}{headers}.",
-  "save": "Speichern"
+  "save": "Speichern",
+  "sys.aria": "System-Prompt für diesen Chat",
+  "sys.cost": "Das liest {n} Tokens in dieser Unterhaltung erneut ein.",
+  "sys.edit": "Bearbeiten",
+  "sys.notFilled": "Nicht ausgefüllt: {names}",
+  "sys.saved": "System-Prompt gespeichert",
+  "sys.set": "System-Prompt gesetzt",
+  "sys.setBody": "Die nächste Nachricht liest {n} Tokens erneut.",
+  "sys.title": "System-Prompt",
+  "sys.varTitle": "Wird beim Start des Chats ausgefüllt. Jetzt: {v}"
 }

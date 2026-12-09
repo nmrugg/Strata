@@ -320,5 +320,14 @@
   "mcp.removed": "Quitado",
   "mcp.runsLocal": "Se ejecuta en este PC con tus permisos: {line}{cwd}{env}.",
   "mcp.runsUrl": "Strata se conecta a {url}{headers}.",
-  "save": "Guardar"
+  "save": "Guardar",
+  "sys.aria": "Prompt del sistema para esta conversación",
+  "sys.cost": "Esto vuelve a leer {n} tokens en esta conversación.",
+  "sys.edit": "Editar",
+  "sys.notFilled": "Sin completar: {names}",
+  "sys.saved": "Prompt del sistema guardado",
+  "sys.set": "Prompt del sistema establecido",
+  "sys.setBody": "El próximo mensaje vuelve a leer {n} tokens.",
+  "sys.title": "Prompt del sistema",
+  "sys.varTitle": "Se completa cuando empieza la conversación. Ahora: {v}"
 }
