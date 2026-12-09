@@ -466,9 +466,12 @@ console.log(JSON.stringify(bad));
         serve/test_chat_sidebar.js drive the chips, the switch, the auto-apply and Undo through the card, and
         test_runconfig pins that there is one POST /mcp write path.
         """
-        for gone in ("mcp-btn", "openMcpPicker", "mcp-picker", "placePopover", "openChatPicker"):
+        for gone in ("mcp-btn", "openMcpPicker", "mcp-picker"):
             self.assertNotIn(gone, self.html)
             self.assertNotIn(gone, self.js)
+        # placePopover IS on the branch now - it serves the edit-mode menu and the chat row's menu - but there
+        # is still exactly one MCP surface: the card. That is what this test was really protecting.
+        self.assertIn("function openPopover", self.js)
         self.assertIn("function mcpCardHtml(s)", self.js)       # one card, one write path
         self.assertIn("async function mcpWrite(body, label)", self.js)
 

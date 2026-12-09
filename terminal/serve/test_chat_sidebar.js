@@ -368,6 +368,9 @@ function run(hooks, stored, seed, shared) {
     "openMcpForm, openMcpDelete, mcpRunsText, closeModal, get msgModal() { return msgModal; }, " +
     "resolveSys, sysRowHtml, editSysRow, renderSysCard, newChat, " +
     "runInspector, renderInspect, " +
+    "openEditBox, openDeletePostModal, confirmResend, openEditModeMenu, msgRow, " +
+    "get modalEl() { return msgModal; }, get viewerEl() { return viewerEl; }, " +
+    "get activeEdit() { return activeEdit; }, get chatMenu() { return activePopover; }, " +
     "toolOpen, onTool, render, apiMessages, assistantMessages, toolImages, TOOL_IMAGE, " +
     "get TURN_QUIET_S() { return TURN_QUIET_S; }, " +
     "loadHealth, get health() { return health; }, " +
@@ -1871,10 +1874,10 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
   //     tab is open, and nothing re-polls the moment you press Enter.
   //  2. Per-answer context percent, live token figures in a streaming message's meta row, and the token
   //     count surviving Stop and accumulating across MCP rounds. Upstream's meta row says "Stopped".
-  //  3. Editing posts the way the fork did: an inline box with Save / Submit / Cancel, a mode menu for a
-  //     tool-call turn, deleting a post or its attachments, and a discard prompt when you switch chats
-  //     with an edit open. Upstream's chat-edit is Regenerate / Edit answer / Rewind to here, whose pure
-  //     part is pinned in serve/test_web_history.js and whose wiring is exercised by case 37.
+  // (3 is ported: the inline box with Save / Submit / Cancel, the mode menu for a tool-call turn, the delete
+  //     modal with "delete all below", the copy-what-the-model-saw button, and the discard prompt when you
+  //     switch chats with an edit open. Cases 56-62, 68, 123. Removing a post's ATTACHMENTS from the box
+  //     (63) and the attachment viewer (64) ride on the import/export work in gap 4.)
   //  4. The chat row's three-dot menu (Rename / Duplicate / Export / Delete) and importing or exporting
   //     whole chats - JSONL readable by llama.cpp, a zip of them, Deflate entries, attachments in
   //     `extra`. Upstream imports .md files through the sidebar's import button only.
@@ -2147,21 +2150,248 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
 
   // 55. RETIRED - see OPEN GAPS below: "editing a post (todo #edit-posts" is a page feature not on this branch.
 
-  // 56. RETIRED - see OPEN GAPS below: the fork's inline edit box (Save / Submit / Cancel)
-  // is not on this branch; upstream's chat-edit is Regenerate / Edit answer / Rewind.
+  // 56. editing a post (todo #edit-posts, increment 1: edit-only Save).  An Edit button on a message opens an
+  // inline box; Save rewrites the post's text and keeps every message below it.  A turn that made tool calls is
+  // locked (its rounds are offsets into its own text; the modal comes in a later increment).  Cancel/Escape
+  // confirm only when the text actually changed - matching how rename already behaves.
+  const ep56 = run({}, {});
+  await wait();
+  const um56 = {id: "u1", role: "user", text: "the original question", time: Date.now()};
+  const am56 = {id: "a1", role: "assistant", text: "the answer", reasoning: "", time: Date.now()};
+  const tm56 = {id: "a2", role: "assistant", text: "used a tool", reasoning: "", time: Date.now(),
+              tools: [{id: "t1", name: "x", state: "done", at: 10, rat: 0, result: "r", round: 0}]};
+  ep56.s.messages.push(um56, am56, tm56);
+  const uel56 = ep56.s.msgEl(um56, 0), tel56 = ep56.s.msgEl(tm56, 2);
+  ep56.s.el("chat").appendChild(uel56); ep56.s.el("chat").appendChild(ep56.s.msgEl(am56, 1)); ep56.s.el("chat").appendChild(tel56);
+  // a fake Edit-button click: closest("[data-msg-edit]") returns itself so .closest(".st-msg") still works
+  const editTarget = (row) => { const o = {closest: (s) => s === "[data-msg-edit]" ? o : (s === ".st-msg" ? row : null)}; return o; };
+  const clickEdit = (row) => ep56.s.el("chat")._l["click"]({target: editTarget(row)});
+  const box56 = (row) => row.children.find((c) => (c.className || "").includes("msg-edit"));   // live children, not the querySelector cache (a reopened box replaces it)
+  const taOf = (row) => box56(row).querySelector(".msg-edit__ta");
+  const btnOf = (row, i) => box56(row).querySelector(".msg-edit__bar").children[i];   // 0 Save, 1 Submit, 2 Cancel (user); 0 Save, 1 Cancel (assistant)
 
-  // 57. RETIRED - see OPEN GAPS below: "Submit on an edited user post" is a page feature not on this branch.
+  clickEdit(uel56);
+  assert.ok(box56(uel56) && uel56.children.includes(box56(uel56)), "Edit opens an inline box in the post's row");
+  assert.strictEqual(taOf(uel56).value, "the original question", "the box starts with the post's text");
+  taOf(uel56).value = "the edited question";
+  btnOf(uel56, 0).onclick();                              // Save
+  assert.strictEqual(um56.text, "the edited question", "Save rewrote the post");
+  assert.strictEqual(am56.text, "the answer", "the answer below it is untouched - edit only, nothing deleted");
+  assert.ok(!uel56.children.some((c) => (c.className || "").includes("msg-edit")), "the box closed");
 
-  // 58. RETIRED - see OPEN GAPS below: "editing a tool-call turn" is a page feature not on this branch.
+  // Cancel with changed text asks first; refusing keeps the box, accepting discards the edit
+  clickEdit(uel56); taOf(uel56).value = "a discarded edit";
+  ep56.confirmAnswer.yes = false;
+  btnOf(uel56, 2).onclick();                              // Cancel -> refused
+  assert.strictEqual(ep56.confirms.length, 1, "Cancel with changed text asks first");
+  assert.strictEqual(um56.text, "the edited question", "refusing left the text as it was");
+  ep56.confirmAnswer.yes = true;
+  btnOf(uel56, 2).onclick();                              // Cancel -> accepted
+  assert.strictEqual(ep56.confirms.length, 2, "it asked again");
+  assert.strictEqual(um56.text, "the edited question", "accepting discarded the new edit");
+  assert.ok(!uel56.children.some((c) => (c.className || "").includes("msg-edit")), "and the box closed");
+  // Cancel with nothing changed does not ask (silent close)
+  const cB56 = ep56.confirms.length;
+  clickEdit(uel56); btnOf(uel56, 2).onclick();
+  assert.strictEqual(ep56.confirms.length, cB56, "Cancel with nothing changed asks nothing");
+  // a tool-call turn opens the edit-MODE menu (not an inline box): its rounds are offsets into its own text
+  clickEdit(tel56);
+  const modeMenu56 = ep56.s.chatMenu;
+  assert.ok(modeMenu56, "a tool-call turn opens a mode menu instead of editing directly");
+  assert.deepStrictEqual(modeMenu56.children.map((b) => b.textContent),
+                         ["Edit final output only", "Edit entire (drops its tool calls)", "Cancel"], "the three mode options");
+  assert.ok(!tel56.children.some((c) => (c.className || "").includes("msg-edit")), "and no inline box until a mode is chosen");
+  ep56.fireDoc("keydown", {key: "Escape"});
+  assert.strictEqual(ep56.s.chatMenu, null, "Escape closes the mode menu");
+  done.push("edit-posts increment 1: Edit opens an inline box; Save rewrites the post and keeps everything below; Cancel confirms only if changed; a tool-call turn opens a mode menu");
+  // 57. Submit on an edited user post (todo #edit-posts increment 2): the box's Submit saves the edit, deletes
+  // every message after it, and resends - a fresh answer streams in.  Driven through the real Edit button and the
+  // real send() with a fake stream (wire-level, per LESSONS).  An assistant post's box has no Submit.
+  const ctl57 = {step: null, flush: null}, q57 = [];
+  const read57 = () => new Promise((res) => {
+    ctl57.step = () => { if (ctl57.flush) ctl57.flush(); res(q57.length ? {done: false, value: new TextEncoder().encode(q57.shift())} : {done: true}); };
+  });
+  const su = run({fetch: async (u) => {
+    if (u === "health") return {ok: true, json: async () => ({status: "ok", model: "strata", max_context: 8192, images: false, loaded: true})};
+    if (String(u).startsWith("v1/chat/completions")) return {ok: true, body: {getReader: () => ({read: read57})}};
+    return {ok: true, json: async () => ({}), text: async () => ""};
+  }}, {});
+  await wait(); ctl57.flush = su.flush;
+  const sub0 = {id: "s0", role: "user", text: "first question", time: Date.now()};
+  const sub1 = {id: "s1", role: "assistant", text: "first answer", reasoning: "", time: Date.now()};
+  const sub2 = {id: "s2", role: "user", text: "second question", time: Date.now()};
+  su.s.messages.push(sub0, sub1, sub2);
+  const wel57 = su.s.msgEl(sub0, 0); su.s.el("chat").appendChild(wel57);
+  su.s.el("chat").appendChild(su.s.msgEl(sub1, 1)); su.s.el("chat").appendChild(su.s.msgEl(sub2, 2));
+  const editTarget57 = (row) => { const o = {closest: (s) => s === "[data-msg-edit]" ? o : (s === ".st-msg" ? row : null)}; return o; };
+  su.s.el("chat")._l["click"]({target: editTarget57(wel57)});            // open Edit on the first post
+  const wbox57 = wel57.children.find((c) => (c.className || "").includes("msg-edit"));
+  const wta57 = wbox57.querySelector(".msg-edit__ta");
+  assert.strictEqual(wta57.value, "first question", "the box starts with the post's text");
+  wta57.value = "edited first question";
+  const bar57 = wbox57.querySelector(".msg-edit__bar");
+  assert.deepStrictEqual(bar57.children.map((b) => b.textContent), ["Save", "Submit", "Cancel"], "a user post's box has Save, Submit, Cancel");
+  const f57 = (o) => "data: " + JSON.stringify(o) + "\n\n";
+  q57.push(f57({choices: [{delta: {content: "the new answer"}}]}));
+  bar57.children[1].onclick();                                         // Submit -> resend-confirm modal
+  assert.ok(su.s.modalEl, "Submit asks to confirm before resending");
+  su.s.modalEl.children[0].querySelector(".msg-edit__bar").children[1].onclick();   // Send
+  await wait();
+  ctl57.step(); await wait(); su.flush();                              // the content frame
+  ctl57.step(); await wait();                                          // end of stream
+  await wait();
+  assert.strictEqual(su.s.messages.length, 2, "everything after the edited post was dropped, then one fresh answer added");
+  assert.strictEqual(su.s.messages[0], sub0, "the edited post is still first");
+  assert.strictEqual(sub0.text, "edited first question", "its edit was saved");
+  assert.strictEqual(su.s.messages[1].role, "assistant", "a new assistant turn replaced the old history");
+  assert.strictEqual(su.s.messages[1].text, "the new answer", "and it streamed the model's fresh answer");
+  // an assistant post (no tools) has Save and Cancel, but no Submit
+  const aw57 = {id: "aw", role: "assistant", text: "an answer", reasoning: "", time: Date.now()};
+  su.s.messages.push(aw57);
+  const ael57 = su.s.msgEl(aw57, 2); su.s.el("chat").appendChild(ael57);
+  su.s.el("chat")._l["click"]({target: editTarget57(ael57)});
+  const abox57 = ael57.children.find((c) => (c.className || "").includes("msg-edit"));
+  assert.deepStrictEqual(abox57.querySelector(".msg-edit__bar").children.map((b) => b.textContent), ["Save", "Cancel"], "an assistant post's box has no Submit");
+  done.push("edit-posts increment 2: Submit saves the edit, deletes every message after it, and resends a fresh answer; assistant posts have no Submit");
+  // 58. editing a tool-call turn (todo #edit-posts increment 3): the mode menu offers "Edit final output only"
+  // (keeps the tool rounds and their at/rat offsets, edits only the text after the last call) or "Edit entire"
+  // (replaces the whole text and drops the calls, turning it into a plain answer).
+  const tc = run({}, {});
+  await wait();
+  const tm58 = {id: "tc1", role: "assistant", text: "HEADTAIL", reasoning: "", time: Date.now(),
+              tools: [{id: "t1", name: "x", state: "done", at: 4, rat: 0, result: "r", round: 0}]};
+  tc.s.messages.push(tm58);
+  const tel58 = tc.s.msgEl(tm58, 0); tc.s.el("chat").appendChild(tel58);
+  const editT58 = (row) => { const o = {closest: (s) => s === "[data-msg-edit]" ? o : (s === ".st-msg" ? row : null)}; return o; };
+  const actT58 = (act) => { const o = {closest: (s) => s === "[data-chat-act]" ? o : null, getAttribute: () => act}; return o; };
+  const pickMode = (act) => tc.s.chatMenu._l["click"]({target: actT58(act)});
+  const box58 = () => tel58.children.find((c) => (c.className || "").includes("msg-edit"));
 
-  // 59. RETIRED - see OPEN GAPS below: "only one edit box at a time" is a page feature not on this branch.
+  tc.s.el("chat")._l["click"]({target: editT58(tel58)});          // open the mode menu
+  assert.ok(tc.s.chatMenu, "a tool-call turn opens the mode menu");
+  pickMode("final");
+  assert.ok(box58(), "'Edit final output only' opens the box");
+  assert.strictEqual(box58().querySelector(".msg-edit__ta").value, "TAIL", "the box holds only the text after the last call");
+  box58().querySelector(".msg-edit__ta").value = "NEWTAIL";
+  box58().querySelector(".msg-edit__bar").children[0].onclick();   // Save (assistant box: Save, Cancel)
+  assert.strictEqual(tm58.text, "HEADNEWTAIL", "the tool rounds' text is kept; only the final answer changed");
+  assert.strictEqual(tm58.tools.length, 1, "the tool call is kept (its at offset still points into the unchanged head)");
 
-  // 60. RETIRED - see OPEN GAPS below: "clicking Edit while a turn is running" is a page feature not on this branch.
+  tc.s.el("chat")._l["click"]({target: editT58(tel58)});          // mode menu again
+  pickMode("entire");
+  assert.ok(box58(), "'Edit entire' opens the box");
+  assert.strictEqual(box58().querySelector(".msg-edit__ta").value, "HEADNEWTAIL", "the whole text is editable");
+  box58().querySelector(".msg-edit__ta").value = "a plain replacement";
+  box58().querySelector(".msg-edit__bar").children[0].onclick();   // Save
+  assert.strictEqual(tm58.text, "a plain replacement", "the whole turn was replaced");
+  assert.strictEqual(tm58.tools.length, 0, "'Edit entire' dropped the tool calls");
+  done.push("edit-posts increment 3: a tool-call turn's mode menu - 'final' keeps the rounds and edits the tail; 'entire' replaces the text and drops the calls");
+  // 59. only one edit box at a time (todo #edit-posts): clicking Edit on another post asks to discard the current
+  // edit; clicking Edit again on the post already being edited does nothing; the editing row hides its own button.
+  const gd = run({}, {});
+  await wait();
+  const gg1 = {id: "g1", role: "user", text: "one", time: Date.now()};
+  const gg2 = {id: "g2", role: "user", text: "two", time: Date.now()};
+  gd.s.messages.push(gg1, gg2);
+  const geA = gd.s.msgEl(gg1, 0), geB = gd.s.msgEl(gg2, 1);
+  gd.s.el("chat").appendChild(geA); gd.s.el("chat").appendChild(geB);
+  const gEdit = (row) => { const o = {closest: (s) => s === "[data-msg-edit]" ? o : (s === ".st-msg" ? row : null)}; return o; };
+  const clickEdit59 = (row) => gd.s.el("chat")._l["click"]({target: gEdit(row)});
+  const hasBox = (row) => row.children.some((c) => (c.className || "").includes("msg-edit"));
+  const editing = (row) => (row.className || "").split(/\s+/).includes("editing");
 
-  // 61. RETIRED - see OPEN GAPS below: "after "Edit entire" drops the tool calls" is a page feature not on this branch.
+  clickEdit59(geA);
+  assert.ok(hasBox(geA), "first Edit opens a box on post 1");
+  assert.ok(editing(geA), "the editing row is marked (CSS hides its own Edit button)");
+  clickEdit59(geA);                                    // same post again -> no-op, no prompt
+  assert.strictEqual(gd.confirms.length, 0, "a second Edit on the same post does nothing");
+  assert.strictEqual(geA.children.filter((c) => (c.className || "").includes("msg-edit")).length, 1,
+                     "still exactly ONE box - the guard stops a second opening on the same post");
+  gd.confirmAnswer.yes = false;
+  clickEdit59(geB);                                    // different post, refuse the discard
+  assert.strictEqual(gd.confirms.length, 1, "switching posts asks to discard the current edit");
+  assert.ok(hasBox(geA) && !hasBox(geB), "refusing keeps post 1's box and does not open post 2");
+  gd.confirmAnswer.yes = true;
+  clickEdit59(geB);                                    // accept the discard
+  assert.strictEqual(gd.confirms.length, 2, "it asked again");
+  assert.ok(!hasBox(geA) && hasBox(geB), "accepting closed post 1 and opened post 2");
+  assert.ok(!editing(geA), "post 1 is no longer marked editing");
+  // 60. clicking Edit while a turn is running says so instead of opening a box (todo #edit-posts).
+  let release60;
+  const bz = run({fetch: async () => ({ok: true, json: async () => ({}), body: {getReader: () => ({
+    n: 0,
+    read() { if (!this.n++) return Promise.resolve({done: false, value: new TextEncoder()
+      .encode("data: " + JSON.stringify({choices: [{delta: {content: "hi"}}]}) + "\n\n")});
+      return new Promise((res) => { release60 = () => res({done: true}); }); }})}})}, {});
+  await wait();
+  bz.s.el("input").value = "go";
+  const run60 = bz.s.send();
+  await wait();                                        // a turn is now running (busy set)
+  const bel60 = bz.s.el("chat").children.find((c) => (c.className || "").includes("st-msg--assistant"));
+  bz.s.el("chat")._l["click"]({target: gEdit(bel60)});
+  const toastTitles = bz.s.el("toasts").children.map((t) => (t.querySelector(".st-toast__title").textContent || ""));
+  assert.ok(toastTitles.some((x) => x.includes("Can't edit yet")), "Edit during a live turn says to stop it first");
+  assert.ok(!bel60.children.some((c) => (c.className || "").includes("msg-edit")), "and no edit box opens");
+  release60(); await run60;
+  // 61. after "Edit entire" drops the tool calls, the tool blocks are gone from the DOM too, not just the model -
+  // the bubble is rebuilt in full so no stale block lingers until a reload (todo #edit-posts).
+  const lg = run({}, {});
+  await wait();
+  const lgm = {id: "lg", role: "assistant", text: "HEADTAIL", reasoning: "thought", time: Date.now(),
+               tools: [{id: "t1", name: "x", state: "done", at: 4, rat: 0, result: "r", round: 0}]};
+  lg.s.messages.push(lgm);
+  const lgEl = lg.s.msgEl(lgm, 0); lg.s.el("chat").appendChild(lgEl);
+  const lgAct = (a) => { const o = {closest: (s) => s === "[data-chat-act]" ? o : null, getAttribute: () => a}; return o; };
+  lg.s.el("chat")._l["click"]({target: gEdit(lgEl)});
+  lg.s.chatMenu._l["click"]({target: lgAct("entire")});
+  const lgBox = lgEl.children.find((c) => (c.className || "").includes("msg-edit"));
+  lgBox.querySelector(".msg-edit__ta").value = "plain now";
+  lgBox.querySelector(".msg-edit__bar").children[0].onclick();      // Save
+  // close() rebuilds the whole row, so check the row now in the chat (not the detached original)
+  const lgFresh = lg.s.el("chat").children.find((c) => +c.dataset.i === 0);
+  assert.ok(lgFresh, "the edited row was rebuilt in place");
+  assert.ok(!lgFresh.querySelector(".st-bubble").children.some((c) => (c.className || "").includes("tool-call")),
+            "no tool block left in the rebuilt bubble after 'Edit entire'");
+  done.push("edit-posts: one edit box at a time (discard prompt; same-post re-click is a no-op; button hidden), Edit during a live turn says stop it, and dropped tool blocks leave the DOM");
+  // 62. editing a turn that has thinking offers a "Delete the model's thinking" toggle (option B): kept by
+  // default, but checked by default for "Edit entire" (which already drops the tool calls).  A user post (no
+  // thinking) gets no toggle.
+  const th62 = run({}, {});
+  await wait();
+  const thEdit = (row) => { const o = {closest: (s) => s === "[data-msg-edit]" ? o : (s === ".st-msg" ? row : null)}; return o; };
+  const clickEd = (row) => th62.s.el("chat")._l["click"]({target: thEdit(row)});
+  const boxIn = (row) => row.children.find((c) => (c.className || "").includes("msg-edit"));
+  const cbIn = (row) => boxIn(row).children.find((c) => (c.className || "").includes("msg-edit__think"))._cb;
+  const saveIn = (row) => boxIn(row).querySelector(".msg-edit__bar").children[0];
 
-  // 62. RETIRED - see OPEN GAPS below: "editing a turn that has thinking offers" is a page feature not on this branch.
-
+  const am62 = {id: "am62", role: "assistant", text: "the answer", reasoning: "a long thought", time: Date.now()};
+  th62.s.messages.push(am62);
+  const amEl = th62.s.msgEl(am62, 0); th62.s.el("chat").appendChild(amEl);
+  clickEd(amEl);
+  assert.ok(boxIn(amEl).children.some((c) => (c.className || "").includes("msg-edit__think")), "a thinking post gets the toggle");
+  assert.strictEqual(cbIn(amEl).checked, false, "keeping the thinking is the default");
+  saveIn(amEl).onclick();
+  assert.strictEqual(am62.reasoning, "a long thought", "Save kept the thinking (toggle off)");
+  clickEd(amEl);
+  cbIn(amEl).checked = true;
+  saveIn(amEl).onclick();
+  assert.strictEqual(am62.reasoning, "", "checking the toggle deleted the thinking on Save");
+  // "Edit entire" on a tool-call turn defaults the toggle to delete
+  const tm62 = {id: "tm62", role: "assistant", text: "HEADTAIL", reasoning: "thought", time: Date.now(),
+                tools: [{id: "t", name: "x", state: "done", at: 4, rat: 0, result: "r", round: 0}]};
+  th62.s.messages.push(tm62);
+  const tmEl = th62.s.msgEl(tm62, 1); th62.s.el("chat").appendChild(tmEl);
+  clickEd(tmEl);
+  const act62 = (a) => { const o = {closest: (s) => s === "[data-chat-act]" ? o : null, getAttribute: () => a}; return o; };
+  th62.s.chatMenu._l["click"]({target: act62("entire")});
+  assert.strictEqual(cbIn(tmEl).checked, true, "'Edit entire' defaults the thinking toggle to delete");
+  // a user post (no thinking) gets no toggle
+  const um62 = {id: "um62", role: "user", text: "q", time: Date.now()};
+  th62.s.messages.push(um62);
+  const umEl = th62.s.msgEl(um62, 2); th62.s.el("chat").appendChild(umEl);
+  clickEd(umEl);
+  assert.ok(!boxIn(umEl).children.some((c) => (c.className || "").includes("msg-edit__think")), "a user post has no thinking toggle");
+  done.push("edit-posts option B: editing a thinking turn offers 'Delete the model's thinking' (keep by default; delete by default for 'Edit entire'); user posts have none");
   // 63. RETIRED - see OPEN GAPS below: "editing a user post can remove its attachments" is a page feature not on this branch.
 
   // 64. RETIRED - see OPEN GAPS below: "clicking an attachment opens a viewer" is a page feature not on this branch.
@@ -2200,8 +2430,43 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
   assert.ok((row66b.querySelector(".meta-text").textContent || "").includes("12 tokens"), "the exact final meta replaces the estimate");
   // 67. RETIRED - see OPEN GAPS below: "deleting a chat asks first" is a page feature not on this branch.
 
-  // 68. RETIRED - see OPEN GAPS below: "deleting a post (todo #edit-posts)" is a page feature not on this branch.
+  // 68. deleting a post (todo #edit-posts): a modal with a "delete all below" checkbox (default on).  Delete-below
+  // truncates at that message; delete-one removes just that message; Cancel does nothing.
+  const delT68 = (row) => { const o = {closest: (s) => s === "[data-msg-delete]" ? o : (s === ".st-msg" ? row : null)}; return o; };
+  const seed3 = () => [{id: "a", role: "user", text: "first", time: Date.now()},
+                       {id: "b", role: "assistant", text: "answer", reasoning: "", time: Date.now()},
+                       {id: "c", role: "user", text: "second", time: Date.now()}];
+  const rowWith = (s, i) => s.el("chat").children.find((c) => +c.dataset.i === i);
 
+  const dA = run({}, {}); await wait();
+  const s3 = seed3(); dA.s.messages.push(...s3);
+  dA.s.el("chat").appendChild(dA.s.msgEl(s3[0], 0)); dA.s.el("chat").appendChild(dA.s.msgEl(s3[1], 1)); dA.s.el("chat").appendChild(dA.s.msgEl(s3[2], 2));
+  dA.s.el("chat")._l["click"]({target: delT68(rowWith(dA.s, 1))});                 // Delete on the assistant (index 1)
+  assert.ok(dA.s.modalEl, "Delete opens a modal");
+  const panelA = dA.s.modalEl.children[0];
+  assert.strictEqual(panelA.children.find((c) => (c.className || "").includes("msg-del__below"))._cb.checked, true, "'delete all below' is on by default");
+  panelA.querySelector(".msg-edit__bar").children[1].onclick();                    // Delete (bar: Cancel, Delete)
+  assert.strictEqual(dA.s.messages.length, 1, "delete-below truncated at the message (removed it and everything after)");
+  assert.strictEqual(dA.s.messages[0].id, "a", "the message before it remains");
+
+  const dB = run({}, {}); await wait();
+  const s3b = seed3(); dB.s.messages.push(...s3b);
+  dB.s.el("chat").appendChild(dB.s.msgEl(s3b[0], 0)); dB.s.el("chat").appendChild(dB.s.msgEl(s3b[1], 1)); dB.s.el("chat").appendChild(dB.s.msgEl(s3b[2], 2));
+  dB.s.el("chat")._l["click"]({target: delT68(rowWith(dB.s, 1))});
+  const panelB = dB.s.modalEl.children[0];
+  panelB.children.find((c) => (c.className || "").includes("msg-del__below"))._cb.checked = false;   // delete just this one
+  panelB.querySelector(".msg-edit__bar").children[1].onclick();                    // Delete
+  assert.strictEqual(dB.s.messages.length, 2, "delete-one removed only that message");
+  assert.strictEqual(JSON.stringify(dB.s.messages.map((m) => m.id)), JSON.stringify(["a", "c"]), "the neighbours remain");
+
+  const dC = run({}, {}); await wait();
+  const s3c = seed3(); dC.s.messages.push(...s3c);
+  dC.s.el("chat").appendChild(dC.s.msgEl(s3c[0], 0));
+  dC.s.el("chat")._l["click"]({target: delT68(rowWith(dC.s, 0))});
+  dC.s.modalEl.children[0].querySelector(".msg-edit__bar").children[0].onclick();  // Cancel
+  assert.strictEqual(dC.s.messages.length, 3, "Cancel deletes nothing");
+  assert.strictEqual(dC.s.modalEl, null, "and closes the modal");
+  done.push("edit-posts: Delete-a-post modal - 'delete all below' (default) truncates, delete-one removes just that message, Cancel does nothing");
   // 69. the poll holds the live prompt/generated figures across the null gaps between MCP rounds, so a message's
   // context does not collapse to 0 between rounds (todo #edit-posts).
   let pollN69 = 0;
@@ -3645,11 +3910,26 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
     done.push("paste-attachments: every clipboard file goes through addFiles (text files attach; a refused picture says why)");
   }
 
-  // 123. RETIRED with the user post's copy button (gap 3): the fork copied a user post as the model saw it -
-  // its text plus the contents of its attached files - and said which pictures cannot ride in plain text.
-  // Upstream puts a copy button on the answer only. The same `userText()` builder is what the PROMPT uses on
-  // this branch, and it is pinned there: serve/test_chat_sidebar.py and the attach cases above.
-
+  // 123. copying a user post copies what the model saw: its text AND the contents of the files attached to it
+  //      (fileBlock is what put them in the prompt), so a copy and a paste of that post carries the attachment.
+  //      A picture cannot ride in plain text, and the toast says that instead of letting the paste come back short.
+  {
+    const cp = run({}, {});
+    await wait();
+    const um = {id: "u123", role: "user", text: "look at this", time: Date.now(),
+                images: [{name: "shot.png", url: "data:image/png;base64,AAA"}],
+                files: [{name: "notes.txt", text: "the file body"}]};
+    cp.s.messages.push(um);
+    const el = cp.s.msgEl(um, 0); cp.s.el("chat").appendChild(el);
+    const btn = el.querySelector("[data-msg-copy]");
+    cp.s.el("chat")._l["click"]({target: {closest: (s) => s === "[data-msg-copy]" ? btn : (s === ".st-msg" ? el : null)}});
+    await wait();
+    assert.ok(cp.copied.some((x) => x.includes("look at this") && x.includes("File: notes.txt") && x.includes("the file body")),
+              "the clipboard gets the post's text and its attached file");
+    const tt = cp.s.el("toasts").children.map((x) => (x.querySelector(".st-toast__title").textContent || ""));
+    assert.ok(tt.some((x) => x.includes("picture") && x.includes("cannot go in text")), "and says the picture is not in it");
+    done.push("copy-user-post: a user post copies as the model saw it (text + attached files), naming the picture it cannot carry");
+  }
   // 124. the tool-name aliases (todo #mcp-tool-alias): the box is filled from the config, a pair that points at
   //      nothing reads as broken, and Save writes the whole list once - not as you type.  A pair the reader has
   //      typed must survive the 10 s poll of /mcp, which is the trap every other text field in this page has hit.

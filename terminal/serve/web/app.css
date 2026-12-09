@@ -436,6 +436,31 @@ a.st-header__brand:hover { color: var(--st-accent-text); text-decoration: none; 
 .mcp-server__edit { display: flex; gap: var(--st-s-2); }
 .mcp-server__edit .st-btn { height: 28px; padding: 0 10px; font-size: var(--st-fs-xs); }
 
+/* PORT (fork, todo #edit-posts): the inline box, the delete/resend modals' extra parts, and the row menu.
+   The box replaces the bubble in place, so the row keeps its index and the chat does not reflow around it. */
+.msg-edit { width: 100%; display: flex; flex-direction: column; gap: var(--st-s-2); }
+.msg-edit__ta { width: 100%; min-height: 8em; resize: vertical; font: inherit; }
+.msg-edit__bar { display: flex; gap: var(--st-s-2); align-items: center; }
+.msg-edit__think { display: flex; align-items: center; gap: 6px; font: 500 var(--st-fs-sm) var(--st-font);
+                   color: var(--st-ink); cursor: pointer; }
+.st-msg.editing > .st-bubble { display: none; }
+/* while a turn streams there is nothing to edit or delete yet - the row is marked, and CSS hides the buttons
+   rather than rebuilding the row every frame */
+.st-msg.streaming [data-msg-edit], .st-msg.streaming [data-msg-delete] { display: none; }
+.msg-del__below { display: flex; align-items: center; gap: 6px; font: 500 var(--st-fs-sm) var(--st-font);
+                  color: var(--st-ink); cursor: pointer; }
+.st-modal__bar .st-btn--primary { background: var(--st-danger); border-color: var(--st-danger); color: #fff; }
+/* the row menu: fixed to the viewport, appended to <body> (both the chat and the list scroll and would clip
+   it), and the rule is class-scoped - a bare descendant rule reached every chip in the MCP card */
+.chat-menu { position: fixed; z-index: 60; display: flex; flex-direction: column; gap: 2px; padding: 4px;
+             background: var(--st-surface); border: 1px solid var(--st-line); border-radius: var(--st-r-md);
+             box-shadow: var(--st-sh-pop); overflow-y: auto; }
+.chat-menu__item { display: block; width: 100%; text-align: left; border: 0; background: transparent;
+                   padding: 8px 10px; border-radius: var(--st-r-sm); font: 500 var(--st-fs-sm) var(--st-font);
+                   color: var(--st-ink); cursor: pointer; }
+.chat-menu__item:hover { background: var(--st-surface-2); }
+.chat-menu__item.danger { color: var(--st-danger-text); }
+
 /* PORT (fork, todo #system-prompt): the prompt a chat was told, above its first message. Visible text, not a
    fold - you scroll up and read it. A .st-input is 44px tall, which clips any multi-line field, so the
    textarea needs the same fix the MCP form learned (LESSONS.md). */

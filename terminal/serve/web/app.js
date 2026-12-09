@@ -514,6 +514,184 @@ const promptCached = (live) => live.prompt_cached || 0;
 const promptNew = (live) => Math.max(0, (live.prompt_read || 0) - promptCached(live));
 const promptUnreused = (live) => Math.max(0, (live.prompt_total || 0) - promptCached(live));
 
+// PORT (fork, todo #edit-posts): editing and deleting posts. Upstream has Regenerate / Edit answer / Rewind;
+// this adds the inline box (Save keeps everything below, Submit re-asks from here), a mode menu for a turn
+// that used tools (its rounds are offsets into its own text, so "edit the final answer only" has to be a
+// different operation from "rewrite the whole thing and drop the calls"), a delete modal with a
+// "delete all below" checkbox, and one box at a time.
+let activeEdit = null;
+const editBtn = () => `<button class="st-btn st-btn--icon" data-msg-edit aria-label="${esc(tr("post.editAria", "Edit this message"))}" title="${esc(tr("post.edit", "Edit"))}">${icon("edit")}</button>`;
+const delBtn = () => `<button class="st-btn st-btn--icon" data-msg-delete aria-label="${esc(tr("post.deleteAria", "Delete this message"))}" title="${esc(tr("post.delete", "Delete"))}">${icon("trash")}</button>`;
+
+// A tool-call turn does not open a box directly: which half to edit is the question.
+function openEditModeMenu(m, el, anchor) {
+  openPopover(anchor, [["final", tr("post.modeFinal", "Edit final output only"), false],
+                       ["entire", tr("post.modeEntire", "Edit entire (drops its tool calls)"), true],
+                       ["cancel", tr("cancel", "Cancel"), false]],
+    (act) => { if (act === "final" || act === "entire") openEditBox(el, m, act); });
+}
+
+// mode: "full" = the whole text (a user post or a plain answer); "final" = only the answer after the last
+// tool call, so the rounds' at/rat offsets stay valid; "entire" = the whole text, and saving drops the calls.
+function openEditBox(el, m, mode) {
+  if (turnIn(chatId)) {
+    toast("info", tr("post.cantEdit", "Can't edit yet"), tr("post.cantEditText", "Stop the answer first."));
+    return;
+  }
+  if (activeEdit && activeEdit.m === m) return;      // this post's box is already open: never stack a second
+  if (activeEdit && activeEdit.m !== m) {
+    if (!confirm(tr("post.discardOther", "Close the other edit box? What you typed in it is not saved."))) return;
+    activeEdit.close();
+  }
+  mode = mode || "full";
+  el.classList.add("editing");                          // CSS hides this row's Edit button while its box is open
+  const bubble = el.querySelector(".st-bubble");
+  if (bubble) bubble.hidden = true;
+  const finalStart = mode === "final" ? (m.tools || []).reduce((mx, t) => Math.max(mx, t.at || 0), 0) : 0;
+  const head = mode === "final" ? (m.text || "").slice(0, finalStart) : "";
+  const editable = mode === "final" ? (m.text || "").slice(finalStart) : (m.text || "");
+  const form = node("div", "msg-edit");
+  const ta = document.createElement("textarea");
+  ta.className = "st-input msg-edit__ta"; ta.value = editable;
+  ta.setAttribute("aria-label", tr("post.editAriaBox", "Edit message"));
+  const grow = () => { ta.style.height = "auto"; ta.style.height = Math.min(ta.scrollHeight || 0, (innerHeight || 800) * 0.6) + "px"; };
+  ta.addEventListener("input", grow);
+  let think = null;
+  if (m.role === "assistant" && m.reasoning) {
+    think = document.createElement("label"); think.className = "msg-edit__think";
+    const cb = document.createElement("input"); cb.type = "checkbox"; cb.checked = mode === "entire";
+    think.appendChild(cb); think.appendChild(document.createTextNode(` ${tr("post.dropThinking", "Delete the model's thinking")}`));
+    think._cb = cb;
+  }
+  const bar = node("div", "msg-edit__bar");
+  const save = node("button", "st-btn st-btn--secondary", tr("save", "Save")); save.type = "button";
+  const cancel = node("button", "st-btn st-btn--secondary", tr("cancel", "Cancel")); cancel.type = "button";
+  // close() rebuilds the whole row rather than patching the bubble: an edit can change the text, the thinking
+  // and the tool calls at once, and the closure's own nodes are what get replaced (a re-query would land on a
+  // row that renderChat had already swapped out).
+  const close = () => {
+    form.remove(); el.classList.remove("editing"); if (activeEdit && activeEdit.m === m) activeEdit = null;
+    const i = messages.indexOf(m);
+    if (i >= 0) el.replaceWith(msgRow(m, i));
+    else if (bubble) bubble.hidden = false;
+  };
+  activeEdit = {m, el, close};
+  const apply = () => {
+    const t = ta.value.trim();
+    if (mode === "final") { if (!t && !head.trim()) return false; m.text = head + t; }
+    else { if (!t) return false; m.text = t; if (mode === "entire") m.tools = []; }
+    if (think && think._cb.checked) { m.reasoning = ""; m.thinkSecs = null; }
+    return true;
+  };
+  save.onclick = () => { if (!apply()) return; close(); saveChat(); };
+  cancel.onclick = () => {
+    if (ta.value.trim() !== (editable || "").trim() && !confirm(tr("post.discardChanges", "Discard your changes?"))) return;
+    close();
+  };
+  bar.appendChild(save);
+  if (m.role === "user") {
+    // Submit (user posts only): save the edit, drop everything after it, and ask again. An answer gets Save
+    // only - there is nothing to resend it as.
+    const submit = node("button", "st-btn st-btn--primary", tr("post.submit", "Submit")); submit.type = "button";
+    submit.onclick = () => { if (!apply()) return; close(); confirmResend(m, messages.indexOf(m)); };
+    bar.appendChild(submit);
+  }
+  bar.appendChild(cancel);
+  form.appendChild(ta);
+  if (think) form.appendChild(think);
+  form.appendChild(bar);
+  el.appendChild(form);
+  ta.focus();
+  grow();
+  if (form.scrollIntoView) form.scrollIntoView({block: "nearest"});   // the whole box, buttons included
+  ta.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") { e.preventDefault(); cancel.onclick(); }
+    else if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); save.onclick(); }
+  });
+}
+
+// delete a post: a modal, not a bare confirm - a "delete all messages below" checkbox (default on, the safe
+// case), and a warning that it removes ~N tokens and the conversation re-reads from here. Deleting one
+// message alone leaves the turns after it, which is why "below" is the default.
+const deletePostTokens = (index, below) =>
+  Math.round((below ? messages.slice(index) : [messages[index]])
+    .reduce((sum, x) => sum + (x.text || "").length + (x.reasoning || "").length, 0) / 4);
+function openDeletePostModal(m, index) {
+  closeModal();
+  const back = node("div", "st-modal");
+  back.onclick = (e) => { if (e.target === back) closeModal(); };
+  const panel = node("div", "st-modal__panel");
+  panel.appendChild(node("h3", "st-modal__title", tr("post.deleteTitle", "Delete this message?")));
+  panel.appendChild(node("div", "mcp-form__runs muted small",
+    (m.text || "").trim().slice(0, 160) || tr("post.emptyQuote", "(empty)")));
+  const lbl = node("label", "msg-del__below");
+  const cb = document.createElement("input"); cb.type = "checkbox"; cb.checked = true;
+  lbl.appendChild(cb); lbl.appendChild(document.createTextNode(` ${tr("post.deleteBelow", "Delete all messages below this one")}`));
+  lbl._cb = cb;                                 // the test (and any later caller) reads the checkbox off the label
+  panel.appendChild(lbl);
+  const warn = node("p", "muted small");
+  const updateWarn = () => {
+    warn.textContent = tr("post.deleteWarn", "This cannot be undone. It removes about {n} tokens, and the conversation will be re-read from here.",
+      {n: fmt(deletePostTokens(index, cb.checked))});
+  };
+  cb.addEventListener("change", updateWarn); updateWarn();
+  panel.appendChild(warn);
+  const bar = node("div", "msg-edit__bar");
+  const cancel = node("button", "st-btn st-btn--secondary", tr("cancel", "Cancel")); cancel.type = "button";
+  cancel.onclick = closeModal;
+  const del = node("button", "st-btn st-btn--primary", tr("post.deleteGo", "Delete")); del.type = "button";
+  del.onclick = () => { const below = cb.checked; closeModal(); messages.splice(index, below ? messages.length - index : 1); saveChat(); renderChat(); };
+  bar.append(cancel, del);
+  panel.appendChild(bar);
+  back.appendChild(panel);
+  document.body.appendChild(back);
+  msgModal = back;
+}
+
+// resubmitting an edited post: confirm first, like delete - it drops every message after the edited one and
+// rebuilds the prompt from there (a re-read), so it should not fire on a stray click.
+function confirmResend(m, index) {
+  closeModal();
+  const back = node("div", "st-modal");
+  back.onclick = (e) => { if (e.target === back) closeModal(); };
+  const panel = node("div", "st-modal__panel");
+  panel.appendChild(node("h3", "st-modal__title", tr("post.resendTitle", "Resend from this message?")));
+  panel.appendChild(node("div", "mcp-form__runs muted small",
+    (m.text || "").trim().slice(0, 160) || tr("post.emptyQuote", "(empty)")));
+  const removed = messages.length - index - 1;
+  panel.appendChild(node("p", "muted small", tr("post.resendWarn",
+    "This removes the {n} message(s) after it and re-reads the conversation from here (about {t} tokens).",
+    {n: removed, t: fmt(deletePostTokens(index, true))})));
+  const bar = node("div", "msg-edit__bar");
+  const cancel = node("button", "st-btn st-btn--secondary", tr("cancel", "Cancel")); cancel.type = "button";
+  cancel.onclick = closeModal;
+  const go = node("button", "st-btn st-btn--primary", tr("post.send", "Send")); go.type = "button";
+  go.onclick = () => { closeModal(); send(m); };   // the message object itself: resend FROM it, not after it
+  bar.append(cancel, go);
+  panel.appendChild(bar);
+  back.appendChild(panel);
+  document.body.appendChild(back);
+  msgModal = back;
+}
+
+// msgEl, guarded: a row that cannot be built still occupies its place in the chat and keeps the index that
+// rowOf() and the click handler use, so one bad message cannot hide the ones after it. The reason is printed
+// in the row, because a blank chat with nothing to read is what made this undebuggable the first time.
+function msgRow(m, i) {
+  try { return msgEl(m, i); } catch (e) {
+    console.error("chat: this message could not be drawn", e);
+    const el = document.createElement("div");
+    el.className = `st-msg st-msg--${(m && m.role) || "assistant"}`;
+    el.dataset.i = i;
+    el.innerHTML = `<div class="msg-error" role="status"><span class="msg-error__text"></span></div>` +
+                   `<div class="st-msg__meta"><span class="meta-text"></span></div>`;
+    el.querySelector(".msg-error__text").textContent =
+      tr("post.cannotDraw", "This message could not be drawn ({why}).", {why: (e && e.message) || e});
+    el.querySelector(".meta-text").textContent = m && m.role === "user" ? tr("chat.you", "You") : tr("chat.model", "Model");
+    return el;
+  }
+}
+
 // The header pill, on its own: it is all a ?lite=1 answer carries, and one place deciding it is what keeps the
 // full and the lite paths from disagreeing. modelOp and a local load win over "N queued": with parallel
 // requests, queued stays up through ensure_loaded(), and metrics stay "unloaded" until the engine is READY. An
@@ -1133,7 +1311,7 @@ function mcpRunsText(entry) {
 }
 let msgModal = null;
 function closeModal() { if (msgModal) { msgModal.remove(); msgModal = null; } }
-document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeModal(); });
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") { closePopover(); closeModal(); } });
 window.addEventListener("resize", closeModal);
 
 function openMcpForm(name) {
@@ -1177,7 +1355,7 @@ function openMcpForm(name) {
   const paint = () => { runs.textContent = mcpRunsText(read()); };
   [cmdEl, argsEl, urlEl, cwdEl, envEl, headEl].forEach((el) => el.addEventListener("input", paint));
   paint();
-  const bar = node("div", "st-modal__bar");
+  const bar = node("div", "msg-edit__bar");
   const cancel = node("button", "st-btn st-btn--secondary", tr("cancel", "Cancel"));
   cancel.type = "button"; cancel.onclick = closeModal;
   const go = node("button", "st-btn st-btn--primary", editing ? tr("save", "Save") : tr("mcp.addGo", "Add"));
@@ -1211,7 +1389,7 @@ function openMcpDelete(name) {
     tr("mcp.removeWarn", "Its tools go out of every conversation.{cost}",
        {cost: cost ? ` ${tr("mcp.removeCost", "This conversation reads its history again on its next message ({n} tokens).", {n: fmt(cost)})}`
                    : ` ${tr("mcp.removeNoCost", "Nothing else changes.")}`})));
-  const bar = node("div", "st-modal__bar");
+  const bar = node("div", "msg-edit__bar");
   const cancel = node("button", "st-btn st-btn--secondary", tr("cancel", "Cancel"));
   cancel.type = "button"; cancel.onclick = closeModal;
   const go = node("button", "st-btn st-btn--primary", tr("mcp.removeGo", "Remove"));
@@ -1811,7 +1989,10 @@ function msgEl(m, i) {
     el.appendChild(b);
     const meta = document.createElement("div");
     meta.className = "st-msg__meta";
-    meta.textContent = `${tr("chat.you", "You")} · ${timeStr(m.time)}`;
+    // a user post gets a copy button too: what the reader copied out of the page should be what the model saw
+    meta.innerHTML = `<span class="meta-text">${esc(`${tr("chat.you", "You")} · ${timeStr(m.time)}`)}</span>` +
+      `<button class="st-btn st-btn--icon" data-msg-copy aria-label="${esc(tr("post.copyMine", "Copy your message"))}" title="${esc(tr("chat.copy", "Copy"))}">${icon("copy")}</button>` +
+      editBtn() + delBtn();
     el.appendChild(meta);
   } else {
     el.innerHTML = `<div class="st-bubble"></div><div class="msg-error" hidden></div><div class="st-msg__meta"><span class="meta-text"></span>` +
@@ -1819,7 +2000,8 @@ function msgEl(m, i) {
       `<button class="st-btn st-btn--secondary msg-finish" type="button" data-msg-finish hidden ` +
       `title="${esc(tr("chat.finishFromThinkingTitle", "Write an answer from what the model worked out before you stopped it. It doesn't think any further."))}">` +
       `${esc(tr("chat.finishFromThinking", "Answer from this thinking"))}</button>` +
-      `<button class="st-btn st-btn--icon" data-msg-copy aria-label="${esc(tr("chat.copyAnswer", "Copy the answer"))}" title="${esc(tr("chat.copy", "Copy"))}">${icon("copy")}</button></div>`;
+      `<button class="st-btn st-btn--icon" data-msg-copy aria-label="${esc(tr("chat.copyAnswer", "Copy the answer"))}" title="${esc(tr("chat.copy", "Copy"))}">${icon("copy")}</button>` +
+      editBtn() + delBtn() + `</div>`;
     updateAssistant(el, m, false);
   }
   const actions = msgActions(m, i);                 // edit / regenerate / rewind (chats-ui.js), when switched on
@@ -2144,6 +2326,48 @@ $("sys-save").onclick = () => {
   // with" was exactly that kind of sentence, and it went)
 };
 
+// PORT (fork, todos #edit-posts / #chat-row-menu): a small fixed popover for the choices that belong to one
+// row - the edit-mode menu here, the chat list's overflow menu in chats-ui.js. It is appended to <body>, not
+// to the row: #sidebar-list and .chat-scroll both scroll and would clip it. The placement is geometric, not
+// measured - the edge NEAREST the button is pinned, so the popover can never sit on top of the thing that
+// opened it (the human: the cursor ended up under its own Undo button and a second click could not close it).
+let activePopover = null;
+function closePopover() { if (activePopover) activePopover.remove(); activePopover = null; }
+function placePopover(el, anchor) {
+  if (!anchor || !anchor.getBoundingClientRect) return;   // no layout to measure (the test stub, a hidden anchor)
+  const r = anchor.getBoundingClientRect(), vh = innerHeight || 800;
+  const below = vh - r.bottom, above = r.top;
+  const bottomSide = below >= 120 || below >= above;
+  const room = Math.max(120, bottomSide ? below : above);
+  el.style.maxHeight = `${room}px`;
+  el.style.left = `${Math.max(4, Math.min(r.left, (innerWidth || 1200) - el.offsetWidth - 4))}px`;
+  if (bottomSide) { el.style.bottom = ""; el.style.top = `${r.bottom + 6}px`; }
+  else { el.style.top = ""; el.style.bottom = `${Math.max(4, vh - r.top + 6)}px`; }
+}
+function openPopover(anchor, items, onPick) {
+  closePopover();
+  const menu = node("div", "chat-menu");
+  menu.setAttribute("role", "menu");
+  for (const [act, label, danger] of items) {
+    const b = node("button", `chat-menu__item${danger ? " danger" : ""}`, label);
+    b.setAttribute("data-chat-act", act); b.setAttribute("role", "menuitem");
+    menu.appendChild(b);
+  }
+  menu.addEventListener("click", (e) => {
+    const b = e.target.closest("[data-chat-act]");
+    if (b) { closePopover(); onPick(b.getAttribute("data-chat-act")); }
+  });
+  document.body.appendChild(menu);
+  activePopover = menu;
+  placePopover(menu, anchor);
+  return menu;
+}
+document.addEventListener("click", (e) => {
+  if (activePopover && !e.target.closest(".chat-menu") && !e.target.closest("[data-chat-menu]")
+      && !e.target.closest("[data-msg-edit]")) closePopover();
+});
+window.addEventListener("resize", closePopover);
+
 // PORT (fork, item prompt-inspector): the card measures THIS chat's own outgoing body - the same
 // apiMessages() the composer would send - against what the server counted. Every figure is a difference
 // between two real renders of the template through the real tokenizer, so it is what the engine sees; the
@@ -2423,7 +2647,7 @@ function renderChat() {
   $("chat-empty").hidden = messages.length > 0;
   const sys = sysRowHtml();
   if (sys) box.insertAdjacentHTML("beforeend", sys);   // before the messages below, which is what puts it first
-  messages.forEach((m, i) => box.appendChild(msgEl(m, i)));
+  messages.forEach((m, i) => box.appendChild(msgRow(m, i)));
   for (const q of ((chat && chat.queue) || [])) box.appendChild(queuedEl(q));   // waiting behind the turn, in order
   renderSidebar();
   renderParent();
@@ -2495,8 +2719,36 @@ $("chat").addEventListener("click", (e) => {
   }
   if (e.target.closest("[data-sys-edit]")) { editSysRow(); return; }   // the chat's own system prompt
   if (queuedClick(e)) return;
+  const me = e.target.closest("[data-msg-edit]");
+  if (me) {
+    const row = me.closest(".st-msg"), m = messages[+row.dataset.i];
+    if (!m) return;
+    if ((m.tools || []).length && m.role === "assistant") openEditModeMenu(m, row, me);
+    else openEditBox(row, m, "full");
+    return;
+  }
+  const md = e.target.closest("[data-msg-delete]");
+  if (md) {
+    const row = md.closest(".st-msg"), i = +row.dataset.i;
+    if (messages[i]) openDeletePostModal(messages[i], i);
+    return;
+  }
   const mc = e.target.closest("[data-msg-copy]");
-  if (mc) { const i = +mc.closest(".st-msg").dataset.i; copyText(messages[i].text, mc); return; }
+  if (mc) {
+    const i = +mc.closest(".st-msg").dataset.i, m = messages[i];
+    if (m.role === "user") {
+      // the clipboard gets what the MODEL saw - the text plus the contents of the attached files (fileBlock is
+      // what put them in the prompt), so a copy and a paste of that post carries the attachment. A picture
+      // cannot ride in plain text, and the toast says so rather than letting the paste come back short.
+      copyText(userText(m), mc);
+      const nimg = (m.images || []).length;
+      toast("success", nimg
+        ? tr("post.copiedMinePics", "Copied your message; its {p} cannot go in text",
+             {p: nimg > 1 ? tr("post.picsWord", "{n} pictures", {n: nimg}) : tr("post.picWord", "picture")})
+        : tr("post.copiedMine", "Copied your message"), "", 1800);
+    } else copyText(m.text || "", mc);
+    return;
+  }
   const mf = e.target.closest("[data-msg-finish]");
   if (mf) { const m = messages[+mf.closest(".st-msg").dataset.i]; if (m) finishFromThinking(m); return; }
   // a tool block: its open state lives in the message (the answer is rebuilt while it streams), so the click sets it
@@ -2679,6 +2931,18 @@ function settlePending(turn, cut, finished) {
 }
 // the message box (or a parked message, `payload`) becomes a user turn and a reply is asked for
 async function send(payload) {
+  // PORT (fork, todo #edit-posts): resending from an EDITED post. The post is changed in place, everything
+  // after it (the old answer and all later turns) is dropped, and a fresh turn is asked for - so the edited
+  // post is the last user turn the model sees. A queued/parked payload has no `role`, which is how the two
+  // are told apart.
+  if (payload && payload.role) {
+    if (turnIn(chatId)) return;
+    const idx = messages.indexOf(payload);
+    if (idx < 0) return;                             // it is no longer in this conversation
+    messages.length = idx + 1;                       // drop the old answer and everything after it
+    saveChat();
+    return generateReply();
+  }
   const own = !payload;
   const p = payload || {text: $("input").value.trim(), images: attachments.filter((a) => a.kind !== "file"),
                         files: attachments.filter((a) => a.kind === "file")};

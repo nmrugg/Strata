@@ -348,6 +348,15 @@ function showChat(c) {
   loadDraft();                            // and the box takes on the text that belongs to the chat you are entering
   rebindBusy();                           // #switch-while-running: Stop and the composer follow this chat now
 }
+// PORT (fork, todo #edit-posts): an open edit box is unsaved work. Switching chats used to rebuild the chat
+// and drop it silently - the text typed into the box simply vanished.
+function guardEdit() {
+  if (!activeEdit) return true;
+  if (!confirm(tr("post.discardSwitch", "Leave this chat? What you were typing is not saved."))) return false;
+  activeEdit.close();
+  return true;
+}
+
 function openChat(id) {
   // PORT (fork, #switch-while-running): switching mid-answer used to be refused. It is safe now because the
   // turn carries its own chat and the row is resolved every frame, so a paint can never land in the wrong
@@ -355,12 +364,14 @@ function openChat(id) {
   // composer shows the right state.
   const c = chats.find((x) => x.id === id);
   if (!c || c === chat) return;
+  if (!guardEdit()) return;
   releasePending();
   closePanel();
   showChat(c);
 }
 function startChat() {
   if (busy) { stillWriting(); return; }
+  if (!guardEdit()) return;
   if (!messages.length && !chat.parent) { $("input").focus(); return; }          // already a fresh chat
   releasePending();
   closePanel();
