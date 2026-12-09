@@ -11,7 +11,9 @@ main { flex: 1; min-height: 0; display: flex; }
 .card-title { font-weight: var(--st-fw-bold); font-size: var(--st-fs-base); color: var(--st-ink); }
 .st-header { position: relative; z-index: 2; flex: none; }
 .st-header .st-tabs { margin-left: var(--st-s-4); }
-#unload-btn { flex: none; height: 32px; padding: 0 12px; min-width: 7.75rem; }
+/* Load / Unload lives on the Settings page now (a control with a confirmation, not header status), but it
+   keeps a width of its own so the label never reflows the card when the state changes. */
+#unload-btn { height: 34px; padding: 0 12px; min-width: 9rem; }
 .st-header--clip #pill-text { display: none; }
 #drawer-close .st-icon { transform: rotate(-90deg); }
 
@@ -102,7 +104,7 @@ main { flex: 1; min-height: 0; display: flex; }
 .chip .st-btn--icon .st-icon { width: 14px; height: 14px; }
 
 /* ---------------------------------------------------------------- monitor */
-.view--monitor, .view--about, .view--experts { overflow-y: auto; }
+.view--monitor, .view--about, .view--experts, .view--settings { overflow-y: auto; }
 /* #5723: the Experts view, a grid of the learned expert ranks (experts.js) */
 .experts { width: 100%; max-width: 1200px; margin: 0 auto; padding: 16px; box-sizing: border-box; }
 .experts-card { display: flex; flex-direction: column; gap: 8px; }
@@ -222,6 +224,11 @@ main { flex: 1; min-height: 0; display: flex; }
 
 /* ---------------------------------------------------------------- about */
 .about { max-width: min(100%, 1100px); }
+/* the Settings page is a column of controls, not a dashboard: it measures itself like a form */
+.settings { max-width: 860px; margin: 0 auto; padding: var(--st-s-6); display: flex; flex-direction: column;
+            gap: var(--st-s-5); width: 100%; }
+.settings .st-card { display: flex; flex-direction: column; gap: var(--st-s-3); }
+#model-card .st-btn { min-width: 9rem; height: 34px; }
 .about .st-card { display: flex; flex-direction: column; gap: var(--st-s-3); }
 .about p { margin: 0; }
 .facts { display: grid; grid-template-columns: minmax(140px, max-content) 1fr; gap: 10px var(--st-s-6); margin: 0; font-size: var(--st-fs-md); }
@@ -269,13 +276,12 @@ a.st-header__brand:hover { color: var(--st-accent-text); text-decoration: none; 
    it and the theme button in the viewport. */
 @media (max-width: 955px) {
   .st-header { padding: 0 var(--st-s-3); gap: var(--st-s-2); }
-  .st-header__brand, #theme-btn, #pill, #unload-btn { flex: none; }
+  .st-header__brand, #pill { flex: none; }
   .st-header .st-tabs { margin-left: 0; flex: 1 1 auto; min-width: 9rem; overflow-x: auto; }
   .st-tab { padding: 0 10px; }
   .st-tab .st-icon { display: none; }
 }
 @media (max-width: 457px) {
-  #unload-btn { min-width: 0; padding: 0 8px; }
   .st-header .st-tabs { min-width: 5.5rem; }
 }
 /* the name plus "Unloading…" still overflows at 374px in Firefox 158 */
@@ -284,6 +290,7 @@ a.st-header__brand:hover { color: var(--st-accent-text); text-decoration: none; 
   .st-header .st-tabs { min-width: 4.75rem; }
 }
 @media (max-width: 640px) {
+  .settings { padding: var(--st-s-4); }
   .chat { padding: var(--st-s-5) var(--st-s-4); }
   .composer-wrap { padding: 0 var(--st-s-3) var(--st-s-3); }
   .monitor, .about { padding: var(--st-s-4); }
@@ -404,8 +411,13 @@ a.st-header__brand:hover { color: var(--st-accent-text); text-decoration: none; 
 }
 /* a draft is an asterisk on the name itself, in the row's own ink: colour means something else here */
 .chat-item__title.draft::before { content: "*"; margin-right: 3px; }
-.chat-item__actions { display: flex; gap: 2px; flex: none; opacity: 0; }          /* the buttons come up on hover or focus */
-.chat-item:hover .chat-item__actions, .chat-item:focus-within .chat-item__actions { opacity: 1; }
+/* The overflow button appears on hover instead of standing in a reserved gutter: opacity:0 kept its space,
+   and in a 228px rail that cost the chat's name ~40px of width for a button nobody could see. It is hidden
+   while renaming (the field owns the row) and always shown where there is no hover to summon it. */
+.chat-item__actions { display: none; gap: 2px; flex: none; }
+.chat-item:hover .chat-item__actions, .chat-item:focus-within .chat-item__actions { display: flex; }
+.chat-item:has(.chat-item__input) .chat-item__actions { display: none; }
+@media (hover: none) { .chat-item__actions { display: flex; } }
 .chat-item__actions .st-btn--icon { width: 30px; height: 30px; }
 .chat-item__more { font-size: var(--st-fs-md); line-height: 1; }
 /* the conversation picker: a list with a filter, a date range and per-conversation size and attachment count */

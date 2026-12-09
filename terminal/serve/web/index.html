@@ -31,13 +31,14 @@
       <svg class="st-icon st-icon--sm"><use href="#i-experts"/></svg><span>Experts</span></button>
     <button class="st-tab" role="tab" id="tab-btn-about" aria-controls="view-about" aria-selected="false" data-tab="about">
       <svg class="st-icon st-icon--sm"><use href="#i-info"/></svg><span data-i18n="tab.about">About</span></button>
+    <button class="st-tab" role="tab" id="tab-btn-settings" aria-controls="view-settings" aria-selected="false" data-tab="settings" data-i18n-label="tab.settings">
+      <svg class="st-icon st-icon--sm"><use href="#i-settings"/></svg><span>Settings</span></button>
   </nav>
   <span class="st-header__spacer"></span>
   <span class="st-pill" id="pill" data-state="idle" role="status" aria-live="polite">
     <span class="st-pill__dot"></span><span id="pill-text" data-i18n="pill.connecting">Connecting&hellip;</span></span>
-  <button class="st-btn st-btn--secondary" id="unload-btn" type="button" title="Waiting for the server" disabled>&hellip;</button>
-  <button class="st-btn st-btn--icon" id="theme-btn" title="Light / dark" aria-label="Switch between light and dark" data-i18n-title="theme.title" data-i18n-label="theme.label">
-    <svg class="st-icon"><use id="theme-icon" href="#i-moon"/></svg></button>
+  <!-- Load / Unload lives on the Settings page now: it is a control with a confirmation, not a status the
+       header needs to carry, and the header row runs out of room on a narrow window. -->
 </header>
 
 <main>
@@ -51,9 +52,8 @@
         <span class="card-title sidebar-title" data-i18n="sidebar.title">Chats</span>
         <button class="st-btn st-btn--icon" id="sidebar-new" type="button" title="New chat" aria-label="New chat" data-i18n-title="chat.new" data-i18n-label="chat.new">
           <svg class="st-icon"><use href="#i-new-chat"/></svg></button>
-        <button class="st-btn st-btn--icon" id="sidebar-import" type="button" title="Bring back a saved chat" aria-label="Bring back a saved chat" data-i18n-title="sidebar.import" data-i18n-label="sidebar.import">
-          <svg class="st-icon"><use href="#i-download"/></svg></button>
-        <input type="file" id="sidebar-import-file" accept=".md,.markdown,.txt" multiple hidden>
+        <button class="st-btn st-btn--icon" id="sidebar-settings" type="button" title="Chat settings" aria-label="Chat settings" data-i18n-title="drawer.title" data-i18n-label="drawer.title">
+          <svg class="st-icon"><use href="#i-settings"/></svg></button>
       </div>
       <input class="st-input sidebar-search" id="sidebar-search" type="search" placeholder="Search chats"
              autocomplete="off" aria-label="Search chats" data-i18n-placeholder="sidebar.search" data-i18n-label="sidebar.search">
@@ -203,23 +203,6 @@
         <p class="muted small cc-note" id="cc-note"></p>
       </div>
 
-      <div class="st-card mcp-card" id="mcp-card" hidden>
-        <div class="req-head"><span class="card-title">MCP servers</span><span class="muted small" id="mcp-sum"></span></div>
-        <div class="mcp-list" id="mcp-list"></div>
-        <p class="muted small mcp-note">Their tools run on this PC with your rights, when the model decides to call them
-          (in this page's chat only; switch it off in Sampling).</p>
-        <div class="mcp-alias" id="mcp-alias">
-          <div class="req-head"><span class="card-title">Tool name aliases</span>
-            <span class="muted small" id="mcp-alias-sum"></span></div>
-          <p class="muted small">One per line: <code>a name the model writes = the tool it means</code>. Used only
-            when that name matches no tool, so it can never hide one.</p>
-          <textarea class="st-input" id="mcp-alias-box" rows="4" spellcheck="false"
-            aria-label="Tool name aliases, one per line"
-            placeholder="easyMCP__fs_run_cmd = easyCMP__run_cmd"></textarea>
-          <div class="mcp-alias__list" id="mcp-alias-list"></div>
-          <div class="cfg-actions"><button class="st-btn st-btn--primary" id="mcp-alias-save" type="button">Save</button></div>
-        </div>
-      </div>
     </div>
   </section>
 
@@ -253,7 +236,81 @@
         <p class="muted">Any OpenAI- or Anthropic-compatible client works with these addresses.</p>
         <dl class="facts" id="facts-api"></dl>
       </div>
-      <div class="st-card">
+
+      <!-- PORT (fork, item prompt-inspector): what THIS chat would put in front of the model, counted by the
+           server's own tokenizer off a real render of the template - not the page's ~4-chars/token estimate.
+           Nothing runs: no engine turn, no tool. -->
+      <!-- PORT (fork, todo #import-export): whole conversations, out and in. The picker decides which ones;
+           the buttons here only open it. -->
+
+
+      <!-- PORT (fork, todo #system-prompt): the template new chats start with, and the brace words they can
+           contain. The words are filled in ONCE, when a chat starts, and frozen onto that chat. -->
+
+
+    </div>
+  </section>
+  <!-- ============================ Settings ============================
+       Everything that is a control rather than a fact: the model's load/unload, MCP servers and aliases, the
+       run config, the system prompt, the prompt inspector, whole conversations, and this browser's own
+       settings. The About page keeps only what actually informs. -->
+  <section class="view view--settings" id="view-settings" role="tabpanel" aria-labelledby="tab-btn-settings" hidden>
+    <div class="settings">
+      <div class="st-card" id="model-card">
+        <div class="req-head"><span class="card-title">Model</span></div>
+        <p class="muted small">Unload hands the GPU back between requests. A reply or an image in flight has to be
+          stopped first; a new message loads the model again.</p>
+        <div class="cfg-actions">
+          <button class="st-btn st-btn--secondary" id="unload-btn" type="button" title="Waiting for the server" disabled>&hellip;</button>
+        </div>
+      </div>
+      <div class="st-card mcp-card" id="mcp-card" hidden>
+        <div class="req-head"><span class="card-title">MCP servers</span><span class="muted small" id="mcp-sum"></span></div>
+        <div class="mcp-list" id="mcp-list"></div>
+        <p class="muted small mcp-note">Their tools run on this PC with your rights, when the model decides to call them
+          (in this page's chat only; switch it off in Sampling).</p>
+        <div class="mcp-alias" id="mcp-alias">
+          <div class="req-head"><span class="card-title">Tool name aliases</span>
+            <span class="muted small" id="mcp-alias-sum"></span></div>
+          <p class="muted small">One per line: <code>a name the model writes = the tool it means</code>. Used only
+            when that name matches no tool, so it can never hide one.</p>
+          <textarea class="st-input" id="mcp-alias-box" rows="4" spellcheck="false"
+            aria-label="Tool name aliases, one per line"
+            placeholder="easyMCP__fs_run_cmd = easyCMP__run_cmd"></textarea>
+          <div class="mcp-alias__list" id="mcp-alias-list"></div>
+          <div class="cfg-actions"><button class="st-btn st-btn--primary" id="mcp-alias-save" type="button">Save</button></div>
+        </div>
+      </div>
+      <div class="st-card cfg-card" id="cfg-card" hidden>
+        <div class="req-head"><span class="card-title">Model settings</span><span class="muted small" id="cfg-file"></span></div>
+        <p class="muted small">Kept in the model's run config for every client. An empty field is the default. They
+          take effect the next time the model starts (close Strata's window and start it again).</p>
+        <form class="cfg-form" id="cfg-form"></form>
+        <div class="cfg-actions"><button class="st-btn st-btn--primary" id="cfg-save" type="button">Save</button>
+          <span class="muted small" id="cfg-msg" role="status"></span></div>
+      </div>      <div class="st-card" id="sys-card">
+        <div class="req-head"><span class="card-title">System prompt</span></div>
+        <textarea class="st-input" id="sys-default" rows="5" aria-label="System prompt for new chats"
+          placeholder="Leave empty for no system prompt"></textarea>
+        <div class="sys-vars" id="sys-vars"></div>
+        <div class="cfg-actions"><button class="st-btn st-btn--primary" id="sys-save" type="button">Save</button>
+          <span class="muted small" id="sys-msg" role="status"></span></div>
+      </div>      <div class="st-card" id="insp-card">
+        <div class="req-head"><span class="card-title">What the model is sent</span>
+          <button class="st-btn st-btn--secondary" id="insp-run" type="button">Measure this chat</button></div>
+        <dl class="facts" id="insp-sum"></dl>
+        <details class="insp-tools" id="insp-tools" hidden><summary>Each tool</summary>
+          <dl class="facts" id="insp-toollist"></dl></details>
+        <p class="muted small" id="insp-note" hidden></p>
+      </div>      <div class="st-card" id="chats-card">
+        <div class="req-head"><span class="card-title">Conversations</span></div>
+        <div class="cfg-actions">
+          <button class="st-btn st-btn--secondary" id="chats-export" type="button">Export…</button>
+          <button class="st-btn st-btn--secondary" id="chats-import" type="button">Import…</button>
+          <button class="st-btn st-btn--secondary" id="chats-delete" type="button">Delete…</button>
+        </div>
+        <input type="file" id="chats-import-file" accept=".md,.markdown,.txt,.jsonl,.zip" multiple hidden>
+      </div>      <div class="st-card">
         <span class="card-title">Settings</span>
         <div class="st-field">
           <label class="st-label" for="api-key">API key <output>only if the server was started with one</output></label>
@@ -273,49 +330,9 @@
             aria-label="Always show the chat spinner"></button></div>
         <p class="muted small">Chats, settings and the key are kept in this browser only.
           <a href="https://github.com/Niko1221/Strata" target="_blank" rel="noopener noreferrer">Strata on GitHub</a></p>
-      </div>
-      <!-- PORT (fork, item prompt-inspector): what THIS chat would put in front of the model, counted by the
-           server's own tokenizer off a real render of the template - not the page's ~4-chars/token estimate.
-           Nothing runs: no engine turn, no tool. -->
-      <!-- PORT (fork, todo #import-export): whole conversations, out and in. The picker decides which ones;
-           the buttons here only open it. -->
-      <div class="st-card" id="chats-card">
-        <div class="req-head"><span class="card-title">Conversations</span></div>
-        <div class="cfg-actions">
-          <button class="st-btn st-btn--secondary" id="chats-export" type="button">Export…</button>
-          <button class="st-btn st-btn--secondary" id="chats-import" type="button">Import…</button>
-          <button class="st-btn st-btn--secondary" id="chats-delete" type="button">Delete…</button>
-        </div>
-        <input type="file" id="chats-import-file" accept=".md,.markdown,.txt,.jsonl,.zip" multiple hidden>
-      </div>
-      <div class="st-card" id="insp-card">
-        <div class="req-head"><span class="card-title">What the model is sent</span>
-          <button class="st-btn st-btn--secondary" id="insp-run" type="button">Measure this chat</button></div>
-        <dl class="facts" id="insp-sum"></dl>
-        <details class="insp-tools" id="insp-tools" hidden><summary>Each tool</summary>
-          <dl class="facts" id="insp-toollist"></dl></details>
-        <p class="muted small" id="insp-note" hidden></p>
-      </div>
-      <!-- PORT (fork, todo #system-prompt): the template new chats start with, and the brace words they can
-           contain. The words are filled in ONCE, when a chat starts, and frozen onto that chat. -->
-      <div class="st-card" id="sys-card">
-        <div class="req-head"><span class="card-title">System prompt</span></div>
-        <textarea class="st-input" id="sys-default" rows="5" aria-label="System prompt for new chats"
-          placeholder="Leave empty for no system prompt"></textarea>
-        <div class="sys-vars" id="sys-vars"></div>
-        <div class="cfg-actions"><button class="st-btn st-btn--primary" id="sys-save" type="button">Save</button>
-          <span class="muted small" id="sys-msg" role="status"></span></div>
-      </div>
-      <div class="st-card cfg-card" id="cfg-card" hidden>
-        <div class="req-head"><span class="card-title">Model settings</span><span class="muted small" id="cfg-file"></span></div>
-        <p class="muted small">Kept in the model's run config for every client. An empty field is the default. They
-          take effect the next time the model starts (close Strata's window and start it again).</p>
-        <form class="cfg-form" id="cfg-form"></form>
-        <div class="cfg-actions"><button class="st-btn st-btn--primary" id="cfg-save" type="button">Save</button>
-          <span class="muted small" id="cfg-msg" role="status"></span></div>
-      </div>
-    </div>
+      </div>    </div>
   </section>
+
 </main>
 
 <!-- ============================ Chat settings drawer ============================ -->

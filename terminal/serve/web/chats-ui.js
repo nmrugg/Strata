@@ -290,26 +290,17 @@ function chatItem(c) {
   row.dataset.id = c.id;
   const btn = node("button", "chat-item__title");
   btn.setAttribute("data-open-chat", "");
+  // One overflow button, not three: Rename / Duplicate / Export / Delete live in a fixed popover appended to
+  // <body> (the list scrolls and would clip a menu placed inside a row), and the button itself only takes up
+  // room when it is actually showing - a rail is narrow and a permanent three-button gutter eats the chat's
+  // name.
   const acts = node("span", "chat-item__actions");
-  // PORT (fork, todo #chat-row-menu): one overflow button instead of three always-present ones. The menu is a
-  // fixed popover appended to <body>, not a child of the row - #sidebar-list is a scroll container and would
-  // clip a menu placed inside a row.
   const more = node("button", "st-btn st-btn--icon chat-item__more", "⋮");
   more.setAttribute("data-chat-menu", "");
   more.setAttribute("aria-haspopup", "menu");
   more.setAttribute("aria-label", tr("sidebar.actionsAria", "Chat actions"));
   more.setAttribute("title", tr("sidebar.actionsTitle", "Chat actions"));
-  const ren = node("button", "st-btn st-btn--icon");
-  ren.setAttribute("data-rename", "");
-  ren.setAttribute("aria-label", tr("sidebar.rename", "Rename this chat"));
-  ren.setAttribute("title", tr("sidebar.renameShort", "Rename"));
-  ren.innerHTML = icon("edit");
-  const del = node("button", "st-btn st-btn--icon");
-  del.setAttribute("data-delete", "");
-  del.setAttribute("aria-label", tr("sidebar.delete", "Delete this chat"));
-  del.setAttribute("title", tr("sidebar.deleteShort", "Delete"));
-  del.innerHTML = icon("trash");
-  acts.append(more, ren, del);
+  acts.appendChild(more);
   row.append(btn, acts);
   paintRow(row, c);                                   // title, tooltip, draft asterisk and the mark
   return row;
@@ -807,8 +798,6 @@ function initChats() {
   setSidebarW(storedSidebarW() ?? SIDEBAR_W_DEFAULT, false);   // the reader's width, when the stored one looks real
   $("sidebar-toggle").onclick = () => setSidebar(!sidebarOpen, true);
   $("sidebar-new").onclick = startChat;
-  $("sidebar-import").onclick = () => $("sidebar-import-file").click();
-  $("sidebar-import-file").addEventListener("change", (e) => { importChats(e.target.files); e.target.value = ""; });
   $("sidebar-search").addEventListener("input", () => { sidebarQuery = $("sidebar-search").value; renderSidebar(); });
   $("sidebar-list").addEventListener("click", (e) => {
     // a click inside the rename field is caret placement, not a click on the row: the row's handler would open the chat,
@@ -818,8 +807,6 @@ function initChats() {
     if (!row) return;
     const c = chats.find((x) => x.id === row.dataset.id);
     if (!c) return;
-    if (e.target.closest("[data-delete]")) { deleteChat(c); return; }
-    if (e.target.closest("[data-rename]")) { renameChat(row, c); return; }
     const menuBtn = e.target.closest("[data-chat-menu]");
     if (menuBtn) { openChatMenu(menuBtn, row, c); return; }
     openChat(c.id);
@@ -828,5 +815,6 @@ function initChats() {
   showSpin = store.get("showspin", false) === true;
   $("spin-toggle").onclick = () => setSpinAlways(!showSpin);
   $("spin-toggle").setAttribute("aria-checked", String(showSpin));
+  $("sidebar-settings").onclick = () => showTab("settings");   // importing lives in Settings now, beside export
   setSidebar(store.get("sidebar", true) && !matchMedia("(max-width: 760px)").matches, false);
 }

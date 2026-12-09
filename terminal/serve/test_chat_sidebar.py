@@ -282,17 +282,23 @@ class ChatSidebar(unittest.TestCase):
         self.assertIn('function nearBottom() { return nearEnd($("chat-scroll"), 120); }', self.js)
 
 
+
     def test_the_chat_list_name_uses_the_whole_row_until_you_hover(self):
-        """DROPPED, RETIRED (owner's decision, HANDOFF item 1: "hover-row CSS"). The fork hid the row's two
-        buttons with display:none so their 64px went back to the chat's name; upstream keeps them laid out and
-        fades them with opacity. Both are one rule wide, and the difference is which of a name or a button the
-        reader sees first in a narrow rail - a look call, taken for upstream. The mechanism itself is upstream's
-        and is left as it found it.
-        """
+        """PORTED BACK at the owner's request. The row used to carry three buttons held open by `opacity: 0`,
+        which keeps their space reserved: in a 260px rail (228px of content, 16px of the title's own padding)
+        that cost the chat's name ~64px for controls nobody could see. There is one overflow button now, and it
+        appears on hover instead of standing in a reserved gutter."""
         css = (Path(__file__).parent / "web" / "app.css").read_text(encoding="utf-8")
         base = re.search(r"\.chat-item__actions \{([^}]*)\}", css).group(1)
-        self.assertIn("opacity: 0", base)                       # upstream's rule, unchanged by this merge
-        self.assertIn(".chat-item:hover .chat-item__actions", css)
+        self.assertIn("display: none", base)
+        self.assertNotIn("opacity", base)
+        self.assertIn(".chat-item:hover .chat-item__actions, .chat-item:focus-within .chat-item__actions { display: flex; }", css)
+        # the field owns the row while renaming, and where there is no hover to summon it, show it
+        self.assertIn(".chat-item:has(.chat-item__input) .chat-item__actions { display: none; }", css)
+        self.assertIn("@media (hover: none) { .chat-item__actions { display: flex; } }", css)
+        # and exactly one control lives in that span
+        self.assertIn("acts.appendChild(more);", self.body("chatItem", self.ui))
+        self.assertEqual(1, self.body("chatItem", self.ui).count("st-btn--icon"))   # one control, not three
 
     def test_nothing_pretends_to_be_output(self):
         # todo #no-placeholder: no "Writing" placeholder, no fake caret, and no answer bubble until there is real output.
@@ -495,22 +501,42 @@ console.log(JSON.stringify(bad));
                          "`.children || []` does not convert anything")
 
 
-    def test_the_settings_tab_holds_the_mcp_server_form(self):
-        """DROPPED, RETIRED (gap 5 in serve/test_chat_sidebar.js): the fork's fourth header tab held the MCP
-        server form - add, edit, delete - with a delete confirm that named the command the entry runs. The
-        owner adopted upstream's frontend as the base, and upstream keeps the MCP card in the Monitor; the tab
-        and the entry form were not re-added. That leaves adding or removing a server as an edit to the run
-        config by hand, which is worth deciding about rather than discovering later.
 
-        Not silently: the card that IS on the page is pinned - switches, chips, Undo and the aliases box - by
-        test_the_mcp_card_holds_the_tool_name_aliases here and by cases 90, 91 and 124 of the node harness.
-        """
-        m = re.search(r"tab = \[([^\]]*)\]\.includes\(name\)", self.js)
+    def test_the_settings_tab_holds_the_mcp_server_form(self):
+        """todo #settings-page, ported back at the owner's request: a fourth view holding the controls, so the
+        Info page keeps only what actually informs. The MCP card, the server form, the run config, the system
+        prompt, the prompt inspector, whole-conversation import/export and this browser's own settings all
+        live here - and the Load/Unload control, which was a header button and ate width the tab strip needs."""
+        self.assertIn('data-tab="settings"', self.html)
+        self.assertIn('id="view-settings"', self.html)
+        m = re.search(r'tab = \[([^\]]*)\]\.includes\(name\)', self.js)
         known = set(re.findall(r'"([a-z]+)"', m.group(1)))
-        self.assertTrue({"chat", "monitor", "about"} <= known, "showTab knows upstream's four views")
-        self.assertNotIn("settings", known)                     # the fourth tab is not on this branch
-        for gone in ("mcp-set-list", "mcp-set-add", "openMcpForm", "data-mcp-add"):
-            self.assertNotIn(gone, self.html)
+        self.assertTrue({"chat", "monitor", "about", "settings"} <= known, "showTab knows the Settings view")
+        self.assertIn('if (tab === "settings") { mcpSnapshot(); loadMcp(); loadConfig(); renderSysCard(); }', self.js)
+        # the controls, in the Settings section - and NOT in About any more
+        def section(name):
+            m = re.search(r'<section class="view view--%s".*?</section>' % name[5:], self.html, re.S)
+            return m.group(0) if m else ""
+        settings, about = section("view-settings"), section("view-about")
+        self.assertTrue(settings and about, "both sections exist")
+        for moved in ('id="cfg-card"', 'id="api-key"', 'id="dark-toggle"', 'id="mcp-card"',
+                      'id="sys-card"', 'id="insp-card"', 'id="chats-card"', 'id="unload-btn"'):
+            self.assertIn(moved, settings, "%s belongs on the Settings tab" % moved)
+            self.assertNotIn(moved, about, "and not on the Info page")
+        for info in ('id="facts-engine"', 'id="facts-hw"', 'id="facts-api"'):
+            self.assertIn(info, about, "the Info page keeps what actually informs")
+        # the header carries no theme switch and no unload button
+        header = re.search(r"<header.*?</header>", self.html, re.S).group(0)
+        self.assertNotIn('id="theme-btn"', header)
+        self.assertNotIn('id="unload-btn"', header)
+        # and the chat rail's gear is how you get there from a chat
+        self.assertIn('$("sidebar-settings").onclick = () => showTab("settings");', self.ui)
+        css = (Path(__file__).parent / "web" / "app.css").read_text(encoding="utf-8")
+        self.assertIn(".settings { max-width: 860px;", css)
+        self.assertIn(".view--monitor, .view--about, .view--experts, .view--settings { overflow-y: auto; }", css)
+        # a textarea is not a one-line input: .st-input's 44px height and zero vertical padding made every
+        # argument list a clipped strip with no padding above the text
+        self.assertIn(".mcp-form textarea.st-input { height: auto; min-height: 6em; padding: 10px 14px;", css)
 
     def test_the_mcp_card_holds_the_tool_name_aliases(self):
         """todo #mcp-tool-alias: the alias box lives under the servers, in the one card that changes MCP.  The
@@ -562,15 +588,12 @@ console.log(JSON.stringify(bad));
             self.assertNotIn(gone, self.html)
             self.assertNotIn(gone, self.js)
         # PORT NOTE: the fork split the Info page in two - what informs, and what you change (the run-config
-        # card, the API key, the theme, the MCP server form) - on a fourth tab. Upstream keeps one About view
-        # holding all of it, and this branch took that (gap 5 in serve/test_chat_sidebar.js). What the split
-        # was protecting is still true: the controls are in one place, and the MCP switches are the same
-        # control wherever they are read.
+        # the controls (the run-config card, the API key, the theme, the MCP card) sit on the Settings tab;
+        # the Info page keeps only what actually informs about the model and the machine
         about = re.search(r'<section class="view view--about".*?</section>', self.html, re.S).group(0)
-        for here in ('id="cfg-card"', 'id="api-key"', 'id="dark-toggle"',
-                     'id="facts-engine"', 'id="facts-hw"', 'id="facts-api"'):
-            self.assertIn(here, about, "%s is in the one About view" % here)
-        self.assertNotIn('view--settings', self.html)
+        for info in ('id="facts-engine"', 'id="facts-hw"', 'id="facts-api"'):
+            self.assertIn(info, about, "the Info page keeps what actually informs")
+        self.assertNotIn('id="cfg-card"', about, "and the controls are not information")
         # (the fork's last two rules here were for the MCP server form on its Settings tab - the textarea that
         # is not a one-line input, and the tab's own measure. Neither is on this branch; gap 5.)
 

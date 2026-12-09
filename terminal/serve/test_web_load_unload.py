@@ -12,6 +12,7 @@ from __future__ import annotations
 import shutil
 import subprocess
 import unittest
+import re
 from pathlib import Path
 
 WEB = Path(__file__).resolve().parent / "web"
@@ -24,10 +25,17 @@ class WebLoadUnloadMarkup(unittest.TestCase):
         cls.js = (WEB / "app.js").read_text(encoding="utf-8")
         cls.css = (WEB / "app.css").read_text(encoding="utf-8")
 
-    def test_header_button_and_monitor_badge(self):
+    def test_the_control_is_on_the_settings_page_and_not_in_the_header(self):
+        """#3550 put Load / Unload in the header row. It is a control with a confirmation, not a status the
+        header needs to carry, and on a narrow window it ate width the tab strip needs - so it lives on the
+        Settings page now, and the header keeps the pill."""
         self.assertIn('id="unload-btn"', self.html)
         self.assertIn('data-s="unloaded"', self.html)
-        self.assertLess(self.html.index('id="unload-btn"'), self.html.index('id="theme-btn"'))   # in the header row
+        header = re.search(r"<header.*?</header>", self.html, re.S).group(0)
+        self.assertNotIn('id="unload-btn"', header, "the header no longer carries it")
+        self.assertNotIn('id="theme-btn"', header, "nor the theme switch - that is a Settings control too")
+        settings = re.search(r'<section class="view view--settings".*?</section>', self.html, re.S).group(0)
+        self.assertIn('id="unload-btn"', settings, "the Settings page does")
 
     def test_button_posts_load_and_unload(self):
         self.assertIn('$("unload-btn").onclick', self.js)
@@ -50,8 +58,8 @@ class WebLoadUnloadMarkup(unittest.TestCase):
         # The per-second poll re-sets the pill; the fit runs when its text actually changed.
         self.assertIn("if (text !== lastPillText) { lastPillText = text; fitHeader(); }", self.js)
 
-    def test_the_header_row_keeps_the_buttons_on_a_phone(self):
-        self.assertIn("#unload-btn", self.css)
+    def test_the_header_row_keeps_its_own_width_on_a_phone(self):
+        self.assertIn("#unload-btn { height: 34px;", self.css)      # styled for the card, not the header
         self.assertIn(".st-header--clip #pill-text", self.css)
         for width in ("955px", "457px", "382px"):
             self.assertIn(f"@media (max-width: {width})", self.css)
