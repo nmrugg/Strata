@@ -329,5 +329,11 @@
   "sys.set": "System-Prompt gesetzt",
   "sys.setBody": "Die nächste Nachricht liest {n} Tokens erneut.",
   "sys.title": "System-Prompt",
-  "sys.varTitle": "Wird beim Start des Chats ausgefüllt. Jetzt: {v}"
+  "sys.varTitle": "Wird beim Start des Chats ausgefüllt. Jetzt: {v}",
+  "insp.conversation": "Die Unterhaltung",
+  "insp.failed": "Messen fehlgeschlagen",
+  "insp.measuring": "wird gemessen",
+  "insp.none": "keine",
+  "insp.prompt": "Die Eingabe",
+  "insp.toolsBlock": "Werkzeug-Block"
 }

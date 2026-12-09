@@ -274,6 +274,17 @@
         <p class="muted small">Chats, settings and the key are kept in this browser only.
           <a href="https://github.com/Niko1221/Strata" target="_blank" rel="noopener noreferrer">Strata on GitHub</a></p>
       </div>
+      <!-- PORT (fork, item prompt-inspector): what THIS chat would put in front of the model, counted by the
+           server's own tokenizer off a real render of the template - not the page's ~4-chars/token estimate.
+           Nothing runs: no engine turn, no tool. -->
+      <div class="st-card" id="insp-card">
+        <div class="req-head"><span class="card-title">What the model is sent</span>
+          <button class="st-btn st-btn--secondary" id="insp-run" type="button">Measure this chat</button></div>
+        <dl class="facts" id="insp-sum"></dl>
+        <details class="insp-tools" id="insp-tools" hidden><summary>Each tool</summary>
+          <dl class="facts" id="insp-toollist"></dl></details>
+        <p class="muted small" id="insp-note" hidden></p>
+      </div>
       <!-- PORT (fork, todo #system-prompt): the template new chats start with, and the brace words they can
            contain. The words are filled in ONCE, when a chat starts, and frozen onto that chat. -->
       <div class="st-card" id="sys-card">

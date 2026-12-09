@@ -323,5 +323,11 @@
   "sys.set": "시스템 프롬프트 설정됨",
   "sys.setBody": "다음 메시지가 {n} 토큰을 다시 읽습니다.",
   "sys.title": "시스템 프롬프트",
-  "sys.varTitle": "대화가 시작될 때 채워집니다. 현재: {v}"
+  "sys.varTitle": "대화가 시작될 때 채워집니다. 현재: {v}",
+  "insp.conversation": "대화",
+  "insp.failed": "측정할 수 없습니다",
+  "insp.measuring": "측정 중",
+  "insp.none": "없음",
+  "insp.prompt": "프롬프트",
+  "insp.toolsBlock": "도구 블록"
 }

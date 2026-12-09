@@ -2144,6 +2144,46 @@ $("sys-save").onclick = () => {
   // with" was exactly that kind of sentence, and it went)
 };
 
+// PORT (fork, item prompt-inspector): the card measures THIS chat's own outgoing body - the same
+// apiMessages() the composer would send - against what the server counted. Every figure is a difference
+// between two real renders of the template through the real tokenizer, so it is what the engine sees; the
+// page's ~4-chars/token estimate is fine for a gauge and should never be quoted back as a cost. Nothing
+// runs: no engine turn, no tool.
+async function runInspector() {
+  const body = {model: health.model, messages: apiMessages(), stream: false,
+                reasoning_effort: thinkingForFamily(settings.thinking),
+                strata_mcp: settings.mcp !== false && mcpInfo.tools > 0};
+  const btn = $("insp-run");
+  btn.disabled = true;
+  facts($("insp-sum"), [[tr("insp.prompt", "The prompt"), tr("insp.measuring", "measuring")]]);
+  try {
+    const r = await fetch("inspect", {method: "POST", headers: headers(true), body: JSON.stringify(body)});
+    const o = await r.json();
+    if (!r.ok) throw new Error((o.error || {}).message || `HTTP ${r.status}`);
+    renderInspect(o);
+  } catch (e) {
+    facts($("insp-sum"), []);
+    toast("error", tr("insp.failed", "Could not measure"), String((e && e.message) || e), 6000);
+  } finally {
+    btn.disabled = false;
+  }
+}
+function renderInspect(o) {
+  facts($("insp-sum"), [
+    [tr("insp.prompt", "The prompt"), `${fmt(o.prompt_tokens)} tokens`],
+    [tr("insp.toolsBlock", "Tools block"), o.tools_block ? `${fmt(o.tools_block)} tokens · ${o.tools.length} tools`
+                                                          : tr("insp.none", "none")],
+    [tr("sys.title", "System prompt"), o.system_prompt ? `${fmt(o.system_prompt)} tokens` : tr("insp.none", "none")],
+    [tr("insp.conversation", "The conversation"), `${fmt(o.messages)} tokens`],
+  ]);
+  $("insp-tools").hidden = !o.tools.length;
+  facts($("insp-toollist"), o.tools.map((t) => [t.name, `${fmt(t.tokens)}`]));
+  const n = $("insp-note");
+  n.hidden = !o.note;
+  if (o.note) n.textContent = o.note;
+}
+$("insp-run").onclick = runInspector;
+
 // The system prompt of the chat on screen: visible text above the first message, not a fold - the whole point
 // is that you scroll up and read what the conversation was told. It appears once the chat has a message: on a
 // blank chat there is nothing it belongs to yet. No caption beside it - the label says what it is.

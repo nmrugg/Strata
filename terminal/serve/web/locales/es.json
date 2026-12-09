@@ -329,5 +329,11 @@
   "sys.set": "Prompt del sistema establecido",
   "sys.setBody": "El próximo mensaje vuelve a leer {n} tokens.",
   "sys.title": "Prompt del sistema",
-  "sys.varTitle": "Se completa cuando empieza la conversación. Ahora: {v}"
+  "sys.varTitle": "Se completa cuando empieza la conversación. Ahora: {v}",
+  "insp.conversation": "La conversación",
+  "insp.failed": "No se pudo medir",
+  "insp.measuring": "midiendo",
+  "insp.none": "ninguno",
+  "insp.prompt": "El prompt",
+  "insp.toolsBlock": "Bloque de herramientas"
 }

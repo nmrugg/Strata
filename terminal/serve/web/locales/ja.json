@@ -323,5 +323,11 @@
   "sys.set": "システムプロンプトを設定しました",
   "sys.setBody": "次のメッセージは {n} トークンを再読み込みします。",
   "sys.title": "システムプロンプト",
-  "sys.varTitle": "会話の開始時に埋められます。現在: {v}"
+  "sys.varTitle": "会話の開始時に埋められます。現在: {v}",
+  "insp.conversation": "会話",
+  "insp.failed": "測定できませんでした",
+  "insp.measuring": "測定中",
+  "insp.none": "なし",
+  "insp.prompt": "プロンプト",
+  "insp.toolsBlock": "ツールブロック"
 }

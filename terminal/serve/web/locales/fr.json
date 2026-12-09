@@ -329,5 +329,11 @@
   "sys.set": "Consigne système définie",
   "sys.setBody": "Le prochain message relit {n} jetons.",
   "sys.title": "Consigne système",
-  "sys.varTitle": "Rempli au démarrage de la conversation. Maintenant : {v}"
+  "sys.varTitle": "Rempli au démarrage de la conversation. Maintenant : {v}",
+  "insp.conversation": "La conversation",
+  "insp.failed": "Impossible de mesurer",
+  "insp.measuring": "mesure en cours",
+  "insp.none": "aucun",
+  "insp.prompt": "La consigne",
+  "insp.toolsBlock": "Bloc des outils"
 }

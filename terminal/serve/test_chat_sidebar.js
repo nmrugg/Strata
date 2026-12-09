@@ -367,6 +367,7 @@ function run(hooks, stored, seed, shared) {
     "queuePush, queueTake, queueWaiting, queuedEl, " +
     "openMcpForm, openMcpDelete, mcpRunsText, closeModal, get msgModal() { return msgModal; }, " +
     "resolveSys, sysRowHtml, editSysRow, renderSysCard, newChat, " +
+    "runInspector, renderInspect, " +
     "toolOpen, onTool, render, apiMessages, assistantMessages, toolImages, TOOL_IMAGE, " +
     "get TURN_QUIET_S() { return TURN_QUIET_S; }, " +
     "loadHealth, get health() { return health; }, " +
@@ -1882,7 +1883,8 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
   //     both choices keep MCP state in a single place. Case 94.)
   // (6 is ported: the gutter mark - a spinner carrying the engine's phase, the unread dot, the draft
   //     asterisk - with rows reused so a spin survives a re-render. Cases 32, 39 and 108.)
-  //  7. The prompt inspector: a card measuring this chat's own outgoing body against what the server counted.
+  // (7 is ported: the Info page measures this chat's own outgoing body against the server's token count -
+  //     POST /inspect renders the real template and encodes it, and runs nothing. Case 106.)
   // (8 is ported in its narrow, useful form: an OPEN fence is appended to instead of rebuilt - the <pre>,
   //     its scroll and the reader's selection survive the frame, and the block stops being re-escaped over
   //     and over. Full part-level updating (the fork's bubble layer) stays out: see the note at the bottom.)
@@ -3012,9 +3014,34 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
   }
   // 105. RETIRED - see OPEN GAPS below: "system-prompt, the visible half" is not on this branch (page or server side).
 
-  // 106. RETIRED - see the OPEN GAPS block at the top of this run: this case pins
-  // "prompt-inspector:", a page feature that is not on this branch.
-
+  // 106. prompt-inspector: the card measures THIS chat's own outgoing body and paints what the server counted
+  // - the same template call and tokenizer the request path uses, so the figures are the engine's, not the
+  // page's ~4 chars/token guess.
+  {
+    const calls = [];
+    const ins = run({fetch: async (u, opt) => {
+        calls.push([u, (opt || {}).method]);
+        if (u === "inspect") return {ok: true, json: async () => ({model: "m1", prompt_tokens: 431207,
+            tools_block: 4117, system_prompt: 26, messages: 427064, pinned: null, note: null,
+            tools: [{name: "easyCMP__fs_search", tokens: 788}, {name: "easyCMP__run_cmd", tokens: 298}]})};
+        return {ok: true, json: async () => ({})};
+      }}, {});
+    await wait();
+    ins.s.runInspector(); await wait(); await wait();
+    assert.ok(calls.some(([u, m]) => u === "inspect" && m === "POST"), "the card posts to /inspect");
+    const sum = ins.s.el("insp-sum")._html || "";
+    assert.ok(sum.includes("431,207"), "the prompt total: " + sum.slice(0, 170));
+    assert.ok(sum.includes("4,117"), "the tools block: " + sum.slice(0, 170));
+    const list = ins.s.el("insp-toollist")._html || "";
+    assert.ok(list.includes("easyCMP__fs_search") && list.includes("788"),
+              "each tool with what it costs: " + list.slice(0, 140));
+    assert.strictEqual(ins.s.el("insp-tools").hidden, false, "the per-tool list shows when there are tools");
+    const bad = run({fetch: async () => ({ok: false, json: async () => ({error: {message: "no"}})})}, {});
+    await wait();
+    bad.s.runInspector(); await wait(); await wait();
+    assert.strictEqual(bad.s.el("insp-run").disabled, false, "a failed measurement re-enables the button");
+    done.push("prompt-inspector: the card measures this chat's own body and paints what the server counted");
+  }
   // 107. RETIRED - see OPEN GAPS below: "one MCP state (upstream's design, adopted)" is not on this branch (page or server side).
 
   // 108. sidebar-spinner-states: the gutter mark carries the engine's phase, in the colours the pill and the

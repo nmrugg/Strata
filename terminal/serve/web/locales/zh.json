@@ -323,5 +323,11 @@
   "sys.set": "系统提示已设置",
   "sys.setBody": "下一条消息将重新读取 {n} 个标记。",
   "sys.title": "系统提示",
-  "sys.varTitle": "在对话开始时填入。当前：{v}"
+  "sys.varTitle": "在对话开始时填入。当前：{v}",
+  "insp.conversation": "对话",
+  "insp.failed": "无法测量",
+  "insp.measuring": "正在测量",
+  "insp.none": "无",
+  "insp.prompt": "提示",
+  "insp.toolsBlock": "工具块"
 }

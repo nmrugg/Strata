@@ -335,5 +335,11 @@
   "sys.set": "פרומפט המערכת הוגדר",
   "sys.setBody": "ההודעה הבאה קוראת שוב {n} טוקנים.",
   "sys.title": "פרומפט מערכת",
-  "sys.varTitle": "מתמלא כשהשיחה מתחילה. עכשיו: {v}"
+  "sys.varTitle": "מתמלא כשהשיחה מתחילה. עכשיו: {v}",
+  "insp.conversation": "השיחה",
+  "insp.failed": "לא הצליח למדוד",
+  "insp.measuring": "מודד",
+  "insp.none": "אין",
+  "insp.prompt": "הפרומפט",
+  "insp.toolsBlock": "בלוק הכלים"
 }
