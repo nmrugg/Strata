@@ -415,6 +415,27 @@ a.st-header__brand:hover { color: var(--st-accent-text); text-decoration: none; 
                border-bottom: 1px solid var(--st-line-soft); font-size: var(--st-fs-sm); }
 .chat-parent .st-btn { height: 30px; padding: 0 12px; font-size: var(--st-fs-xs); }
 
+/* PORT (fork, todo #mcp-server-add): a modal for the MCP server entry form and its delete confirm. A modal
+   rather than window.confirm because it has to NAME what is being removed - the command that would run here,
+   with your rights - and say once what it costs. */
+.st-modal { position: fixed; inset: 0; z-index: 70; display: flex; align-items: center; justify-content: center;
+            padding: 24px; background: rgba(0,0,0,.55); }
+.st-modal__panel { width: min(92vw, 560px); max-height: 90vh; display: flex; flex-direction: column; gap: 10px;
+                   padding: 14px; background: var(--st-surface); border: 1px solid var(--st-line);
+                   border-radius: var(--st-r-lg); overflow: auto; }
+.st-modal__title { margin: 0; font: 600 var(--st-fs-base) var(--st-font); color: var(--st-ink); }
+.st-modal__bar { display: flex; gap: var(--st-s-2); }
+.st-modal__bar .st-btn--primary { background: var(--st-danger); border-color: var(--st-danger); color: #fff; }
+.mcp-form .st-field { display: flex; flex-direction: column; gap: 4px; }
+.mcp-form .st-label { font: 500 var(--st-fs-sm) var(--st-font); color: var(--st-ink-soft); }
+.mcp-form .st-input { width: 100%; font-family: var(--st-font-mono); font-size: var(--st-fs-sm); }
+/* a textarea is not a one-line input: .st-input's fixed height and zero vertical padding made every argument
+   list a clipped strip with no padding above the text (LESSONS.md) */
+.mcp-form textarea.st-input { height: auto; min-height: 6em; padding: 10px 14px; line-height: 1.5; resize: vertical; }
+.mcp-form__runs { margin: 4px 0 0; }
+.mcp-server__edit { display: flex; gap: var(--st-s-2); }
+.mcp-server__edit .st-btn { height: 28px; padding: 0 10px; font-size: var(--st-fs-xs); }
+
 /* PORT (fork, todo #queue-other-chats): a message waiting behind this chat's turn. The bubble is the user's
    own, dimmed because it has not been sent, with a bar that says so and the two things you can do with it. */
 .st-msg.queued { opacity: .7; }

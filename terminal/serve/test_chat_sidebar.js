@@ -365,6 +365,7 @@ function run(hooks, stored, seed, shared) {
     "renderSidebar, setBusy, send, poll, addFiles, msgEl, msgActions, updateAssistant, toolHtml, renderChat, turnFailed, syncError, " +
     "chatStore, adoptRemote, dropLocalChat, " +
     "queuePush, queueTake, queueWaiting, queuedEl, " +
+    "openMcpForm, openMcpDelete, mcpRunsText, closeModal, get msgModal() { return msgModal; }, " +
     "toolOpen, onTool, render, apiMessages, assistantMessages, toolImages, TOOL_IMAGE, " +
     "get TURN_QUIET_S() { return TURN_QUIET_S; }, " +
     "loadHealth, get health() { return health; }, " +
@@ -1875,10 +1876,9 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
   //  4. The chat row's three-dot menu (Rename / Duplicate / Export / Delete) and importing or exporting
   //     whole chats - JSONL readable by llama.cpp, a zip of them, Deflate entries, attachments in
   //     `extra`. Upstream imports .md files through the sidebar's import button only.
-  //  5. The Settings tab and the composer's MCP wrench panel, including adding, editing and deleting an
-  //     MCP server from the page. The MCP card on this branch is upstream's, in the Monitor, with the
-  //     fork's switches, chips, Undo and aliases on it - but no way to add a server without editing the
-  //     run config by hand.
+  // (5 is ported with one deviation: add / change / remove a server now lives on the MCP card itself rather
+  //     than on a fourth Settings tab, and the composer's wrench panel stays dropped as the owner decided -
+  //     both choices keep MCP state in a single place. Case 94.)
   // (6 is ported: the gutter mark - a spinner carrying the engine's phase, the unread dot, the draft
   //     asterisk - with rows reused so a spin survives a re-render. Cases 32, 39 and 108.)
   //  7. The prompt inspector: a card measuring this chat's own outgoing body against what the server counted.
@@ -2679,11 +2679,83 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
   // composer's MCP panel, and neither is on this branch. The rule it pinned - never cover the button you opened
   // it from - is worth having back when those come back.
 
-  // 94. RETIRED - see the OPEN GAPS block at the top of this run: this case pins
-  // "the Settings tab's server form", a page feature that is not on this branch.
+  // 94. the MCP server entry form: add, change and remove a server from the page. The fork put these on its
+  //     own Settings tab; this branch puts them on the card that already writes MCP state, so there is still
+  //     exactly one place MCP state is shown and written. The confirm is a modal, not window.confirm: it names
+  //     what is being removed by the command that would run here, with your rights.
+  {
+    const cfg94 = {servers: [{name: "files", transport: "stdio", status: "ready", error: null, info: {},
+                              tools: [{name: "files__read", tool: "read", enabled: true, description: ""}]}],
+                   tools: 1, configured: {files: {disabled: false, disabled_tools: []}},
+                   entries: {files: {command: "npx", args: ["-y", "mcp-files"], cwd: "/srv",
+                                     env: {TOKEN: "secret", PATH_PREFIX: "x"}}}};
+    const posts94 = [];
+    const s94 = run({fetch: async (u, opt) => {
+      if (String(u).split("?")[0] === "mcp") {
+        if (opt && opt.method === "POST") {
+          const list = JSON.parse(opt.body).mcp; posts94.push(list);
+          return {ok: true, json: async () => ({changed: ["ok"], configured: cfg94.configured, live: ["files"], reloads: []})};
+        }
+        return {ok: true, json: async () => cfg94};
+      }
+      return {ok: true, json: async () => ({})};
+    }}, {});
+    await wait();
+    await s94.s.loadMcp();
+    const wrote94 = () => s94.s.el("mcp-list")._html || "";
+    assert.ok(/data-mcp-edit="files"/.test(wrote94()) && /data-mcp-del="files"/.test(wrote94()),
+              "each server carries the two buttons that change the entry itself");
+    assert.ok(/data-mcp-add/.test(wrote94()), "and the card can add one");
 
-  // 95. RETIRED - see the OPEN GAPS block at the top of this run: this case pins
-  // "the wrench panel reaches the entry itself", a page feature that is not on this branch.
+    const inputs = (el, out = []) => {
+      for (const c of (el.children || [])) {
+        if ((c.className || "").includes("st-input")) out.push(c);
+        inputs(c, out);
+      }
+      return out;
+    };
+    const texts = (el, out = []) => {
+      for (const c of (el.children || [])) { out.push(c.textContent || ""); out.push(c.innerHTML || ""); texts(c, out); }
+      return out.join("\n");
+    };
+    // change the existing one: the form shows the NAMES of env and headers, never their values
+    s94.s.openMcpForm("files");
+    const back94 = s94.body.children[s94.body.children.length - 1];   // the backdrop; the panel is inside it
+    const panel = back94.children[0];
+    const fields = inputs(panel);
+    assert.ok(fields.length >= 7, "the form has its fields: " + fields.length);
+    assert.ok(texts(panel).includes("TOKEN") && !texts(panel).includes("secret"),
+              "an env NAME is shown, its value never is");
+    assert.ok(texts(panel).includes("Runs on this PC with your rights: npx -y mcp-files in /srv"),
+              "and the form says what would run here: " + texts(panel).slice(0, 200));
+    const save = (panel.children[panel.children.length - 1].children || []).find((b) => (b.className || "").includes("st-btn--primary"));
+    save.onclick();
+    await wait();
+    assert.strictEqual(posts94.length, 1, "Save writes once, not as you type");
+    const ch = posts94[0][0];
+    assert.strictEqual(ch.server, "files");
+    assert.ok(ch.edit, "an edit, not an add");
+    assert.strictEqual(ch.edit.command, "npx");
+    assert.deepStrictEqual(ch.edit.args, ["-y", "mcp-files"]);
+    assert.strictEqual(ch.edit.cwd, "/srv");
+    assert.deepStrictEqual(ch.edit.env, {TOKEN: null, PATH_PREFIX: null},
+                           "a name with no = keeps its saved value - you cannot retype a secret you were never shown");
+    // and remove: the modal names the command, and the write is a remove
+    s94.s.openMcpDelete("files");
+    const panel2 = s94.body.children[s94.body.children.length - 1].children[0];
+    assert.ok(texts(panel2).includes("npx -y mcp-files"), "the confirm says what is being removed: " + texts(panel2).slice(0, 160));
+    const go = (panel2.children[panel2.children.length - 1].children || []).find((b) => (b.className || "").includes("st-btn--primary"));
+    go.onclick();
+    await wait();
+    assert.deepStrictEqual(posts94[1], [{server: "files", remove: true}], "one write, and it is a remove");
+    s94.s.closeModal();
+    assert.strictEqual(s94.s.msgModal, null, "and the modal is gone, not hidden");
+    done.push("mcp-server-form: add, change and remove a server from the card; the form shows names not secrets and says what would run");
+  }
+
+  // 95. The composer's MCP wrench panel stays DROPPED (the owner's decision: "Settings already has the
+  //     switches"), so there is no panel to carry Add / Edit / Delete entry points. Those live on the card -
+  //     case 94 - and one place to write MCP state is the point.
 
   // 96. the cost note is a promise about the NEXT message, so it goes quiet once this conversation has paid
   //     (the human: "I send a message, and it re-reads. Good. But then the MCP menus still say 'This re-reads'").

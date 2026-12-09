@@ -1100,6 +1100,136 @@ async function mcpUndo() {
   mcpBaseline = null;
 }
 
+// PORT (fork, todo #mcp-server-add): what the fork had on its own Settings tab - add, change and remove a
+// server from the page, with a confirm that names the command that would run here. Upstream ships the route
+// (POST /mcp takes {"server": n, "add"|"edit"|"remove"}) and never built the controls; the owner's page is
+// upstream's Monitor card, so the buttons go on THAT rather than on a fourth tab, and the composer's wrench
+// panel stays dropped as decided. Same capability, one fewer place for MCP state to live.
+const mcpNames = (map) => Object.keys(map || {}).sort();
+const mcpLines = (el) => String(el.value || "").split("\n").map((x) => x.trim()).filter(Boolean);
+// A line with no "=" keeps the value that is already saved: the NAMES of a server's env and headers are what
+// the page is shown (never their values), so editing the list must not require retyping secrets you cannot see.
+function mcpMapFromLines(el) {
+  const out = {};
+  for (const line of mcpLines(el)) {
+    const i = line.indexOf("=");
+    if (i < 0) out[line.trim()] = null;
+    else out[line.slice(0, i).trim()] = line.slice(i + 1);
+  }
+  return out;
+}
+function mcpRunsText(entry) {
+  if (entry.url) {
+    const h = mcpNames(entry.headers);
+    return tr("mcp.runsUrl", "Strata connects to {url}{headers}.",
+              {url: entry.url, headers: h.length ? ` (${tr("mcp.headersWord", "headers")}: ${h.join(", ")})` : ""});
+  }
+  const line = [entry.command, ...(entry.args || [])].filter(Boolean).join(" ");
+  if (!line) return tr("mcp.nothingSet", "Nothing set yet.");
+  const e = mcpNames(entry.env);
+  return tr("mcp.runsLocal", "Runs on this PC with your rights: {line}{cwd}{env}.",
+           {line: line, cwd: entry.cwd ? ` ${tr("mcp.inFolder", "in")} ${entry.cwd}` : "",
+            env: e.length ? ` (${tr("mcp.envWord", "env")}: ${e.join(", ")})` : ""});
+}
+let msgModal = null;
+function closeModal() { if (msgModal) { msgModal.remove(); msgModal = null; } }
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeModal(); });
+window.addEventListener("resize", closeModal);
+
+function openMcpForm(name) {
+  closeModal();
+  const editing = !!name;
+  const have = (mcpInfo.entries || {})[name] || {};
+  const back = node("div", "st-modal");
+  back.onclick = (e) => { if (e.target === back) closeModal(); };
+  const panel = node("div", "st-modal__panel mcp-form");
+  panel.appendChild(node("h3", "st-modal__title",
+    editing ? tr("mcp.changeTitle", "Change {name}", {name}) : tr("mcp.addTitle", "Add an MCP server")));
+  const field = (label, id, value, ph, rows) => {
+    const f = node("div", "st-field");
+    const l = node("label", "st-label", label);
+    l.htmlFor = id;
+    const el = document.createElement(rows ? "textarea" : "input");
+    if (!rows) el.type = "text";
+    el.className = "st-input";
+    el.id = id;                                   // the label above points at something a browser can follow
+    el.value = value;
+    if (ph) el.placeholder = ph;
+    if (rows) el.rows = rows;
+    f.append(l, el);
+    panel.appendChild(f);
+    return el;
+  };
+  const nameEl = field(tr("mcp.fName", "Name"), "mcp-f-name", name || "", "files");
+  if (editing) nameEl.disabled = true;            // renaming means removing this one and adding another
+  const cmdEl = field(tr("mcp.fCommand", "Command"), "mcp-f-command", have.command || "", "npx");
+  const argsEl = field(tr("mcp.fArgs", "Arguments, one per line"), "mcp-f-args", (have.args || []).join("\n"), "", 3);
+  const urlEl = field(tr("mcp.fUrl", "Or an address (Streamable HTTP)"), "mcp-f-url", have.url || "", "http://127.0.0.1:8643/mcp");
+  const cwdEl = field(tr("mcp.fCwd", "Working folder (optional)"), "mcp-f-cwd", have.cwd || "");
+  const envEl = field(tr("mcp.fEnv", "Environment, NAME=value per line. A name with no = keeps its saved value"),
+                      "mcp-f-env", mcpNames(have.env).join("\n"), "", 2);
+  const headEl = field(tr("mcp.fHeaders", "Headers, NAME=value per line. A name with no = keeps its saved value"),
+                       "mcp-f-headers", mcpNames(have.headers).join("\n"), "", 2);
+  const runs = node("p", "mcp-form__runs muted small");
+  panel.appendChild(runs);
+  const read = () => ({command: cmdEl.value.trim(), url: urlEl.value.trim(), cwd: cwdEl.value.trim(),
+                       args: mcpLines(argsEl), env: mcpMapFromLines(envEl), headers: mcpMapFromLines(headEl)});
+  const paint = () => { runs.textContent = mcpRunsText(read()); };
+  [cmdEl, argsEl, urlEl, cwdEl, envEl, headEl].forEach((el) => el.addEventListener("input", paint));
+  paint();
+  const bar = node("div", "st-modal__bar");
+  const cancel = node("button", "st-btn st-btn--secondary", tr("cancel", "Cancel"));
+  cancel.type = "button"; cancel.onclick = closeModal;
+  const go = node("button", "st-btn st-btn--primary", editing ? tr("save", "Save") : tr("mcp.addGo", "Add"));
+  go.type = "button";
+  go.onclick = () => {
+    const entry = read(), n = (nameEl.value || "").trim();
+    closeModal();                                 // the write happens once, on Save, not as you type
+    mcpPostAll([{server: n, [editing ? "edit" : "add"]: entry}], editing ? tr("mcp.changed", "Changed") : tr("mcp.added", "Added"))
+      .then(renderMcp);
+  };
+  bar.append(cancel, go);
+  panel.appendChild(bar);
+  back.appendChild(panel);
+  document.body.appendChild(back);
+  msgModal = back;
+}
+
+// A modal, not window.confirm: it names what is being removed by the command that runs, and says once what it
+// costs - the tool list is the first system turn, so every conversation whose list changed reads its history
+// again (the number is this conversation's own, from its last turn).
+function openMcpDelete(name) {
+  closeModal();
+  const have = (mcpInfo.entries || {})[name] || {};
+  const back = node("div", "st-modal");
+  back.onclick = (e) => { if (e.target === back) closeModal(); };
+  const panel = node("div", "st-modal__panel");
+  panel.appendChild(node("h3", "st-modal__title", tr("mcp.removeTitle", "Remove {name}?", {name})));
+  panel.appendChild(node("div", "mcp-form__runs muted small", mcpRunsText(have)));
+  const cost = chatPromptTokens();
+  panel.appendChild(node("p", "muted small",
+    tr("mcp.removeWarn", "Its tools go out of every conversation.{cost}",
+       {cost: cost ? ` ${tr("mcp.removeCost", "This conversation reads its history again on its next message ({n} tokens).", {n: fmt(cost)})}`
+                   : ` ${tr("mcp.removeNoCost", "Nothing else changes.")}`})));
+  const bar = node("div", "st-modal__bar");
+  const cancel = node("button", "st-btn st-btn--secondary", tr("cancel", "Cancel"));
+  cancel.type = "button"; cancel.onclick = closeModal;
+  const go = node("button", "st-btn st-btn--primary", tr("mcp.removeGo", "Remove"));
+  go.type = "button";
+  go.onclick = () => { closeModal(); mcpPostAll([{server: name, remove: true}], tr("mcp.removed", "Removed")).then(renderMcp); };
+  bar.append(cancel, go);
+  panel.appendChild(bar);
+  back.appendChild(panel);
+  document.body.appendChild(back);
+  msgModal = back;
+}
+// the largest prompt this conversation has sent: what a tool-list change will cost it, in the server's own figure
+function chatPromptTokens() {
+  let n = 0;
+  for (const m of messages) n = Math.max(n, (m.usage && m.usage.prompt_tokens) || 0);
+  return n;
+}
+
 function mcpCardHtml(s) {
   const [cls, text] = s.off ? ["st-badge--queued", tr("mcp.off", "Off")] : (MCP_STATE[s.status] || ["", s.status]);
   const info = s.info && s.info.name ? ` · ${s.info.name}${s.info.version ? ` ${s.info.version}` : ""}` : "";
@@ -1115,7 +1245,10 @@ function mcpCardHtml(s) {
       `aria-pressed="${String(c.enabled)}" title="${esc(c.name)}${esc(c.description ? " — " + c.description : "")}">` +
       `${esc(c.tool || c.name)}</button>`).join("") + `</div>` : "") +
     (s.off ? `<p class="mcp-note muted small">${esc(tr("mcp.offNote", "off in the config; its tools are not listed until it starts again"))}</p>` : "") +
-    `</div>`;
+    `<div class="mcp-server__edit">` +
+    `<button class="st-btn st-btn--secondary" data-mcp-edit="${esc(s.name)}" type="button">${esc(tr("mcp.editGo", "Change"))}</button>` +
+    `<button class="st-btn st-btn--secondary" data-mcp-del="${esc(s.name)}" type="button">${esc(tr("mcp.removeGo", "Remove"))}</button>` +
+    `</div></div>`;
 }
 function mcpUndoRow() {
   const n = mcpChangedServers().length;
@@ -1125,6 +1258,10 @@ function mcpUndoRow() {
 }
 function mcpListClick(e) {
   if (e.target.closest("[data-mcp-undo]")) { mcpUndo(); return; }
+  const ed = e.target.closest("[data-mcp-edit]"), del = e.target.closest("[data-mcp-del]");
+  if (ed) { openMcpForm(ed.getAttribute("data-mcp-edit")); return; }
+  if (del) { openMcpDelete(del.getAttribute("data-mcp-del")); return; }
+  if (e.target.closest("[data-mcp-add]")) { openMcpForm(null); return; }
   const row = e.target.closest("[data-mcp-server]");
   if (!row) return;
   const server = row.getAttribute("data-mcp-server");
@@ -1198,7 +1335,8 @@ function renderMcp() {
   $("mcp-sum").textContent = list.length ? `${fmt(mcpInfo.tools)} tools · ${ready.length} of ${list.length} servers connected` : "";
   $("mcp-row-sub").textContent = mcpInfo.tools ? `${fmt(mcpInfo.tools)} tools from ${ready.map((s) => s.name).join(", ")}; the model calls them when it decides to`
                                                : tr("mcp.noneYet", "no server is connected yet");
-  $("mcp-list").innerHTML = list.map(mcpCardHtml).join("") + mcpUndoRow();
+  $("mcp-list").innerHTML = list.map(mcpCardHtml).join("") + mcpUndoRow() +
+    `<p class="mcp-note"><button class="st-btn st-btn--secondary" data-mcp-add type="button">${esc(tr("mcp.addTitle", "Add an MCP server"))}</button></p>`;
   renderMcpAliases();
 }
 $("mcp-alias-box").addEventListener("input", () => { $("mcp-alias-box")._edited = true; renderMcpAliases(); });
