@@ -1181,14 +1181,28 @@ function markdown(text) {
 // fields: the server picks the card's set for the request's thinking state (thinking 1.0 / 0.95 / 20, not thinking
 // 0.7 / 0.8 / 20 with a presence penalty). Before 0.1.45 the page sent 0.6 itself; a stored 0.6 with the other two
 // values untouched counts as "not set" too.
-const DEFAULTS = {thinking: "high", temperature: 1.0, top_p: 0.95, top_k: 20, max: "", seed: "", show: true, esp: true, mcp: true, math: false,
+const DEFAULTS = {thinking: "high", temperature: 1.0, top_p: 0.95, top_k: 20, max: "", seed: "", show: "live", esp: true, mcp: true, math: false,
                   chatList: false, chatEdit: false, whileBusy: "wait"};
+// PORT (fork, #drawer-one-fold-switch): one control for a question the page used to answer with four
+// switches that contradicted each other. Old stored settings are migrated on load, so a browser that has
+// "openthink"/"autofold" objects from an earlier page keeps its meaning instead of resetting.
+const SHOWS = ["folded", "live", "always"];
+function migrateShow(s) {
+  if (SHOWS.includes(s.show)) return s;
+  const out = {...s};
+  out.show = s.autofold === true ? "live"                                  // the fold switch from earlier
+           : (s.openthink === true || s.opentools === true) ? "always"     // either "keep ... open" switch
+           : s.show === false ? "folded"                                   // "Show thinking" off
+           : DEFAULTS.show;                                                // the old default
+  for (const k of ["openthink", "opentools", "autofold"]) delete out[k];
+  return out;
+}
 const OLD_DEFAULT_TEMPERATURE = 0.6;
 function samplingUntouched(s) {
   const t = +s.temperature;
   return (t === DEFAULTS.temperature || t === OLD_DEFAULT_TEMPERATURE) && +s.top_p === DEFAULTS.top_p && +s.top_k === DEFAULTS.top_k;
 }
-let settings = {...DEFAULTS, ...store.get("sampling", {})};
+let settings = migrateShow({...DEFAULTS, ...store.get("sampling", {})});   // old stored fold settings keep their meaning
 if (samplingUntouched(settings)) settings.temperature = DEFAULTS.temperature;
 let messages = store.get("chat", []);   // the open chat's messages (chats-ui.js: with the saved-chats list on, also that chat's own)
 let attachments = [];                 // {name, url}
@@ -1385,8 +1399,10 @@ function updateAssistant(el, m, streaming) {
     }
     else body.dataset.pending = "1";
     // open while it streams (if wanted), closed once the answer starts - unless the user toggled it themselves
-    if (thinkingNow && settings.show && !det.dataset.touched && !det.open) { det._auto = true; det.open = true; }
-    if (!thinkingNow && det.open && !det.dataset.touched) { det._auto = true; det.open = false; }
+    // PORT (fork): "always" keeps the block open after the answer starts; "live" is upstream's behaviour
+    // (open while it thinks, close when the answer begins); "folded" never opens it by itself.
+    const wantOpen = settings.show === "always" ? true : (settings.show === "live" && thinkingNow);
+    if (det.dataset.touched !== "1" && det.open !== wantOpen) { det._auto = true; det.open = wantOpen; }
   }
   const bubble = el.querySelector(".st-bubble");
   // PORT (fork, todo #error-not-replace-chat): the reason a turn failed is a block under the bubble, not a
@@ -1973,7 +1989,9 @@ function loadDrawer(s = settings) {
   $("s-temp").value = s.temperature; $("s-topp").value = s.top_p; $("s-topk").value = s.top_k;
   $("s-max").value = s.max; $("s-seed").value = s.seed;
   $("s-math").setAttribute("aria-checked", String(!!s.math));
-  $("s-show").setAttribute("aria-checked", String(!!s.show));
+  for (const b of $("s-show").children) b.setAttribute("aria-checked", String(b.dataset.v === s.show));
+  $("o-show").textContent = {folded: tr("drawer.showFolded", "Folded"), live: tr("drawer.showLive", "Fold when done"),
+                              always: tr("drawer.showAlways", "Always")}[s.show] || "";
   $("s-esp").setAttribute("aria-checked", String(s.esp !== false));
   $("esp-row").hidden = !projectionLoaded();
   $("s-mcp").setAttribute("aria-checked", String(s.mcp !== false));
@@ -2037,6 +2055,7 @@ function outputs() {
   for (const id of ["s-topp", "s-topk"]) $(id).disabled = t === 0;
 }
 for (const b of $("s-thinking").children) b.onclick = () => { for (const x of $("s-thinking").children) x.setAttribute("aria-checked", String(x === b)); outputs(); };
+for (const b of $("s-show").children) b.onclick = () => { for (const x of $("s-show").children) x.setAttribute("aria-checked", String(x === b)); outputs(); };
 for (const b of $("s-busy").children) b.onclick = () => { for (const x of $("s-busy").children) x.setAttribute("aria-checked", String(x === b)); outputs(); };
 for (const id of ["s-temp", "s-topp", "s-topk"]) $(id).oninput = outputs;
 for (const id of ["s-math", "s-show", "s-esp", "s-mcp", "s-share", "s-list", "s-edit"]) {
@@ -2050,7 +2069,7 @@ function drawerSettings() {
   const locked = !!busy || !!panel;
   return {thinking: segValue("s-thinking") || "high", temperature: +$("s-temp").value, top_p: +$("s-topp").value,
           top_k: +$("s-topk").value, max: $("s-max").value.trim(), seed: $("s-seed").value.trim(),
-          math: checked("s-math"), show: checked("s-show"), esp: checked("s-esp"), mcp: checked("s-mcp"),
+          math: checked("s-math"), show: segValue("s-show") || "live", esp: checked("s-esp"), mcp: checked("s-mcp"),
           chatList: locked ? !!settings.chatList : checked("s-list"),
           chatEdit: locked ? !!settings.chatEdit : checked("s-edit"),
           whileBusy: segValue("s-busy") || "wait"};

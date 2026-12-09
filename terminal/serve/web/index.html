@@ -315,8 +315,18 @@
       <label class="st-label" for="s-seed"><span data-i18n="drawer.seed">Seed</span> <output data-i18n="drawer.seedNote">empty = random</output></label>
       <input class="st-input" id="s-seed" type="number" min="1" step="1" placeholder="Random" data-i18n-placeholder="drawer.random">
     </div>
-    <div class="toggle-row" id="show-thinking-row"><span><span data-i18n="drawer.showThinking">Show thinking</span><br><span class="muted small" data-i18n="drawer.showThinkingNote">expanded while it streams</span></span>
-      <button class="st-toggle" id="s-show" role="switch" aria-checked="true" aria-label="Show thinking" data-i18n-label="drawer.showThinking"></button></div>
+    <!-- PORT (fork, #keep-thinking-open / #drawer-one-fold-switch): one three-way control replaces the
+         boolean upstream has, which cannot separate "open while they happen, close when done" from "stay
+         open". A block the reader opens or closes by hand is left alone for that turn either way. -->
+    <div class="st-field" id="show-thinking-row">
+      <label class="st-label" for="s-show"><span data-i18n="drawer.showThinking">Show thinking</span> <output id="o-show"></output></label>
+      <div class="seg" id="s-show" role="radiogroup" aria-label="Show thinking" data-i18n-label="drawer.showThinking">
+        <button type="button" role="radio" data-v="folded" data-i18n="drawer.showFolded">Folded</button>
+        <button type="button" role="radio" data-v="live" data-i18n="drawer.showLive">Fold when done</button>
+        <button type="button" role="radio" data-v="always" data-i18n="drawer.showAlways">Always</button>
+      </div>
+      <span class="muted small" data-i18n="drawer.showThinkingNote">the thinking and the tool calls: never open, open while they happen and close when they are done, or stay open. A block you open or close by hand is left alone for that turn</span>
+    </div>
     <div class="toggle-row"><span><span data-i18n="drawer.math">Render math</span><br><span class="muted small"
       data-i18n="drawer.mathNote">draw equations in answers as formulas (works offline)</span></span>
       <button class="st-toggle" id="s-math" role="switch" aria-checked="false" aria-label="Render math" data-i18n-label="drawer.math"></button></div>
