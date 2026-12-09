@@ -1748,23 +1748,27 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
   //  6. The gutter mark on a chat row (spinner in the engine's phase, unread dot, draft asterisk).
   //     Dropped by the owner; the capabilities under it are ported and covered.
   //  7. The prompt inspector: a card measuring this chat's own outgoing body against what the server counted.
-  //  8. Incremental code-block growth (growCode / syncCode / ): a growing fence keeps its <pre>
+  //  8. Incremental code-block growth (growCode / syncCode / hlSplit): a growing fence keeps its <pre>
   //     instead of being rebuilt. HANDOFF item 2; mitigated by highlighting a fence only once it closes.
   //  9. Multi-tab sync over one IndexedDB (BroadcastChannel) - two tabs of this page, one list.
-  // 15. A queue that lives on the chat record (several messages, surviving a reload, firing on their own as
+  // 10. A queue that lives on the chat record (several messages, surviving a reload, firing on their own as
   //     the turns ahead of them end). Upstream parks one message in memory only.
-  // 14. Send never disabled: the fork queued a second message in a chat by default, where upstream asks
+  // 11. Send never disabled: the fork queued a second message in a chat by default, where upstream asks
   //     (the drawer's wait / queue / interject). The queue inside one chat is upstream's and is covered.
-  // 13. The system prompt: the brace words resolved once when a chat starts, the resolved prompt shown as a
+  // 12. The system prompt: the brace words resolved once when a chat starts, the resolved prompt shown as a
   //     row above the first message, and a card measuring this chat's outgoing body against what the server
   //     counted. Neither the page nor the server half is on the branch.
-  // 12. The health pill while the server is up but the model is not: /health says loaded:false for three
+  // 13. The health pill while the server is up but the model is not: /health says loaded:false for three
   //     different reasons, and the page cannot tell them apart (case 99).
-  // 11. "The reader is reading this box, leave it open" (#keep-boxes-open-on-interact): a scroll inside a
+  // 14. "The reader is reading this box, leave it open" (#keep-boxes-open-on-interact): a scroll inside a
   //     thinking block or a tool result pinned it open for the rest of the turn. Upstream re-decides every
   //     frame from the policy, with no per-element memory to hang that on.
-  // 10. Per-round thinking in the REPLAY (reasoning_content back to the server). See case 33b: measured,
-  //     and deliberately not touched here because it changes the wire shape.
+  // 15. Per-round thinking in the REPLAY (reasoning_content back to the server). Measured, not cosmetic:
+  //     leave it out and the template renders an EMPTY thinking block for the turn, the exact-prefix reuse
+  //     breaks at that boundary, and every later request re-reads from the last checkpoint before it - for a
+  //     chat's first answer, the whole conversation. Deliberately untouched: it is a wire-shape change, and
+  //     it has to tokenize identically to serve/server.py's own rebuild of the round. Case 33b pins what
+  //     upstream sends today so the difference is visible rather than inferred.
   // -----------------------------------------------------------------------------------------------
 
   // 49. the four old switches become one control.  A browser that has "sampling" stored from the old page has
@@ -2131,7 +2135,7 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
   // 87. RETIRED - the fork remembered "the reader scrolled inside this box" on the element (dataset.touched)
   // and the fold control left it alone for the rest of the turn. Upstream's boxes are re-made from a string on
   // every paint, so there is no element to mark and no equivalent rule: a block folds when the policy says it
-  // does, even if you were reading it. Gap 11 in the OPEN GAPS list. The scroll that matters - a box keeping
+  // does, even if you were reading it. Gap 14 in the OPEN GAPS list. The scroll that matters - a box keeping
   // its position across the rebuild - is case 30, and it is ported and pinned.
 
   // 89. the follow backs off when the reader fights it (todo #autoscroll-cooldown).  The follow rule has 120 px
@@ -2455,7 +2459,7 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
   done.push("ai-image-visible: a picture a tool returned is kept, shown in its block, and replayed as the same " +
             "parts the server put in the prompt - a round without one is unchanged");
 
-  // 99. RETIRED - the page half of #server-before-model (OPEN GAPS 12). The server answers /health before the
+  // 99. RETIRED - the page half of #server-before-model (OPEN GAPS 13). The server answers /health before the
   // model is up, and loaded:false then means three different things - loading, unloaded, never started - which it
   // reports as loading / load_error / load_seconds (serve/server.py, the health route). Upstream's page reads the
   // plain boolean, so it cannot tell them apart and the pill says Idle while a model is still coming up.
@@ -2555,7 +2559,7 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
   // reader what they want instead: the drawer's whileBusy control - wait (Send off until the answer is done,
   // as it always was), queue (the message waits), or interject (the answer stops, the message goes). The
   // queue inside one chat is upstream's and IS covered by the next case; what is not on this branch is the
-  // fork's default of always-enabled Send. A defaults/behaviour difference, so it stays a decision (gap 14).
+  // fork's default of always-enabled Send. A defaults/behaviour difference, so it stays a decision (gap 11).
 
   // 110. RETIRED - the fork's per-chat queue: a message sent while its chat is answering is kept ON THE CHAT
   // RECORD (so a reload does not eat it), drawn as a queued row, and fires on its own when the turn ahead ends.
@@ -2793,7 +2797,7 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
     s119.s.openChat("qb"); await wait();
     s119.s.el("input").value = "one in B"; s119.s.send(); await wait(); await wait();
     assert.strictEqual(s119.s.turns.length, 2, "A and B are both answering at once (#switch-while-running)");
-    // (the fork also kept a post waiting behind A's turn on the chat record - chat.queue, gap 15. Upstream
+    // (the fork also kept a post waiting behind A's turn on the chat record - chat.queue, gap 10. Upstream
     // parks one message in memory, or asks the reader to wait/interject, so that line is not testable here.)
 
     s119.s.openChat("qa"); await wait();
@@ -2811,14 +2815,14 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
     s119.s.openChat("qa"); await wait();
     assert.strictEqual(s119.s.el("stop-btn").hidden, true, "no turn and no pending post: no Stop button");
     // (the fork's last part - a chat holding only queued posts still shows a Stop, and pressing it holds the
-    // queue - needs chat.queue, gap 15. What is pinned above is the half this branch has: the abort belongs to
+    // queue - needs chat.queue, gap 10. What is pinned above is the half this branch has: the abort belongs to
     // the chat on screen, and another chat's turn is nobody's business.)
     done.push("stop-current-chat: Stop aborts the open chat's turn and leaves another chat's turn alone");
   }
 
   // 120. RETIRED - the fork's dead-turn rule: the polls notice the port stopped answering, give the turn up
   // with a reason the reader can act on, abort its fetch, and release the posts waiting behind it. It drives
-  // that through the per-chat queue (gap 15), and upstream's poll has no dead-turn rule at all, so there is
+  // that through the per-chat queue (gap 10), and upstream's poll has no dead-turn rule at all, so there is
   // nothing here to retarget to. The next case pins what this branch does with a stream that goes silent.
 
   // 121. a stream that goes completely silent ends the turn.  A healthy stream is never quiet - the server
