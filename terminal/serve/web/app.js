@@ -1885,6 +1885,34 @@ function refreshSpinners() {
   markSig = sig;
   renderSidebar();
 }
+// PORT (fork, item code-block-scroll / grow-code): a fence that is still being written is grown, not
+// rebuilt. Upstream reassigns the whole bubble every frame, which for a long fence means re-escaping and
+// re-making a subtree that only ever gets longer at the end - the flash the owner reported ("it flashes
+// with every word"), and it throws away any text selected inside the block. The mitigation that was already
+// here is that an OPEN fence is not tokenised at all (highlighting waits for the closing ```), so growing it
+// is just appending the new characters - and the <pre>, its scroll position and the reader's selection all
+// survive, because nothing but the new text touches the DOM.
+//
+// The test is deliberately narrow: the last thing in the bubble is a fence, everything BEFORE that fence is
+// byte-identical to the last paint, and the fence's content only got longer. Anything else - a new block
+// after it, a re-flowed table, a tool call landing - falls back to the normal rebuild.
+const OPEN_FENCE = /<pre><code>([\s\S]*?)<\/code><\/pre><\/div>$/;
+function growOpenFence(bubble, html) {
+  const prev = bubble._html || "";
+  const pm = OPEN_FENCE.exec(prev), nm = OPEN_FENCE.exec(html);
+  if (!pm || !nm) return false;
+  if (prev.slice(0, pm.index) !== html.slice(0, nm.index)) return false;   // something before it changed
+  if (!nm[1].startsWith(pm[1])) return false;                              // the fence was re-flowed, not grown
+  const codes = bubble.querySelectorAll("code");
+  const code = codes[codes.length - 1];
+  if (!code) return false;
+  const pre = code.closest ? (code.closest("pre") || bubble.closest("pre")) : null;
+  const follow = pre && nearEnd(pre, 48);
+  const delta = nm[1].slice(pm[1].length);
+  if (delta) code.insertAdjacentHTML("beforeend", delta);   // already escaped: an open fence is never tokenised
+  if (pre && follow) pre.scrollTop = pre.scrollHeight;
+  return true;
+}
 function turnFailed(m) { return !!m.error; }
 // The reader scrolled inside this box, so the box is theirs for the rest of the turn: record it on the
 // message, keyed the same way a click records it (m._thinkOpen by round, t.open by call). Both are stripped
@@ -2001,12 +2029,19 @@ function updateAssistant(el, m, streaming) {
       if (!at) pinOpen(m, pre);
       return {top: pre.scrollTop, left: pre.scrollLeft, follow: at};
     });
-    bubble.innerHTML = answerHtml(m);
-    if (settings.math) StrataMath.hydrate(bubble);
-    const now = [...bubble.querySelectorAll(SCROLL_BOXES)];
-    for (let i = 0; i < was.length && i < now.length; i++) {
-      now[i].scrollTop = was[i].follow ? now[i].scrollHeight : was[i].top;
-      now[i].scrollLeft = was[i].left;
+    // read the geometry and apply the reader's pins first, then build the markup: the pins have to be in it
+    const next = answerHtml(m);
+    if (growOpenFence(bubble, next)) {
+      bubble._html = next;
+    } else {
+      bubble.innerHTML = next;
+      bubble._html = next;
+      if (settings.math) StrataMath.hydrate(bubble);
+      const now = [...bubble.querySelectorAll(SCROLL_BOXES)];
+      for (let i = 0; i < was.length && i < now.length; i++) {
+        now[i].scrollTop = was[i].follow ? now[i].scrollHeight : was[i].top;
+        now[i].scrollLeft = was[i].left;
+      }
     }
   }
   // The bubble is only worth showing when there is something in it. Upstream's thinking lives in its own

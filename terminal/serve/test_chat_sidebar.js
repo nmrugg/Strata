@@ -1882,8 +1882,9 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
   // (6 is ported: the gutter mark - a spinner carrying the engine's phase, the unread dot, the draft
   //     asterisk - with rows reused so a spin survives a re-render. Cases 32, 39 and 108.)
   //  7. The prompt inspector: a card measuring this chat's own outgoing body against what the server counted.
-  //  8. Incremental code-block growth (growCode / syncCode / hlSplit): a growing fence keeps its <pre>
-  //     instead of being rebuilt. HANDOFF item 2; mitigated by highlighting a fence only once it closes.
+  // (8 is ported in its narrow, useful form: an OPEN fence is appended to instead of rebuilt - the <pre>,
+  //     its scroll and the reader's selection survive the frame, and the block stops being re-escaped over
+  //     and over. Full part-level updating (the fork's bubble layer) stays out: see the note at the bottom.)
   // (9 is ported: a write announces itself on a BroadcastChannel and the other tab re-reads the record
   //     before it writes; a chat deleted in one tab is tombstoned so a stale tab cannot write it back.
   //     Case 112 drives two tabs over one stub database.)
@@ -3269,8 +3270,39 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
   // never get this page's origin, or a model's page could read the chat records in this browser - is pinned
   // against upstream's implementation in serve/test_chat_sidebar.py, test_a_live_html_block_is_sandboxed_and_has_three_views.
 
-  // 117. RETIRED - see the OPEN GAPS block at the top of this run: this case pins
-  // "a growing code block is grown", a page feature that is not on this branch.
+  // 117. a growing code block is GROWN, not rebuilt (the owner, 2026-11-22: "it flashes with every word").
+  // The bubble is one innerHTML string per frame, but a fence that is still open only ever gets longer at the
+  // end - so the new characters are appended to the <code> the browser already has and nothing else is
+  // touched. The <pre> keeps its identity, its scroll position and the reader's selection, and a frame stops
+  // re-escaping a block that has not changed. The narrow test: same everything before the fence, and the
+  // fence's content only got longer - anything else falls back to the rebuild.
+  {
+    const gc = run({}, {});
+    await wait();
+    const mg = {role: "assistant", text: "```python\nfirst line\n", reasoning: "", time: Date.now()};
+    const elg = gc.s.msgEl(mg, 0);
+    gc.s.runTurnFor(mg);
+    gc.s.updateAssistant(elg, mg, true);                 // the first paint of the open fence: a rebuild
+    const bg = elg.querySelector(".st-bubble");
+    const sets0 = bg._sets || 0;
+    // the stub does not parse markup into nodes, so hand it the elements a browser would have made
+    const pre = makeEl(); pre.tagName = "PRE"; pre.scrollTop = 0; pre.scrollHeight = 100; pre.clientHeight = 100;
+    const code = makeEl(); code.tagName = "CODE"; code._parent = pre;
+    pre.closest = () => null;
+    bg.querySelectorAll = (sel) => (sel === "code" ? [code] : []);
+    bg.closest = (sel) => (sel === "pre" ? pre : null);
+    mg.text += "second line\n";
+    gc.s.updateAssistant(elg, mg, true);
+    assert.strictEqual(bg._sets || 0, sets0, "the bubble was NOT re-assigned: the fence grew in place");
+    assert.strictEqual(code.children.length, 1, "the new characters went onto the existing <code>");
+    assert.ok((code.children[0]._html || "").includes("second line"), "and they are the new ones: " + (code.children[0]._html || ""));
+    // a fence that changed anywhere else still takes the honest rebuild
+    mg.text = "```python\ncompletely different\n";
+    gc.s.updateAssistant(elg, mg, true);
+    assert.strictEqual(bg._sets || 0, sets0 + 1, "a re-flowed block falls back to rebuilding the bubble");
+    gc.s.endTurn();
+    done.push("grow-code: an open fence is appended to, not rebuilt; anything else falls back to the rebuild");
+  }
 
   // 118. the sidebar order belongs to the moment you send, not to the moment the model answers. saveChat ran
   //      at every milestone of a turn and stamped c.time each time, so two running chats leapfrogged over each

@@ -620,8 +620,12 @@ console.log(JSON.stringify(bad));
         The flicker that started it was re-making <use> references 60 times a second; the symbols are inlined
         into the page by the server now, so no frame fetches anything.
         """
-        self.assertIn("bubble.innerHTML = answerHtml(m);", self.body("updateAssistant"))
+        self.assertIn("const next = answerHtml(m);", self.body("updateAssistant"))   # one build per paint
+        self.assertIn("bubble.innerHTML = next;", self.body("updateAssistant"))
         self.assertIn("readerHasSelection(bubble)", self.body("updateAssistant"))
+        # ...except a fence that is still open, which is appended to instead (gap 8): the <pre>, its scroll
+        # and the reader's selection survive the frame, and the block is not re-escaped over and over
+        self.assertIn("if (growOpenFence(bubble, next))", self.body("updateAssistant"))
         for gone in ("function renderBubble", "function redrawBubble", "function bubbleParts",
                      "function makePart", "function updatePart", "function toolSync", "const toolSync"):
             self.assertNotIn(gone, self.js)          # named in comments, defined nowhere - that is the point
