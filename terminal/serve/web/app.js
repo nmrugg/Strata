@@ -1638,7 +1638,6 @@ function rowOf(m, c = chat) {
   // +e.dataset.i: dataset values are text in a real DOM and numbers in the stub; neither should matter
   return Array.from($("chat").children).find((e) => +e.dataset.i === i) || null;
 }
-let pending = null;                   // a message parked while an answer is written: {text, images, files, mode}
 function timeStr(t) { return new Date(t).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"}); }
 
 function msgEl(m, i) {
@@ -2034,11 +2033,48 @@ function updateAssistant(el, m, streaming) {
   const finish = el.querySelector("[data-msg-finish]");
   if (finish) finish.hidden = streaming || !canFinishFromThinking(m);
 }
+// A message waiting behind its chat's turn, drawn in the chat where the reader would expect it - with Cancel
+// (the text goes back to the box) and, for a post that came back from the record, Send.
+function queuedEl(q) {
+  const bits = [];
+  if ((q.images || []).length) bits.push(`${q.images.length} picture${q.images.length > 1 ? "s" : ""}`);
+  if ((q.files || []).length) bits.push(`${q.files.length} file${q.files.length > 1 ? "s" : ""}`);
+  const row = node("div", "st-msg st-msg--user queued");
+  row.dataset.qid = q.id;
+  row.innerHTML = `<div class="st-bubble">${esc(q.text || "")}</div>` +
+    (bits.length ? `<div class="muted small">${bits.join(" · ")}</div>` : "") +
+    `<div class="queued__bar"><span class="muted small">${esc(tr("queue.label", "queued"))}</span>` +
+    `<button class="st-btn st-btn--secondary" data-q-send type="button"${q.held ? "" : " hidden"}>${esc(tr("composer.send", "Send"))}</button>` +
+    `<button class="st-btn st-btn--secondary" data-q-cancel type="button">${esc(tr("cancel", "Cancel"))}</button></div>`;
+  return row;
+}
+// Cancel gives the text back to the box instead of eating it; Send is the click that fires a held post.
+function queuedClick(e) {
+  const row = e.target.closest(".queued");
+  if (!row) return false;
+  const go = e.target.closest("[data-q-send]"), cancel = e.target.closest("[data-q-cancel]");
+  if (!go && !cancel) return false;                 // only the two buttons: never swallow a click inside the row
+  const q = ((chat && chat.queue) || []).find((x) => x.id === row.dataset.qid);   // a stale row belongs to nothing
+  if (!q) return true;
+  if (cancel) {
+    queueDrop(chat, q.id);
+    $("input").value = q.text;
+    autosize();
+    saveDraft();
+    renderChat();
+  } else {
+    queueDrop(chat, q.id);
+    renderChat();
+    send({text: q.text, images: q.images, files: q.files});   // the click is the ask
+  }
+  return true;
+}
 function renderChat() {
-  const chat = $("chat");
-  chat.querySelectorAll(".st-msg").forEach((e) => e.remove());
+  const box = $("chat");                            // `box`, not `chat`: the queue below belongs to the chat object
+  box.querySelectorAll(".st-msg").forEach((e) => e.remove());
   $("chat-empty").hidden = messages.length > 0;
-  messages.forEach((m, i) => chat.appendChild(msgEl(m, i)));
+  messages.forEach((m, i) => box.appendChild(msgEl(m, i)));
+  for (const q of ((chat && chat.queue) || [])) box.appendChild(queuedEl(q));   // waiting behind the turn, in order
   renderSidebar();
   renderParent();
   renderUndoBar();
@@ -2107,6 +2143,7 @@ $("chat").addEventListener("click", (e) => {
     fillPreview(fr, run);
     return;
   }
+  if (queuedClick(e)) return;
   const mc = e.target.closest("[data-msg-copy]");
   if (mc) { const i = +mc.closest(".st-msg").dataset.i; copyText(messages[i].text, mc); return; }
   const mf = e.target.closest("[data-msg-finish]");
@@ -2227,7 +2264,7 @@ function warnOnLeave(e) {
   e.preventDefault();
 }
 function setBusy(on) {
-  $("stop-btn").hidden = !on;
+  $("stop-btn").hidden = !(on || queueWaiting(chat));   // a chat holding only queued posts still has something to stop
   renderSidebar();          // PORT (fork): the list shows which conversations are answering, so it follows
                            //                       turn start and end, not only the poll
   $("send-btn").disabled = (on && !parksWhileBusy()) || !!panel;
@@ -2246,13 +2283,17 @@ function setBusy(on) {
 
 // A message sent while an answer is being written (#4004). "queue": it waits and goes when the answer is done. "interject": the
 // answer stops where it is (what is written stays, marked interrupted) and the message goes at once; if a tool is running, the
-// tool finishes first. Only one message waits. Off by default: with "wait" the page does nothing, as before.
+// tool finishes first. Off by default: with "wait" the page does nothing, as before.
+// PORT (fork, todo #queue-other-chats): what waits is no longer one page-level slot but the chat's own queue,
+// kept on the record - several deep, and still there after a reload.
 function park(p, own) {
   if (!parksWhileBusy()) return;
-  if (pending) { toast("warn", tr("pending.one", "A message is already waiting"), tr("pending.oneText", "Take it back or wait until it is sent.")); return; }
-  pending = {...p, mode: settings.whileBusy};
+  // PORT (fork, todo #queue-other-chats): the waiting message lives on the chat record instead of in one
+  // page-level slot, so several can wait, they survive a reload, and a chat you switch away from keeps its
+  // own. The drawer's choice still decides WHETHER a second message parks at all ("wait" leaves Send off).
   if (own) { attachments = []; renderAttachments(); $("input").value = ""; autosize(); }
-  if (pending.mode === "interject") requestCut();
+  queuePush(chat, p, settings.whileBusy);
+  if (settings.whileBusy === "interject") requestCut();
   setBusy(!!busy);
 }
 function requestCut() {
@@ -2261,60 +2302,26 @@ function requestCut() {
   busy.cut = true;
   busy.controller.abort();
 }
-function renderPending() {
-  let el = $("pending");
-  if (!pending) { if (el) el.remove(); return; }
-  if (!el) {
-    el = node("div", "pending");
-    el.id = "pending";
-    el.setAttribute("role", "status");
-    el.innerHTML = "<span class=\"pending__text\"></span><span class=\"pending__actions\"><button type=\"button\" class=\"st-btn st-btn--secondary\" data-pending-now></button>" +
-      "<button type=\"button\" class=\"st-btn st-btn--secondary\" data-pending-back></button></span>";
-    el.querySelector("[data-pending-now]").onclick = pendingNow;
-    el.querySelector("[data-pending-back]").onclick = releasePending;
-    $("composer").before(el);
-  }
-  const quote = (pending.text || (pending.files[0] || pending.images[0] || {}).name || "").replace(/\s+/g, " ").slice(0, 70);
-  const text = !busy ? tr("pending.ready", "Not sent yet: “{text}”", {text: quote})
-    : pending.mode === "queue" ? tr("pending.queued", "Sends when this answer is done: “{text}”", {text: quote})
-    : busy.cutAfterTool ? tr("pending.afterTool", "Waiting for the tool to finish, then sending: “{text}”", {text: quote})
-    : tr("pending.cutting", "Stopping the answer, then sending: “{text}”", {text: quote});
-  el.querySelector(".pending__text").textContent = text;
-  const now = el.querySelector("[data-pending-now]");
-  now.textContent = busy ? tr("pending.sendNow", "Send now") : tr("pending.send", "Send");
-  now.hidden = !!busy && pending.mode === "interject";            // already on its way
-  el.querySelector("[data-pending-back]").textContent = tr("pending.takeBack", "Take back");
+// the queue is drawn in the chat itself (queuedEl in renderChat), not in a bar above the box: several
+// posts can wait, and each belongs to the conversation it will be sent into.
+function renderPending() {}// the waiting message goes back into the message box (a chat switch or a new chat must not lose it)
+// Nothing to release: a waiting post lives on its own chat's record now, so switching conversations
+// keeps it where it belongs instead of dumping it into the box you just moved to.
+function releasePending() {}// after an answer: an interrupted one sends an interjection, a finished one sends a queued message
+// After an answer: the next queued post of THAT chat goes - a queue-mode post advances however the turn ended,
+// because a server that died should not wedge the posts lined up behind it (the next one fails visibly
+// instead of sitting there), while an interjection only makes sense if the turn was actually cut. Only if the
+// chat has no turn running now, and a post that came back from the record (held) waits for a click.
+function settlePending(turn, cut, finished) {
+  if (!turn || !turn.chat) return;
+  const q = turn.chat.queue || [];
+  const i = q.findIndex((x) => !x.held && (x.mode !== "interject" || cut));
+  if (i < 0) return;
+  const [item] = q.splice(i, 1);
+  chatStore.put(H.cleanChat(turn.chat));
+  if (turn.chatId === chatId) renderChat();
+  if (!turnIn(turn.chatId)) send(item);
 }
-function pendingNow() {
-  if (!pending) return;
-  if (busy) { pending.mode = "interject"; requestCut(); setBusy(true); return; }
-  const p = pending;
-  pending = null;
-  setBusy(false);
-  send(p);
-}
-// the waiting message goes back into the message box (a chat switch or a new chat must not lose it)
-function releasePending() {
-  if (!pending) return;
-  const p = pending;
-  pending = null;
-  if (!$("input").value.trim()) $("input").value = p.text;
-  else $("input").value = `${p.text}\n\n${$("input").value}`;
-  attachments = [...p.images, ...p.files, ...attachments];
-  renderAttachments(); autosize();
-  setBusy(!!busy);
-}
-// after an answer: an interrupted one sends an interjection, a finished one sends a queued message
-function settlePending(cut, finished) {
-  if (!pending) return;
-  if ((pending.mode === "interject" && cut) || (pending.mode === "queue" && finished)) {
-    const p = pending;
-    pending = null;
-    setBusy(false);
-    send(p);
-  }
-}
-
 // the message box (or a parked message, `payload`) becomes a user turn and a reply is asked for
 async function send(payload) {
   const own = !payload;
@@ -2501,8 +2508,10 @@ async function generateReply(opts = {}) {
   } catch (e) {
     clearQuiet();
     if (e.name === "AbortError") {
-      // a silence we gave up on is not a Stop the reader pressed, and the chat should say which happened
-      if (m.lost) m.error = m.lost; else m.stopped = true;
+      // a silence we gave up on, or a server that stopped answering, is not a Stop the reader pressed - and the
+      // chat should say which happened (turn.lost is set by loseTurns, m.lost by the quiet timer)
+      const why = turn.lost || m.lost;
+      if (why) m.error = why; else m.stopped = true;
     }
     else { m.error = e.message || String(e); toast("error", tr("toast.requestFailed", "The request failed"), m.error, 6000); }
   }
@@ -2553,11 +2562,19 @@ async function generateReply(opts = {}) {
   // going on warning at whoever switches until the next poll happens to redraw it.
   if (turn.chatId === chatId) renderMcp();
   scrollDown();
-  settlePending(cut, !m.stopped && !m.error);
+  settlePending(turn, cut, !m.stopped && !m.error);
 }
 
 $("composer").onsubmit = (e) => { e.preventDefault(); send(); };
-$("stop-btn").onclick = () => { if (busy) busy.controller.abort(); };
+// PORT (fork, todo #queue-other-chats): Stop belongs to the chat you are looking at - it aborts that chat's
+// turn AND holds the posts waiting behind it, so a conversation you stopped does not fire a queued message
+// the moment the abort lands. Another chat's turn and queue are untouched.
+$("stop-btn").onclick = () => {
+  if (busy) busy.controller.abort();
+  let held = 0;
+  for (const q of ((chat && chat.queue) || [])) if (!q.held) { q.held = true; held++; }
+  if (held) { chatStore.put(H.cleanChat(chat)); renderChat(); renderSidebar(); }
+};
 const composerIme = StrataIme.watch($("input"));    // the Enter that commits an IME conversion does not send (#5071; Safari)
 $("input").addEventListener("keydown", (e) => {
   if (composerIme(e)) return;
@@ -2820,7 +2837,8 @@ $("s-apply").onclick = async () => {
   StrataMath.reset();                                  // math on or off: every answer is drawn again
   if (settings.chatList !== !!prev.chatList) await setChatList(settings.chatList, true);
   if (settings.chatEdit !== !!prev.chatEdit) { clearUndo(); syncActions(); }
-  if (settings.whileBusy === "wait" && pending) releasePending();    // "wait" parks nothing: a waiting message goes back to the box
+  // (upstream used to dump a parked message back into the box when the mode went to "wait"; a waiting post
+  // now lives on its chat's record, where it stays until it fires or the reader cancels it)hing: a waiting message goes back to the box
   setBusy(!!busy);
   for (const el of $("chat").querySelectorAll(".st-msg--assistant")) {
     const m = messages[+el.dataset.i];

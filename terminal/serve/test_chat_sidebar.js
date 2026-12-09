@@ -364,6 +364,7 @@ function run(hooks, stored, seed, shared) {
     "saveChat: (c) => chatStore.put(H.cleanChat(c || chat)), " +
     "renderSidebar, setBusy, send, poll, addFiles, msgEl, msgActions, updateAssistant, toolHtml, renderChat, turnFailed, syncError, " +
     "chatStore, adoptRemote, dropLocalChat, " +
+    "queuePush, queueTake, queueWaiting, queuedEl, " +
     "toolOpen, onTool, render, apiMessages, assistantMessages, toolImages, TOOL_IMAGE, " +
     "get TURN_QUIET_S() { return TURN_QUIET_S; }, " +
     "loadHealth, get health() { return health; }, " +
@@ -1886,10 +1887,11 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
   // (9 is ported: a write announces itself on a BroadcastChannel and the other tab re-reads the record
   //     before it writes; a chat deleted in one tab is tombstoned so a stale tab cannot write it back.
   //     Case 112 drives two tabs over one stub database.)
-  // 10. A queue that lives on the chat record (several messages, surviving a reload, firing on their own as
-  //     the turns ahead of them end). Upstream parks one message in memory only.
-  // 11. Send never disabled: the fork queued a second message in a chat by default, where upstream asks
-  //     (the drawer's wait / queue / interject). The queue inside one chat is upstream's and is covered.
+  // (10 is ported: what waits lives on the chat record - several deep, kept across a reload, firing as the
+  //     turns ahead of them end, and held when they come back until the reader clicks Send. Cases 110, 119, 120.
+  //     11 is NOT ported as it stood: upstream's drawer asks wait / queue / interject, which is a choice the
+  //     fork never had, and the owner's policy is to keep upstream's better way. "queue" now means the fork's
+  //     persisted queue rather than one in-memory slot; "wait" still leaves Send off.)
   // 12. The system prompt: the brace words resolved once when a chat starts, the resolved prompt shown as a
   //     row above the first message, and a card measuring this chat's outgoing body against what the server
   //     counted. Neither the page nor the server half is on the branch.
@@ -2963,11 +2965,91 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
     await wait(); await wait();
     done.push("sidebar-spinner-states: the mark carries the phase - reading, answering, waiting on a tool, queued - and a switch shows it in the open chat");
   }
-  // 110. RETIRED - the fork's per-chat queue: a message sent while its chat is answering is kept ON THE CHAT
-  // RECORD (so a reload does not eat it), drawn as a queued row, and fires on its own when the turn ahead ends.
-  // Upstream parks ONE message in memory (`pending`, with the drawer's queue / interject choice) and nothing
-  // survives a reload. Gap 15 below. The single-park path is upstream's and is exercised by the next case.
-
+  // 110. queue-other-chats slice 2: the queue inside one chat.  A message sent while the chat is answering
+  // waits on the chat record (so a crash or a reload does not eat it), shows in the chat as a queued post,
+  // and fires on its own when the turn ahead of it ends.  One that came back from the record waits for Send.
+  {
+    const rel = [], sent = [];
+    const q = run({fetch: async (u, opt) => {
+        if (u.startsWith("metrics")) return {ok: true, json: async () => ({lite: true, live: {state: "generating", queued: 0, tok_s: 9}})};
+        if (u === "health") return {ok: true, json: async () => ({model: "m", max_context: 4096, loaded: true})};
+        if (u === "v1/chat/completions") {
+          sent.push(JSON.parse((opt || {}).body || "{}"));
+          return {ok: true, body: {getReader: () => ({read: () => new Promise((res) => {
+            rel.push(() => res({value: undefined, done: true})); })})}};
+        }
+        return {ok: true, json: async () => ({})};
+      }}, {"strata.chatId": JSON.stringify("qa")},
+      {qa: {id: "qa", title: "chat A", time: Date.now(),
+            messages: [{id: "a1", role: "user", text: "hi", time: Date.now()}]}});
+    await wait();
+    // upstream's drawer asks what to do with a second message (wait / queue / interject); this case is about
+    // the "queue" mode, which on this branch is the fork's persisted per-chat queue rather than one slot.
+    q.s.setSettings({...q.s.settings, whileBusy: "queue"});
+    q.s.el("input").value = "one"; q.s.send(); await wait();
+    q.s.el("input").value = "two"; q.s.send(); await wait();
+    q.s.el("input").value = "three"; q.s.send(); await wait();
+    assert.strictEqual(q.s.turns.length, 1, "one turn at a time per chat");
+    assert.strictEqual(q.s.chat.queue.length, 2, "two messages waiting");
+    assert.strictEqual(sent.length, 1, "and only the first reached the server so far");
+    const queuedRows = () => q.s.el("chat").children.filter((c) => (c.className || "").includes("queued"));
+    assert.strictEqual(queuedRows().length, 2, "both show in the chat, in order");
+    assert.ok((queuedRows()[0]._html || "").includes(">two<"), "the earlier one first: " + (queuedRows()[0]._html || "").slice(0, 120));
+    // the turn ahead finishes: the next queued message fires by itself
+    rel[0](); await wait(); await wait();
+    assert.strictEqual(sent.length, 2, "the queue moved up on its own when the turn ended");
+    assert.strictEqual(q.s.chat.queue.length, 1, "one still waiting");
+    // Cancel gives the text back to the box rather than eating it
+    const bar = queuedRows()[0];
+    bar._l && bar._l.click;                                   // the chat's delegated listener handles it
+    q.s.el("chat")._l.click({target: {closest: (sel) => (sel === ".queued" ? bar
+      : sel === "[data-q-cancel]" ? {} : null)}});
+    assert.strictEqual(q.s.chat.queue.length, 0, "cancelled");
+    assert.strictEqual(q.s.el("input").value, "three", "and the text is back in the composer, not lost");
+    // a queued post that came back from the record waits for a click
+    const held = run({fetch: async (u, opt) => {
+        if (u === "v1/chat/completions") { sent.push(JSON.parse((opt || {}).body || "{}"));
+          return {ok: true, body: {getReader: () => ({read: async () => ({value: undefined, done: true})})}}; }
+        return {ok: true, json: async () => ({})};
+      }}, {"strata.chatId": JSON.stringify("qb")},
+      {qb: {id: "qb", title: "reloaded", time: Date.now(),
+            messages: [{id: "b1", role: "user", text: "hi", time: Date.now()}],
+            queue: [{id: "qq1", text: "was waiting", images: [], files: [], time: Date.now()}]}});
+    await wait(); await wait();
+    const before = sent.length;
+    const rows = held.s.el("chat").children.filter((c) => (c.className || "").includes("queued"));
+    assert.strictEqual(rows.length, 1, "the queued post came back with the chat");
+    assert.ok((rows[0]._html || "").includes("was waiting"), "with its text: " + (rows[0]._html || "").slice(0, 140));
+    assert.ok((rows[0]._html || "").includes("data-q-send"), "and the Send button it needs after a reload");
+    assert.strictEqual(sent.length, before, "nothing fired on page load - a reload is not a request to continue");
+    held.s.el("chat")._l.click({target: {closest: (sel) => (sel === ".queued" ? rows[0]
+      : sel === "[data-q-send]" ? {} : null)}});
+    await wait();
+    assert.strictEqual(sent.length, before + 1, "and the click is what sends it");
+    // and a held post stays held through a turn that finishes in this session: it was waiting before the page
+    // was reloaded, and nothing since has asked for it
+    const held2 = run({fetch: async (u, opt) => {
+        if (u === "v1/chat/completions") { sent.push(JSON.parse((opt || {}).body || "{}"));
+          return {ok: true, body: {getReader: () => ({read: async () => ({value: undefined, done: true})})}}; }
+        return {ok: true, json: async () => ({})};
+      }}, {"strata.chatId": JSON.stringify("qc")},
+      {qc: {id: "qc", title: "reloaded 2", time: Date.now(),
+            messages: [{id: "c1", role: "user", text: "hi", time: Date.now()}],
+            queue: [{id: "qq2", text: "still waiting", images: [], files: [], time: Date.now()}]}});
+    await wait(); await wait();
+    // a click inside a queued row that is not one of its two buttons must not be swallowed
+    const rows0 = held2.s.el("chat").children.filter((c) => (c.className || "").includes("queued"));
+    held2.s.el("chat")._l.click({target: {closest: (sel) => (sel === ".queued" ? rows0[0] : null)}});
+    assert.strictEqual(held2.s.chat.queue.length, 1, "clicking the bubble changes nothing");
+    assert.strictEqual(held2.s.el("input").value, "", "and the click was passed on, not eaten");
+    const n1 = sent.length;
+    held2.s.el("input").value = "a new question"; held2.s.send();
+    await wait(); await wait();
+    assert.strictEqual(sent.length, n1 + 1, "the new message sent");
+    assert.strictEqual(held2.s.chat.queue.length, 1, "the post that came back from the record is still waiting");
+    assert.strictEqual(sent.length, n1 + 1, "and a finishing turn did not fire it");
+    done.push("queue-other-chats: a message sent mid-turn waits on the record, shows as a queued post, fires when its turn is next, and survives a reload waiting for Send");
+  }
   // 111. crash-recovers-last-turn: the record is written at the milestones, not only when the answer ends, so
   // a crash, an OOM kill or the machine sleeping does not lose the question, the thinking, or a tool call that
   // already ran.  What is asserted is what a reload would find mid-turn.
@@ -3257,11 +3339,13 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
     // never await send() while the stream is held: the turn's promise resolves only when the reader ends, the
     // event loop empties, and node exits 0 printing nothing (the silent harness failure LESSONS.md warns of).
     s119.s.el("input").value = "one in A"; s119.s.send(); await wait(); await wait();
+    s119.s.setSettings({...s119.s.settings, whileBusy: "queue"});   // "queue": a second post lines up behind the turn
+    s119.s.el("input").value = "two in A"; s119.s.send(); await wait(); await wait();
     s119.s.openChat("qb"); await wait();
     s119.s.el("input").value = "one in B"; s119.s.send(); await wait(); await wait();
     assert.strictEqual(s119.s.turns.length, 2, "A and B are both answering at once (#switch-while-running)");
-    // (the fork also kept a post waiting behind A's turn on the chat record - chat.queue, gap 10. Upstream
-    // parks one message in memory, or asks the reader to wait/interject, so that line is not testable here.)
+    assert.strictEqual(C("qa").queue.length, 1, "the second post is on A's record, not in a page-level slot");
+    assert.ok(!C("qa").queue.every((q) => q.held), "and it is waiting, not held back");
 
     s119.s.openChat("qa"); await wait();
     assert.strictEqual(s119.s.el("stop-btn").hidden, false, "Stop shows for the chat you are looking at");
@@ -3270,6 +3354,8 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
     const turnB = s119.s.turns.find((t) => t.chatId === "qb");
     assert.ok(turnA.controller.signal.aborted, "A's turn was aborted");
     assert.ok(!turnB.controller.signal.aborted, "B's turn was not");
+    assert.ok(C("qa").queue.every((q) => q.held), "and A's queued post is held, so stopping A stops A");
+    assert.strictEqual(C("qa").queue.length, 1, "held, not thrown away - the text is still there for a Send click");
     // (A's turn leaves `turns` when its reader rejects, a few ticks later - the next block ends both streams)
 
     // a chat with nothing running and nothing pending shows no Stop at all
@@ -3277,17 +3363,64 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
     for (let i = 0; i < 8; i++) await wait();
     s119.s.openChat("qa"); await wait();
     assert.strictEqual(s119.s.el("stop-btn").hidden, true, "no turn and no pending post: no Stop button");
-    // (the fork's last part - a chat holding only queued posts still shows a Stop, and pressing it holds the
-    // queue - needs chat.queue, gap 10. What is pinned above is the half this branch has: the abort belongs to
-    // the chat on screen, and another chat's turn is nobody's business.)
-    done.push("stop-current-chat: Stop aborts the open chat's turn and leaves another chat's turn alone");
+    // a chat that is only holding queued posts still gets a Stop, because there is something to stop
+    s119.s.queuePush(C("qa"), {text: "later", images: [], files: []}, "queue");
+    s119.s.setSettings({...s119.s.settings, whileBusy: "wait"});
+    s119.s.setBusy(false);
+    assert.strictEqual(s119.s.el("stop-btn").hidden, false, "a pending queue alone shows Stop");
+    s119.s.el("stop-btn").onclick();
+    assert.ok(C("qa").queue.every((q) => q.held), "and pressing it holds that queue with nothing running");
+    done.push("stop-current-chat: Stop aborts the open chat's turn and holds the posts waiting behind it, and leaves another chat's turn and queue alone");
   }
 
-  // 120. RETIRED - the fork's dead-turn rule: the polls notice the port stopped answering, give the turn up
-  // with a reason the reader can act on, abort its fetch, and release the posts waiting behind it. It drives
-  // that through the per-chat queue (gap 10), and upstream's poll has no dead-turn rule at all, so there is
-  // nothing here to retarget to. The next case pins what this branch does with a stream that goes silent.
-
+  // 120. a turn whose server went away ends instead of hanging that chat forever (the owner's report,
+  //      2026-11-28: the server was closed, the server restarted, the tab was never reloaded, and Submit did
+  //      nothing).  The dead turn stayed in `turns` - its reader waits on a connection nobody will write to
+  //      again - so send() queued every later post behind a turn that could not end.  Three failed polls now
+  //      end it and the queue moves up; when the port answers again the tab re-reads /health, because the
+  //      server that came back can be a different model, a different context, or vision on/off.
+  {
+    let down = false, healthReads = 0;
+    const pend = [];                                  // the reads this stub has left unanswered
+    const abortErr = () => Object.assign(new Error("The operation was aborted."), {name: "AbortError"});
+    const dd = run({fetch: async (u) => {
+        if (u.startsWith("metrics")) {
+          if (down) throw new TypeError("Failed to fetch");
+          return {ok: true, json: async () => ({lite: true, live: {state: "generating", queued: 0}})};
+        }
+        if (u === "health") { healthReads++; return {ok: true, json: async () => ({model: "m", max_context: 4096, loaded: true, images: true})}; }
+        if (u === "v1/chat/completions")
+          return {ok: true, body: {getReader: () => ({read: () => new Promise((res, rej) => { pend.push({res, rej}); })})}};
+        return {ok: true, json: async () => ({})};
+      }}, {"strata.chatId": JSON.stringify("qa")},
+      {qa: {id: "qa", title: "A", time: Date.now(), messages: [{id: "a1", role: "user", text: "hi", time: Date.now()}]}});
+    await wait();
+    dd.s.setSettings({...dd.s.settings, whileBusy: "queue"});
+    const A = () => dd.s.chats.find((c) => c.id === "qa");
+    dd.s.el("input").value = "one"; dd.s.send(); await wait(); await wait();
+    dd.s.el("input").value = "two"; dd.s.send(); await wait();
+    assert.strictEqual(dd.s.turns.length, 1, "one turn running");
+    assert.strictEqual(A().queue.length, 1, "the second post waits behind it");
+    const t1 = dd.s.turns[0];
+    down = true;
+    for (let i = 0; i < 3; i++) { await dd.s.poll(); await wait(); }        // the polls notice the port is gone
+    assert.ok(/the server stopped answering/.test(t1.lost || ""), "the polls gave the dead turn up with a reason");
+    assert.ok(t1.controller.signal.aborted, "and aborted its fetch");
+    pend.shift().rej(abortErr());                     // what a browser does to a read pending on an aborted fetch
+    for (let i = 0; i < 4; i++) await wait();
+    const asst = A().messages.filter((m) => m.role === "assistant");
+    assert.ok(/the server stopped answering/.test(asst[0].error || ""), "the turn ends in the chat with that reason");
+    assert.ok(!asst[0].stopped, "it is not marked stopped - the user never pressed Stop");
+    assert.strictEqual(A().queue.length, 0, "the post that was queued behind it went");
+    assert.strictEqual(dd.s.turns.length, 1, "and it is now the running turn - the chat is not stuck");
+    if (pend[0]) pend[0].res({value: undefined, done: true});
+    for (let i = 0; i < 4; i++) await wait();
+    down = false;
+    const before = healthReads;
+    await dd.s.poll(); for (let i = 0; i < 3; i++) await wait();
+    assert.ok(healthReads > before, "the tab re-read /health once the server answered again");
+    done.push("server-went-away: three failed polls end the turns that were talking to the dead server and move the queue up, and the tab re-reads /health when the port answers again");
+  }
   // 121. a stream that goes completely silent ends the turn.  A healthy stream is never quiet - the server
   //      sends a keep-alive every QUEUE_BEAT_S/KEEPALIVE_S = 10 s while a request waits its turn and while a
   //      tool argument is held back, and tokens in between - so TURN_QUIET_S with no byte at all is a dead

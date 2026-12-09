@@ -415,6 +415,12 @@ a.st-header__brand:hover { color: var(--st-accent-text); text-decoration: none; 
                border-bottom: 1px solid var(--st-line-soft); font-size: var(--st-fs-sm); }
 .chat-parent .st-btn { height: 30px; padding: 0 12px; font-size: var(--st-fs-xs); }
 
+/* PORT (fork, todo #queue-other-chats): a message waiting behind this chat's turn. The bubble is the user's
+   own, dimmed because it has not been sent, with a bar that says so and the two things you can do with it. */
+.st-msg.queued { opacity: .7; }
+.queued__bar { display: flex; align-items: center; gap: 8px; margin-top: 4px; }
+.queued__bar .st-btn { height: 26px; padding: 0 10px; }
+
 /* the buttons under a message, the open panel / editor, and the bars above the box (Undo, a waiting message) */
 .history-actions, .history-editor__actions, .history-undo, .pending { display: flex; flex-wrap: wrap; gap: var(--st-s-2); align-items: center; }
 .history-actions .st-btn, .history-undo .st-btn, .pending .st-btn, .history-panel .st-btn { height: 30px; padding: 0 10px; font-size: var(--st-fs-xs); }

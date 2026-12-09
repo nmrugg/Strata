@@ -60,8 +60,31 @@ function turnPhase() {
   // one MCP turn the engine also reports idle, and calling that "queued" would be a lie.
   return live.queued > 0 ? "queue" : "gen";
 }
-const queueWaiting = (c) => false;      // the per-chat queue (gap 10) is not on the branch yet; the mark's
-                                        // other two states are, and this keeps one place to hang it on
+// PORT (fork, todo #queue-other-chats): a message sent while its chat is answering waits ON THE CHAT RECORD,
+// not in one page-level slot. So it survives a reload and a crash, several can wait, and a turn in another
+// chat is nobody's business. A post that came back from the record is `held`: the page will not send something
+// the reader did not just ask for, so it waits for a Send click.
+const queueWaiting = (c) => (((c || {}).queue) || []).some((q) => !q.held);
+const mid = () => `m${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+function queuePush(c, item, mode) {
+  (c.queue = c.queue || []).push({id: mid(), text: item.text, images: item.images || [],
+                                  files: item.files || [], time: Date.now(), mode});
+  chatStore.put(H.cleanChat(c));
+  if (c.id === chatId) renderChat();
+  renderSidebar();
+}
+function queueTake(c) {                              // the next message this chat will send by itself
+  const q = c.queue || [];
+  const i = q.findIndex((x) => !x.held);
+  if (i < 0) return null;
+  const [item] = q.splice(i, 1);
+  chatStore.put(H.cleanChat(c));
+  return item;
+}
+function queueDrop(c, id) {
+  c.queue = (c.queue || []).filter((x) => x.id !== id);
+  chatStore.put(H.cleanChat(c));
+}
 // What the mark should say for this chat: a phase for a running turn or waiting work, the unread dot, or
 // nothing. Extracted so a row can be updated in place - the mark is a real child node, not part of the row's
 // innerHTML string, because a node thrown away and made again starts its spin from 0deg, and clicking a
@@ -208,6 +231,10 @@ const dropToolOpenChat = (c) => ({...c, messages: dropToolOpen(c.messages)});
 async function openChats(fromScreen) {
   await chatStore.start();
   chats = (await chatStore.all()).map(dropToolOpenChat);   // a record is a chat: clean its messages, not itself
+  // PORT (fork): posts that came back from the record are HELD. Restoring a queue and firing it on the
+  // reader's behalf, minutes later, in a tab they just opened, is not what they asked for; the row shows a
+  // Send button for exactly that reason.
+  for (const c of chats) for (const q of (c.queue || [])) q.held = true;
   if (!chats.length) {
     const old = fromScreen ? messages : dropToolOpen(store.get("chat", []));
     if (old.length) {
