@@ -296,5 +296,11 @@
   "pill.loadingModel": "Carregando o modelo",
   "turn.lostServer": "o servidor parou de responder",
   "turn.serverGone": "O servidor sumiu",
-  "turn.serverGoneText": "{n} turno(s) terminaram: {why}. Envie de novo quando o servidor voltar."
+  "turn.serverGoneText": "{n} turno(s) terminaram: {why}. Envie de novo quando o servidor voltar.",
+  "mark.drafted": " (tem rascunho)",
+  "mark.gen": "respondendo",
+  "mark.queue": "esperando atrás de outro pedido",
+  "mark.read": "lendo o prompt",
+  "mark.unread": "resposta não lida",
+  "mark.wait": "esperando uma ferramenta"
 }

@@ -379,6 +379,31 @@ a.st-header__brand:hover { color: var(--st-accent-text); text-decoration: none; 
                     white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .chat-item:hover .chat-item__title { color: var(--st-ink); }
 .chat-item.on .chat-item__title { color: var(--st-ink); font-weight: var(--st-fw-bold); }
+/* PORT (fork, todo #chat-row-state-marks): the row's gutter mark. It sits absolutely in a 12px gutter so it
+   costs the chat's name no width at all, and it is a node of its own so a re-render can recolour it in place -
+   a node thrown away and made again restarts its spin, which is what made clicking a conversation flicker the
+   whole list. */
+.chat-item { position: relative; padding-left: 12px; }
+.chat-item__state { position: absolute; left: 4px; top: 50%; transform: translateY(-50%); width: 12px; height: 12px; }
+                                    /* 4px in, not a smaller ring: at left 0 the 12px ring touched the row's
+                                       10px corner radius and looked like it was leaving the highlighted row */
+.chat-item__state.new::before { content: ""; position: absolute; inset: 2px; border-radius: 50%; background: var(--st-info); }
+.chat-item__state.run::before { content: ""; position: absolute; inset: 0; border-radius: 50%;
+                                 border: 2px solid var(--st-line); border-top-color: var(--st-accent);
+                                 animation: st-spin 0.9s linear infinite; }
+/* one state, one colour, across the pill, the Monitor and the list (LESSONS.md). The queued mark takes the
+   colour the Monitor's "Queued" badge is drawn in (--st-warn-text), not the header pill's dot (--st-warn). */
+.chat-item__state.run { --spin: var(--st-accent); }
+.chat-item__state.run.read { --spin: var(--st-info); }
+.chat-item__state.run.wait { --spin: var(--st-ink-muted); }
+.chat-item__state.run.queue { --spin: var(--st-warn-text); }
+.chat-item__state.run::before { border-top-color: var(--spin); }
+@keyframes st-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) {        /* a static ring still reads as "in progress" */
+  .chat-item__state.run::before { animation: none; border-color: var(--spin); }
+}
+/* a draft is an asterisk on the name itself, in the row's own ink: colour means something else here */
+.chat-item__title.draft::before { content: "*"; margin-right: 3px; }
 .chat-item__actions { display: flex; gap: 2px; flex: none; opacity: 0; }          /* the buttons come up on hover or focus */
 .chat-item:hover .chat-item__actions, .chat-item:focus-within .chat-item__actions { opacity: 1; }
 .chat-item__actions .st-btn--icon { width: 30px; height: 30px; }

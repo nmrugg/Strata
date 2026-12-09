@@ -296,5 +296,11 @@
   "pill.loadingModel": "Das Modell wird geladen",
   "turn.lostServer": "der Server antwortet nicht mehr",
   "turn.serverGone": "Der Server ist nicht mehr erreichbar",
-  "turn.serverGoneText": "{n} Turn(s) endeten: {why}. Senden Sie erneut, sobald er zurück ist."
+  "turn.serverGoneText": "{n} Turn(s) endeten: {why}. Senden Sie erneut, sobald er zurück ist.",
+  "mark.drafted": " (hat Entwurf)",
+  "mark.gen": "antwortet",
+  "mark.queue": "wartet hinter einer anderen Anfrage",
+  "mark.read": "liest die Eingabe",
+  "mark.unread": "ungelesene Antwort",
+  "mark.wait": "wartet auf ein Werkzeug"
 }

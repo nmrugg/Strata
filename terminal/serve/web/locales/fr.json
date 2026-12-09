@@ -296,5 +296,11 @@
   "pill.loadingModel": "Chargement du modèle",
   "turn.lostServer": "le serveur ne répond plus",
   "turn.serverGone": "Le serveur a disparu",
-  "turn.serverGoneText": "{n} tour(s) terminé(s) : {why}. Renvoyez une fois le serveur de retour."
+  "turn.serverGoneText": "{n} tour(s) terminé(s) : {why}. Renvoyez une fois le serveur de retour.",
+  "mark.drafted": " (brouillon en cours)",
+  "mark.gen": "répond",
+  "mark.queue": "en attente derrière une autre demande",
+  "mark.read": "lit la consigne",
+  "mark.unread": "réponse non lue",
+  "mark.wait": "attend un outil"
 }

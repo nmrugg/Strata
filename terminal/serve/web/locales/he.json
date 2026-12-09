@@ -302,5 +302,11 @@
   "pill.loadingModel": "המודל נטען",
   "turn.lostServer": "השרת הפסיק לענות",
   "turn.serverGone": "השרת נעלם",
-  "turn.serverGoneText": "{n} תורים הסתיימו: {why}. שלח שוב אחרי שהשרת חוזר."
+  "turn.serverGoneText": "{n} תורים הסתיימו: {why}. שלח שוב אחרי שהשרת חוזר.",
+  "mark.drafted": " (יש טיוטה)",
+  "mark.gen": "עונה",
+  "mark.queue": "ממתין מאחורי בקשה אחרת",
+  "mark.read": "קורא את הבקשה",
+  "mark.unread": "תשובה שלא נקראה",
+  "mark.wait": "ממתין לכלי"
 }

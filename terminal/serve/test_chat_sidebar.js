@@ -1198,13 +1198,34 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
   assert.strictEqual(n.s.chats.length, 2, "and did not add a third row to it");
   done.push("drafts: the box keeps its text per chat and across a reload, and New chat reuses a blank chat");
 
-  // 32. RETIRED with the row's state marks (todo #chat-row-state-marks): the fork put a mark in the gutter of a
-  // chat row - a spinner for a turn answering there, a dot for a reply that landed while you were elsewhere, an
-  // asterisk for text you typed and never sent - and this case drove the asterisk. The owner adopted upstream's
-  // chats-ui.js, which draws a plain row (title, rename, delete), and the marks were listed as dropped rather
-  // than re-added. The behaviour underneath the asterisk is still covered: the draft itself, per chat and
-  // across a switch and a reload, is case 31 above, and serve/test_chat_sidebar.py pins the draft keys.
-
+  // 32. a conversation that still holds unsent text is marked in the list.  The stub does not parse the row's
+  // innerHTML, so what is checked is the markup the page generates for the row.
+  const mk = run({}, {"strata.history": "true", "strata.chatId": JSON.stringify("a")},
+                 {a: {id: "a", title: "chat a", time: Date.now(), messages: [msg("first")]},
+                  b: {id: "b", title: "chat b", time: Date.now(), messages: [msg("second")]}});
+  await wait();
+  const titleNode = (id) => {
+    const r = mk.s.el("sidebar-list").children.find((x) => x.dataset.id === id);
+    return (r.children || []).find((c) => (c.className || "").split(/\s+/).includes("chat-item__title")) || {};
+  };
+  const rowHtml = (id) => mk.s.el("sidebar-list").children.find((r) => r.dataset.id === id)._html || "";
+  assert.ok(!(titleNode("a").className || "").includes("draft"), "nothing marked yet");
+  mk.s.el("input").value = "typing in a";
+  mk.s.el("input")._l["input"]();
+  mk.s.openChat("b");
+  await wait();
+  assert.ok((titleNode("a").className || "").includes("draft"), "chat a is marked: it has unsent text");
+  assert.ok(!(titleNode("b").className || "").includes("draft"), "chat b is not");
+  assert.ok(String(titleNode("a").getAttribute("title") || "").includes("(has draft)"), "and the tooltip says why");
+  mk.s.openChat("a");
+  await wait();
+  assert.strictEqual(mk.s.el("input").value, "typing in a", "and opening it gives the text back");
+  mk.s.el("input").value = "";
+  mk.s.el("input")._l["input"]();
+  mk.s.openChat("b");
+  await wait();
+  assert.ok(!(titleNode("a").className || "").includes("draft"), "an emptied draft clears the marker");
+  done.push("chat list: a conversation with unsent text is marked with an asterisk");
   // 33. the final layout, after two tries at nesting: everything top level, in the order it happened.
   const gr = run({}, {});
   await wait();
@@ -1391,18 +1412,56 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
   assert.strictEqual(sw.records["B"].messages.length, 1, "chat B's record was never written to");
   done.push("switching chats mid-answer: the turn keeps its conversation and paints the rebuilt row");
 
-  // 39. RETIRED with the chat row's state marks (todo #chat-row-state-marks, #sidebar-spinner-states): the fork
-  // drew a mark in the gutter of each chat row - a spinner in the engine's phase while a turn answered there, a
-  // blue dot for a reply that landed while you were reading elsewhere, an asterisk for unsent text - and this
-  // case drove all three through a real stream. The owner adopted upstream's chats-ui.js, whose rows carry a
-  // title and two buttons and nothing else, and the marks were on the dropped list.
-  //
-  // Not silently: the machinery underneath the marks IS ported and covered, and this is where to look for it.
-  // A turn belongs to its own chat and paints into the right row whatever is on screen - case 37 above and
-  // serve/test_chat_sidebar.py test_a_turn_keeps_its_own_conversation_while_you_read_another. The header pill
-  // says what the engine is doing, including a running MCP call (case 41). What is lost is only the per-row
-  // signal, which is a UI decision, not a missing capability.
-
+  // 39. the row says what is happening in it: a spinner while a turn answers there, and a dot when a reply
+  // lands in a conversation you are not looking at.  One slot, one marker, priority run > new > draft.
+  const ctl39 = {step: null, flush: null}, q39 = [];
+  const read39 = () => new Promise((res) => {
+    ctl39.step = () => {
+      if (ctl39.flush) ctl39.flush();
+      res(q39.length ? {done: false, value: new TextEncoder().encode(q39.shift())} : {done: true});
+    };
+  });
+  const mk39 = run({fetch: async () => ({ok: true, body: {getReader: () => ({read: read39})}})},
+    {"strata.history": "true", "strata.chatId": JSON.stringify("A")},
+    {A: {id: "A", title: "chat A", time: Date.now(), messages: [msg("ask A")]},
+     B: {id: "B", title: "chat B", time: Date.now(), messages: [msg("ask B")]}});
+  await wait();
+  ctl39.flush = mk39.flush;
+  const stateOf = (id) => {
+    // the mark is a child node of its own now (todo #sidebar-spinner-states: a node that is remade restarts its
+    // spin), so it is read from the row's children rather than out of the row's innerHTML string
+    const row = mk39.s.el("sidebar-list").children.find((r) => r.dataset.id === id);
+    const mark = (row.children || []).find((c) => (c.className || "").split(/\s+/).includes("chat-item__state"));
+    return mark ? (mark.className || "").replace(/^chat-item__state\s*/, "").trim() : "";
+  };
+  assert.strictEqual(stateOf("A"), "", "nothing running, nothing unread: no gutter marker");
+  assert.ok(!mk39.s.el("sidebar-list").children.find((r) => r.dataset.id === "A").children
+              .some((c) => (c.className || "").split(/\s+/).includes("chat-item__state")),
+            "and no mark node at all when there is nothing to show");
+  const f39 = (o) => "data: " + JSON.stringify(o) + "\n\n";
+  q39.push(f39({choices: [{delta: {content: "half"}}]}), f39({choices: [{delta: {content: " the rest"}}]}));
+  mk39.s.el("input").value = "go";
+  const run39 = mk39.s.send();
+  await wait();
+  assert.strictEqual(stateOf("A"), "", "no spinner on the conversation you are already looking at");
+  assert.strictEqual(stateOf("B"), "", "and none on the other one either");
+  mk39.s.openChat("B"); await wait();
+  // the class carries the engine's phase now (todo #sidebar-spinner-states, pinned in case 108); with nothing
+  // but an idle engine under a running turn it is the plain green answer
+  assert.strictEqual(stateOf("A"), "run gen", "leaving it makes the spinner appear in A's gutter");
+  assert.strictEqual(stateOf("B"), "", "the conversation now on screen stays unmarked");
+  ctl39.step(); await wait();                          // "half" lands while B is on screen
+  ctl39.step(); await wait();                          // "the rest"
+  ctl39.step(); await wait();                          // the stream ends here
+  await run39;
+  assert.strictEqual(stateOf("A"), "new", "A gets the unread dot, not the spinner");
+  assert.strictEqual(stateOf("B"), "", "the conversation you were reading is not marked");
+  assert.strictEqual(mk39.s.chats.find((c) => c.id === "A").unread, true, "and it is on the chat record");
+  assert.strictEqual(mk39.records["A"].unread, true, "and saved with it, so a reload still knows");
+  mk39.s.openChat("A"); await wait();
+  assert.strictEqual(stateOf("A"), "", "opening it clears the mark");
+  assert.strictEqual(mk39.s.chats.find((c) => c.id === "A").unread, false, "on the object too");
+  done.push("chat list: a spinner for the conversation that is answering, a dot for one with a reply you have not read");
   // 40. a call being written shows the JSON arriving, instead of a static "(being written)" (todo #tool-args-stream).
   // The server sends the pieces only because the page asked (strata_mcp_args); here they are fed in as events.
   // Read off the bubble's markup, as in cases 22 and 33 - there is no part object holding the <pre> open.
@@ -1819,8 +1878,8 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
   //     MCP server from the page. The MCP card on this branch is upstream's, in the Monitor, with the
   //     fork's switches, chips, Undo and aliases on it - but no way to add a server without editing the
   //     run config by hand.
-  //  6. The gutter mark on a chat row (spinner in the engine's phase, unread dot, draft asterisk).
-  //     Dropped by the owner; the capabilities under it are ported and covered.
+  // (6 is ported: the gutter mark - a spinner carrying the engine's phase, the unread dot, the draft
+  //     asterisk - with rows reused so a spin survives a re-render. Cases 32, 39 and 108.)
   //  7. The prompt inspector: a card measuring this chat's own outgoing body against what the server counted.
   //  8. Incremental code-block growth (growCode / syncCode / hlSplit): a growing fence keeps its <pre>
   //     instead of being rebuilt. HANDOFF item 2; mitigated by highlighting a fence only once it closes.
@@ -2846,16 +2905,64 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
 
   // 107. RETIRED - see OPEN GAPS below: "one MCP state (upstream's design, adopted)" is not on this branch (page or server side).
 
-  // 108. RETIRED - see the OPEN GAPS block at the top of this run: this case pins
-  // "sidebar-spinner-states:", a page feature that is not on this branch.
-
-  // (case number kept) RETIRED - the fork's "a second message in this chat queues instead of being refused"
-  // composer, where Send is never disabled and setBusy keys off turns.length. Upstream's composer asks the
-  // reader what they want instead: the drawer's whileBusy control - wait (Send off until the answer is done,
-  // as it always was), queue (the message waits), or interject (the answer stops, the message goes). The
-  // queue inside one chat is upstream's and IS covered by the next case; what is not on this branch is the
-  // fork's default of always-enabled Send. A defaults/behaviour difference, so it stays a decision (gap 11).
-
+  // 108. sidebar-spinner-states: the gutter mark carries the engine's phase, in the colours the pill and the
+  // Monitor already use for those states, and a switch makes it show in the chat you are looking at too.
+  {
+    let liveState = "reading", release = null, reads = 0;
+    const enc = (s) => new TextEncoder().encode(s);
+    const sp = run({fetch: async (u) => {
+        if (u.startsWith("metrics")) return {ok: true, json: async () => ({lite: true, live: {state: liveState, queued: 0, tok_s: 12}})};
+        if (u === "health") return {ok: true, json: async () => ({model: "m", max_context: 4096, loaded: true})};
+        if (u === "v1/chat/completions") return {ok: true, body: {getReader: () => ({read: () => new Promise((res) => {
+          release = () => res(reads++ === 0 ? {value: enc('data: {"choices":[{"delta":{"content":"x"}}]}\n\n'), done: false}
+                                                   : {value: undefined, done: true}); })})}};
+        return {ok: true, json: async () => ({})};
+      }}, {"strata.chatId": JSON.stringify("ca")},
+      {ca: {id: "ca", title: "chat A", time: Date.now(),
+            messages: [{id: "m1", role: "user", text: "hi", time: Date.now()}]},
+       cb: {id: "cb", title: "chat B", time: Date.now(),
+            messages: [{id: "m2", role: "user", text: "yo", time: Date.now()}]}});
+    await wait();
+    sp.s.el("input").value = "another question";
+    sp.s.send();                                     // not awaited: the stream is held open below
+    await wait();
+    sp.s.openChat("cb");                             // look away: A's turn is now the gutter mark
+    await wait();
+    const rowHtml = (id) => {
+      const r = sp.s.el("sidebar-list").children.find((c) => c.dataset && c.dataset.id === id);
+      return (r && r._html) || "";
+    };
+    const phases = {reading: "run read", generating: "run gen", "running-tool": "run wait", queued: "run queue"};
+    const rowOf = (id) => sp.s.el("sidebar-list").children.find((c) => c.dataset && c.dataset.id === id);
+    const markOf = (row) => (row.children || []).find((c) => (c.className || "").includes("chat-item__state"));
+    sp.s.poll(); await wait();          // prime: the first poll after a chat switch may rebuild, and that is fine
+    let seen = rowOf("ca"), seenMark = markOf(seen);
+    for (const [state, want] of Object.entries(phases)) {
+      liveState = state;
+      sp.s.poll(); await wait();
+      const row = rowOf("ca"), mark = markOf(row);
+      assert.ok((mark && mark.className || "").includes(want) || rowHtml("ca").includes(`chat-item__state ${want}`),
+                `${state} -> ${want}: ${rowHtml("ca").slice(0, 150)}`);
+      assert.strictEqual(row, seen,
+        `${state}: a phase change recolours in place - rebuilding the row restarts the spin (owner, 2026-11-22)`);
+      if (seenMark && mark) assert.strictEqual(mark, seenMark, `${state}: and the mark itself is the same node`);
+      seen = row; seenMark = mark || seenMark;
+    }
+    const markTitle = () => { const m = markOf(rowOf("ca")); return m ? String(m.getAttribute("title") || "") : ""; };
+    assert.ok(/reading the prompt|answering|waiting on a tool|waiting behind another request/.test(markTitle()),
+              "the title says which phase it is, not just that something is happening: " + markTitle());
+    sp.s.openChat("ca"); await wait();               // back to the chat that owns the turn
+    assert.ok(!markOf(rowOf("ca")), "no mark on the chat you are already looking at, by default");
+    sp.s.el("spin-toggle").onclick();                // the switch: always show it
+    assert.ok((markOf(rowOf("ca")) || {}).className, "with the switch on, it shows there too");
+    const shownMark = markOf(rowOf("ca"));
+    sp.s.el("spin-toggle").onclick();
+    assert.ok(!markOf(rowOf("ca")), "and it goes away when the switch is off again");
+    assert.ok(shownMark, "the mark that appeared was a node, not part of the row's string");
+    if (release) release();
+    await wait(); await wait();
+    done.push("sidebar-spinner-states: the mark carries the phase - reading, answering, waiting on a tool, queued - and a switch shows it in the open chat");
+  }
   // 110. RETIRED - the fork's per-chat queue: a message sent while its chat is answering is kept ON THE CHAT
   // RECORD (so a reload does not eat it), drawn as a queued row, and fires on its own when the turn ahead ends.
   // Upstream parks ONE message in memory (`pending`, with the drawer's queue / interject choice) and nothing

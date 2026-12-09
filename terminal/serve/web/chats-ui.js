@@ -23,7 +23,90 @@ const node = (tag, cls, text) => {
 let listOn = false;                  // the saved-chats list is on
 let chats = [], chat = null, chatId = "";
 let sidebarQuery = "", sidebarOpen = true;
+// PORT (fork, todo #chat-row-state-marks): the list says which conversation is working, which one answered
+// while you were somewhere else, and which one holds text you typed and never sent. Off by default the mark
+// shows only in a chat you are NOT looking at - a spinner next to the question you are reading is noise - and
+// the drawer's "Chat spinner, always" switch makes it show everywhere.
+let showSpin = false;      // read from this browser in initChats: this file loads before app.js defines store
+function setSpinAlways(on) {
+  showSpin = !!on;
+  store.set("showspin", showSpin);
+  $("spin-toggle").setAttribute("aria-checked", String(showSpin));
+  renderSidebar();
+}
+
+// The gutter mark carries the engine's PHASE, in the colours the pill and the Monitor already use for those
+// states - one state, one colour, across all three (LESSONS.md).
+const PHASE_OF = {reading: "read", generating: "gen", "running-tool": "wait", queued: "queue"};
+// functions, not strings: this file loads before the page's tr() has a language to read
+const PHASE_TIP = {read: () => tr("mark.read", "reading the prompt"), gen: () => tr("mark.gen", "answering"),
+                   wait: () => tr("mark.wait", "waiting on a tool"),
+                   queue: () => tr("mark.queue", "waiting behind another request")};
+// Which of the page's turns the engine actually holds. The server says, through live.conv (from the
+// strata_conv each request carries): the FIFO is released between MCP rounds, so a second chat really can be
+// running while the first is in a tool call - and "the first one sent" painted a running chat amber for the
+// whole turn. An older server sends no conv: fall back to the FIFO order, which is right until a tool opens
+// the gap.
+const atEngine = (t) => {
+  const c = (lastMetrics && lastMetrics.live && lastMetrics.live.conv) || null;
+  return c ? c === t.chatId : turns[0] === t;
+};
+function turnPhase() {
+  const live = (lastMetrics && lastMetrics.live) || null;
+  if (!live) return "gen";                       // nothing polled yet: the plain green spinner, as it was
+  const ph = PHASE_OF[live.state];
+  if (ph) return ph;
+  // the engine says idle under us. That is amber only when something really is queued: between the rounds of
+  // one MCP turn the engine also reports idle, and calling that "queued" would be a lie.
+  return live.queued > 0 ? "queue" : "gen";
+}
+const queueWaiting = (c) => false;      // the per-chat queue (gap 10) is not on the branch yet; the mark's
+                                        // other two states are, and this keeps one place to hang it on
+// What the mark should say for this chat: a phase for a running turn or waiting work, the unread dot, or
+// nothing. Extracted so a row can be updated in place - the mark is a real child node, not part of the row's
+// innerHTML string, because a node thrown away and made again starts its spin from 0deg, and clicking a
+// conversation was recreating every mark on the list (the owner, 2026-11-22).
+function markFor(c) {
+  const own = turnIn(c.id);
+  const waiting = !own && queueWaiting(c);
+  const running = (own || waiting) && (c.id !== chatId || showSpin);
+  const phase = running ? (own ? (atEngine(own) ? turnPhase() : "queue") : "queue") : "";
+  if (phase) return {cls: `run ${phase}`, tip: PHASE_TIP[phase]()};
+  if (c.unread) return {cls: "new", tip: tr("mark.unread", "unread reply")};
+  return {cls: "", tip: ""};
+}
+function paintMark(row, c) {
+  const want = markFor(c);
+  const kids = row.children ? [...row.children] : [];
+  const mark = kids.find((x) => (x.className || "").split(/\s+/).includes("chat-item__state"));
+  if (!want.cls) { if (mark) mark.remove(); return; }
+  if (!mark) {
+    const n = node("span", `chat-item__state ${want.cls}`);
+    n.setAttribute("title", want.tip);
+    n.setAttribute("aria-hidden", "true");
+    row.appendChild(n);
+    return;
+  }
+  mark.className = `chat-item__state ${want.cls}`;   // the same node: the spin does not restart
+  mark.setAttribute("title", want.tip);
+}
+// the row's own parts, updated rather than rebuilt: the mark in place, the draft asterisk on the title, and a
+// tooltip that says what the mark means in words.
+function paintRow(row, c) {
+  const t = H.chatTitle(c, untitled());
+  const drafted = !!String(store.get(draftKeyOf(c.id, !c.messages.length), "")).trim();
+  row.className = `chat-item${c.id === chatId ? " on" : ""}`;
+  const btn = (row.children ? [...row.children] : []).find((x) => (x.className || "").split(/\s+/).includes("chat-item__title"));
+  if (btn) {
+    btn.className = `chat-item__title${drafted ? " draft" : ""}`;
+    btn.textContent = t;
+    const want = markFor(c);
+    btn.setAttribute("title", `${t}${want.tip ? ` (${want.tip})` : ""}${drafted ? tr("mark.drafted", " (has draft)") : ""}`);
+  }
+  paintMark(row, c);
+}
 let undoState = null;                // one change, in memory until a new question, another chat or a reload
+let renaming = false;                // a rename field is open: nothing may redraw the list under the caret
 let panel = null;                    // the open "Rewind to here" panel or answer editor: {kind, index, el}
 const chatStore = StrataChatStore.createChatStore({
   onProblem(kind) {
@@ -162,14 +245,27 @@ function groupName(key) {
           month: tr("group.month", "Previous 30 days"), older: tr("group.older", "Older")}[key];
 }
 function chatItem(c) {
-  const t = H.chatTitle(c, untitled());
+  // PORT (fork): every part of the row is a node of its own, not one innerHTML string. The list reuses rows
+  // between renders so a mark's spin survives a re-render - a string would have to be thrown away and
+  // re-parsed to change anything, and clicking a conversation restarted every spinner on the list.
   const row = node("div", `chat-item${c.id === chatId ? " on" : ""}`);
   row.dataset.id = c.id;
-  row.innerHTML = `<button class="chat-item__title" data-open-chat title="${esc(t)}">${esc(t)}</button>` +
-    `<span class="chat-item__actions">` +
-    `<button class="st-btn st-btn--icon" data-rename aria-label="${esc(tr("sidebar.rename", "Rename this chat"))}" title="${esc(tr("sidebar.renameShort", "Rename"))}">${icon("edit")}</button>` +
-    `<button class="st-btn st-btn--icon" data-delete aria-label="${esc(tr("sidebar.delete", "Delete this chat"))}" title="${esc(tr("sidebar.deleteShort", "Delete"))}">${icon("trash")}</button>` +
-    `</span>`;
+  const btn = node("button", "chat-item__title");
+  btn.setAttribute("data-open-chat", "");
+  const acts = node("span", "chat-item__actions");
+  const ren = node("button", "st-btn st-btn--icon");
+  ren.setAttribute("data-rename", "");
+  ren.setAttribute("aria-label", tr("sidebar.rename", "Rename this chat"));
+  ren.setAttribute("title", tr("sidebar.renameShort", "Rename"));
+  ren.innerHTML = icon("edit");
+  const del = node("button", "st-btn st-btn--icon");
+  del.setAttribute("data-delete", "");
+  del.setAttribute("aria-label", tr("sidebar.delete", "Delete this chat"));
+  del.setAttribute("title", tr("sidebar.deleteShort", "Delete"));
+  del.innerHTML = icon("trash");
+  acts.append(ren, del);
+  row.append(btn, acts);
+  paintRow(row, c);                                   // title, tooltip, draft asterisk and the mark
   return row;
 }
 function renderSidebar() {
@@ -177,22 +273,35 @@ function renderSidebar() {
   // the search reads every chat's message text, so the whole store is in memory after the first load
   const list = H.filterChats(chats, sidebarQuery, untitled());
   const box = $("sidebar-list");
-  box.innerHTML = "";
-  if (!list.length) {
-    box.appendChild(node("p", "muted small sidebar-empty", sidebarQuery.trim() ? tr("sidebar.noMatch", "No chat matches") : tr("sidebar.none", "No chats yet")));
+  // the plan of nodes this render wants: a group heading when the bucket changes, then its rows
+  const plan = [];
+  let group = "";
+  for (const c of list) {
+    const g = H.groupKey(c.time);
+    if (g !== group) { group = g; plan.push({head: groupName(g)}); }
+    plan.push({chat: c});
+  }
+  const kids = box.children;
+  // a row is reusable only while it is still the shape chatItem made: renameChat swaps the title button for a
+  // field, and that row has to be built again (the rename must show, not linger as a field)
+  const hasTitle = (r) => (r.children ? [...r.children] : []).some((x) => (x.className || "").split(/\s+/).includes("chat-item__title"));
+  const sameShape = plan.length === kids.length && plan.every((p, i) =>
+    p.head ? (kids[i].textContent || "") === p.head
+           : (kids[i].dataset || {}).id === p.chat.id && hasTitle(kids[i]));
+  if (sameShape) {                                    // same rows in the same places: update, do not remake
+    plan.forEach((p, i) => { if (p.chat) paintRow(kids[i], p.chat); });
   } else {
-    let group = "";
-    for (const c of list) {
-      const g = H.groupKey(c.time);
-      if (g !== group) { group = g; box.appendChild(node("p", "sidebar-group", groupName(g))); }
-      box.appendChild(chatItem(c));
-    }
+    box.innerHTML = "";
+    if (!plan.length) box.appendChild(node("p", "muted small sidebar-empty", sidebarQuery.trim() ? tr("sidebar.noMatch", "No chat matches") : tr("sidebar.none", "No chats yet")));
+    else for (const p of plan)
+      box.appendChild(p.head ? node("p", "sidebar-group", p.head) : chatItem(p.chat));
   }
   $("sidebar-foot").textContent = tr("sidebar.foot", {one: "{n} chat · kept in this browser", other: "{n} chats · kept in this browser"}, {n: chats.length});
 }
 
 function showChat(c) {
   clearUndo();
+  c.unread = false;           // PORT (fork): opening it is how a reply stops being unread
   if (c.id !== chatId) saveDraft();      // PORT (fork, #per-chat-drafts): what you typed belongs to the chat you are leaving
   chat = c; chatId = c.id; messages = c.messages;
   store.set("chatId", chatId);
@@ -271,6 +380,7 @@ function deleteChat(c) {
 }
 // rename: the row turns into a field; Enter or a click outside keeps the name, Escape gives it up
 function renameChat(row, c) {
+  renaming = true;                       // PORT (fork): the poll must not redraw the list mid-rename
   const title = row.querySelector(".chat-item__title");
   const input = node("input", "st-input chat-item__input");
   input.value = H.chatTitle(c, untitled());
@@ -281,6 +391,7 @@ function renameChat(row, c) {
   const finish = (keep) => {
     if (done) return;
     done = true;
+    renaming = false;
     if (keep) { c.title = input.value.trim(); chatStore.put(H.cleanChat(c)); }
     renderSidebar();
   };
@@ -589,5 +700,8 @@ function initChats() {
     openChat(c.id);
   });
   // a narrow screen starts with the list closed so the chat has room
+  showSpin = store.get("showspin", false) === true;
+  $("spin-toggle").onclick = () => setSpinAlways(!showSpin);
+  $("spin-toggle").setAttribute("aria-checked", String(showSpin));
   setSidebar(store.get("sidebar", true) && !matchMedia("(max-width: 760px)").matches, false);
 }

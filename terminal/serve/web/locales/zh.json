@@ -290,5 +290,11 @@
   "pill.loadingModel": "正在加载模型",
   "turn.lostServer": "服务器停止响应",
   "turn.serverGone": "服务器已断开",
-  "turn.serverGoneText": "{n} 个回合已结束：{why}。服务器恢复后请重新发送。"
+  "turn.serverGoneText": "{n} 个回合已结束：{why}。服务器恢复后请重新发送。",
+  "mark.drafted": "（有草稿）",
+  "mark.gen": "正在回答",
+  "mark.queue": "在另一个请求后面排队",
+  "mark.read": "正在读取提示",
+  "mark.unread": "未读回复",
+  "mark.wait": "等待工具"
 }

@@ -290,5 +290,11 @@
   "pill.loadingModel": "モデルを読み込み中",
   "turn.lostServer": "サーバーが応答を停止しました",
   "turn.serverGone": "サーバーが切断されました",
-  "turn.serverGoneText": "{n} ターンが終了しました: {why}。サーバーが復帰後に再送してください。"
+  "turn.serverGoneText": "{n} ターンが終了しました: {why}。サーバーが復帰後に再送してください。",
+  "mark.drafted": "（下書きあり）",
+  "mark.gen": "回答中",
+  "mark.queue": "他のリクエストの後ろで待機中",
+  "mark.read": "プロンプトを読み込み中",
+  "mark.unread": "未読の回答",
+  "mark.wait": "ツールを待機中"
 }

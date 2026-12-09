@@ -340,6 +340,7 @@ async function poll() {
       // into the last full answer so switching to the Monitor paints at once rather than a poll later
       if (m.lite) { lastMetrics = {...(lastMetrics || {}), ...m}; renderLite(m); }
       else { lastMetrics = m; render(m); }
+      refreshSpinners();                             // the chat list's mark follows the engine's phase
       schedulePoll(pollDelay(m));
       if (tab === "monitor" && ++mcpTick % 10 === 0) loadMcp();   // server states change rarely: every 10 s
       return;
@@ -1871,6 +1872,20 @@ function readerHasSelection(el) {
   const sel = window.getSelection();
   return !!(sel && !sel.isCollapsed && sel.anchorNode && el.contains(sel.anchorNode));
 }
+// PORT (fork, todo #chat-row-state-marks): the marks follow the engine's phase, which arrives on the poll.
+// Repainting the list every second would be wasted work - rows are reused, so nothing restarts - so repaint
+// only when something a mark shows has actually changed.
+let markSig = "";
+function refreshSpinners() {
+  if (!listOn) return;                     // the list is off: there is nothing to mark
+  if (renaming) return;                    // a rename field is open: do not redraw the list under the caret
+  const live = (lastMetrics && lastMetrics.live) || {};
+  const sig = `${live.state || ""}|${live.conv || ""}|${turns.map((t) => t.chatId).join(",")}|` +
+              `${chats.map((c) => (c.unread ? "u" : "")).join(",")}|${showSpin}|${chatId}`;
+  if (sig === markSig) return;
+  markSig = sig;
+  renderSidebar();
+}
 function turnFailed(m) { return !!m.error; }
 // The reader scrolled inside this box, so the box is theirs for the rest of the turn: record it on the
 // message, keyed the same way a click records it (m._thinkOpen by round, t.open by call). Both are stripped
@@ -2213,6 +2228,8 @@ function warnOnLeave(e) {
 }
 function setBusy(on) {
   $("stop-btn").hidden = !on;
+  renderSidebar();          // PORT (fork): the list shows which conversations are answering, so it follows
+                           //                       turn start and end, not only the poll
   $("send-btn").disabled = (on && !parksWhileBusy()) || !!panel;
   $("input").disabled = !!panel;
   $("composer-hint").textContent = panel ? tr("composer.finishOpen", "Save or cancel what is open above to continue")
@@ -2525,6 +2542,10 @@ async function generateReply(opts = {}) {
   if (frame) cancelAnimationFrame(frame);
   const fin = rowOf(m, turn.chat);
   if (fin) updateAssistant(fin, m, false);
+  // PORT (fork, todo #chat-state-marker): a reply that landed in a conversation you are NOT looking at is
+  // worth a mark, and it rides on the record so a reload still knows. Set before setBusy(), which is what
+  // redraws the list.
+  if (turn.chat && turn.chatId !== chatId) turn.chat.unread = true;
   saveChat(turn.chat, false);                  // the chat the TURN belongs to, not whichever is on screen;
   //                                     the turn does not move it in the list - sending did that
   // PORT (fork): the cost note under the MCP switches is a promise about THIS conversation's next message, and

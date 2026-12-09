@@ -290,5 +290,11 @@
   "pill.loadingModel": "모델 불러오는 중",
   "turn.lostServer": "서버가 응답을 멈췄습니다",
   "turn.serverGone": "서버가 사라졌습니다",
-  "turn.serverGoneText": "{n}개 턴이 끝났습니다: {why}. 서버가 돌아온 뒤 다시 보내세요."
+  "turn.serverGoneText": "{n}개 턴이 끝났습니다: {why}. 서버가 돌아온 뒤 다시 보내세요.",
+  "mark.drafted": " (초안 있음)",
+  "mark.gen": "답변 중",
+  "mark.queue": "다른 요청 뒤에서 대기 중",
+  "mark.read": "프롬프트 읽는 중",
+  "mark.unread": "안 읽은 답변",
+  "mark.wait": "도구 대기 중"
 }

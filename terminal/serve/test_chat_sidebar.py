@@ -75,23 +75,50 @@ class ChatSidebar(unittest.TestCase):
 
 
     def test_a_chat_row_marks_what_is_happening_in_it(self):
-        """DROPPED FEATURE, RETIRED (owner's decision, HANDOFF item 1). The fork put a mark in the gutter of
-        every chat row - a spinner carrying the engine's phase while a turn answered there, a blue dot for a
-        reply that landed while you were reading elsewhere, an asterisk for text you typed and never sent - and
-        this test pinned the CSS and the wiring for all three. Upstream's chats-ui.js draws a plain row (title,
-        rename, delete); the owner adopted it, and the marks were on the dropped list rather than re-added.
-
-        Not silently: the capability underneath the marks IS on the branch and IS covered. A turn belongs to its
-        own chat and paints into the right row whatever is on screen - test_a_turn_keeps_its_own_conversation_
-        while_you_read_another here, and cases 37 and 119 of test_chat_sidebar.js. The header pill and the
-        Monitor's state card say what the engine is doing, including a running MCP call (case 41). What is gone
-        is the per-row signal, a UI choice, and the popover it hung from (gap 4 in the harness).
-        """
+        # one state slot per row, before the name: run (a turn answering there now), new (a reply that landed
+        # while you were elsewhere), draft (text you typed and never sent). One at a time, that priority.
         css = (Path(__file__).parent / "web" / "app.css").read_text(encoding="utf-8")
-        self.assertIn("function chatItem(c)", self.ui)          # the row is built in one place
-        for gone in ("chat-item__state", "chat-item__title.draft", "paintMark", "markFor", "refreshSpinners"):
-            self.assertNotIn(gone, css)
-            self.assertNotIn(gone, self.page)
+        draft_rule = re.search(r"\.chat-item__title\.draft::before \{([^}]*)\}", css).group(1)
+        self.assertIn('content: "*"', draft_rule)
+        self.assertNotIn("color", draft_rule)             # the row's own ink; colour means something else here
+        # run/new live in a 12px gutter on the row, absolutely placed: they cost no title width on any row
+        self.assertIn("position: relative; padding-left: 12px;", css)
+        self.assertIn(".chat-item__state { position: absolute; left: 4px;", css)
+        # 4px in rather than a smaller ring: at left 0 the 12px ring touched the row's 10px corner radius and
+        # looked like it was leaving the highlighted row; one more pixel of clearance reads better (the owner,
+        # 2026-11-22). Size unchanged.
+        self.assertIn(".chat-item__state.run::before { content: \"\"; position: absolute; inset: 0;", css)
+        self.assertIn(".chat-item__state.run::before", css)
+        # the slot is only emitted when there is a marker, so an ordinary row keeps its full title width; and it
+        # is a node of its own, because a node thrown away and made again restarts its spin
+        self.assertIn("paintRow(row, c);", self.body("chatItem"))
+        self.assertIn('node("span", `chat-item__state ${want.cls}`)', self.body("paintMark"))
+        self.assertIn("mark.className =", self.body("paintMark"))          # recoloured in place, not remade
+        self.assertIn("const sameShape = plan.length === kids.length", self.body("renderSidebar", self.ui))
+        self.assertNotIn("margin-left: 8px", css)                     # no fixed left slot costing every row width
+        self.assertIn("animation: st-spin 0.9s linear infinite", css)     # happening now: accent, spinning
+        self.assertIn(".chat-item__state.new::before", css)
+        self.assertIn("background: var(--st-info)", css)                  # happened: blue, go read it
+        item = self.body("chatItem")
+        # the gutter mark carries the engine's phase, in the colours the pill and the Monitor already use
+        # (todo #sidebar-spinner-states); the behaviour itself is driven in the node harness, case 108
+        self.assertIn("(own || waiting) && (c.id !== chatId || showSpin)", self.body("markFor"))   # a turn, or a queue waiting
+        # PHASE_TIP holds functions, not strings: chats-ui.js loads before i18n has a language to read, so a
+        # module-level tr() call would run too early (the fork's were plain English, which is why these six
+        # tooltips were never translated)
+        self.assertIn('return {cls: `run ${phase}`, tip: PHASE_TIP[phase]()};', self.body("markFor"))
+        for phase, colour in (("read", "--st-info"), ("wait", "--st-ink-muted"),
+                              ("queue", "--st-warn-text")):     # the badge's colour, not the pill's
+            self.assertIn(f".chat-item__state.run.{phase} {{ --spin: var({colour}); }}", css)
+        # every phase spins, including queued - only reduced motion stops it (the owner, 2026-11-22)
+        self.assertNotIn(".chat-item__state.run.queue::before { animation: none", css)
+        self.assertIn("@media (prefers-reduced-motion: reduce)", css)     # the spinner does not have to spin
+        self.assertIn("refreshSpinners();", self.body("poll"))            # the mark follows the phase, per poll
+        self.assertIn("if (renaming) return;", self.body("refreshSpinners"))   # and never over a rename
+        self.assertIn('$("spin-toggle").onclick', self.ui)   # the always-show switch (wired with the rail's others)
+        self.assertIn("renderSidebar();", self.body("setBusy"))          # the list follows turn start/end
+        self.assertIn("turn.chat.unread = true;", self.body("generateReply"))   # upstream's name for the turn
+        self.assertIn("c.unread = false;", self.body("showChat", self.ui))
 
     def test_a_long_code_line_cannot_push_the_page_wide(self):
         # a bubble is a flex item sized to its content, so one long line in a <pre> made a user's post wider than
