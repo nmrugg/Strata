@@ -280,5 +280,8 @@
   "mcp.off": "Désactivé",
   "mcp.offNote": "désactivé dans la configuration ; ses outils ne sont pas listés tant qu'il ne redémarre pas",
   "mcp.undoTitle": "Tout remettre comme c'était à l'ouverture.",
-  "mcp.useServer": "Utiliser le serveur MCP {name}"
+  "mcp.useServer": "Utiliser le serveur MCP {name}",
+  "mcp.aliasNone": "aucun",
+  "mcp.aliasDead": "il n'y a pas d'outil nommé {tool} à atteindre",
+  "mcp.aliasesSaved": "Alias enregistrés"
 }

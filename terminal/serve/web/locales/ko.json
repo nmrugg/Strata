@@ -274,5 +274,8 @@
   "mcp.off": "끄기",
   "mcp.offNote": "설정에서 꺼져 있습니다. 다시 시작할 때까지 도구가 표시되지 않습니다",
   "mcp.undoTitle": "이것을 열었을 때의 상태로 되돌립니다.",
-  "mcp.useServer": "MCP 서버 {name} 사용"
+  "mcp.useServer": "MCP 서버 {name} 사용",
+  "mcp.aliasNone": "없음",
+  "mcp.aliasDead": "{tool}이라는 이름의 도구가 없습니다",
+  "mcp.aliasesSaved": "별칭 저장됨"
 }

@@ -280,5 +280,8 @@
   "mcp.off": "Desligado",
   "mcp.offNote": "desligado na configuração; suas ferramentas não são listadas até que ele reinicie",
   "mcp.undoTitle": "Restaura tudo como estava quando isto foi aberto.",
-  "mcp.useServer": "Usar o servidor MCP {name}"
+  "mcp.useServer": "Usar o servidor MCP {name}",
+  "mcp.aliasNone": "nenhum",
+  "mcp.aliasDead": "não existe ferramenta chamada {tool} para alcançar",
+  "mcp.aliasesSaved": "Apelidos salvos"
 }

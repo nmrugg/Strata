@@ -274,5 +274,8 @@
   "mcp.off": "关闭",
   "mcp.offNote": "在配置中已关闭；在其重新启动之前不会列出其工具",
   "mcp.undoTitle": "恢复到你打开这里时的状态。",
-  "mcp.useServer": "使用 MCP 服务器 {name}"
+  "mcp.useServer": "使用 MCP 服务器 {name}",
+  "mcp.aliasNone": "无",
+  "mcp.aliasDead": "不存在名为 {tool} 的工具可到达",
+  "mcp.aliasesSaved": "别名已保存"
 }

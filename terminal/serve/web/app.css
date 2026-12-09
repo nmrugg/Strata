@@ -192,6 +192,18 @@ main { flex: 1; min-height: 0; display: flex; }
 .mcp-tool { cursor: pointer; }
 .mcp-tool.off { opacity: .55; text-decoration: line-through; }
 .mcp-note { margin: 0; }
+/* PORT (fork, todo #mcp-tool-alias): a tool name is code, so the box and its rows use the page's monospace. */
+.mcp-alias { display: flex; flex-direction: column; gap: var(--st-s-2); padding-top: var(--st-s-3);
+             border-top: 1px solid var(--st-line-soft); }
+.mcp-alias .req-head { display: flex; align-items: baseline; gap: var(--st-s-2); }
+.mcp-alias p { margin: 0; }
+.mcp-alias code { font: 400 12px var(--st-font-mono); }
+.mcp-alias textarea.st-input { height: auto; min-height: 6em; padding: 10px 14px; line-height: 1.5;
+                                resize: vertical; font-family: var(--st-font-mono); font-size: var(--st-fs-sm); }
+.mcp-alias__list { display: flex; flex-wrap: wrap; gap: 6px; }
+.mcp-alias__row { font: 400 12px/1.6 var(--st-font-mono); padding: 2px 8px; border-radius: 999px;
+                  border: 1px solid var(--st-line-soft); }
+.mcp-alias__row.dead { opacity: .55; text-decoration: line-through; }
 .mcp-server__tools .chip { height: 26px; padding: 0 10px; font-family: var(--st-font-mono); }
 .mcp-note { margin: 0; }
 

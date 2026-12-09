@@ -286,5 +286,8 @@
   "mcp.off": "כבוי",
   "mcp.offNote": "כבוי בתצורה; הכלים שלו לא יופיעו עד שהוא יתחיל מחדש",
   "mcp.undoTitle": "החזר את הכל למצב שהיה כשנפתח זה.",
-  "mcp.useServer": "השתמש בשרת MCP {name}"
+  "mcp.useServer": "השתמש בשרת MCP {name}",
+  "mcp.aliasNone": "אף אחד",
+  "mcp.aliasDead": "אין כלי בשם {tool} להגיע אליו",
+  "mcp.aliasesSaved": "הכינויים נשמרו"
 }

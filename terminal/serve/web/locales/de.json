@@ -280,5 +280,8 @@
   "mcp.off": "Aus",
   "mcp.offNote": "in der Konfiguration aus; seine Werkzeuge werden erst aufgelistet, wenn er wieder startet",
   "mcp.undoTitle": "Alles zuruecksetzen, wie es war, als du das geoeffnet hast.",
-  "mcp.useServer": "Den MCP-Server {name} verwenden"
+  "mcp.useServer": "Den MCP-Server {name} verwenden",
+  "mcp.aliasNone": "keine",
+  "mcp.aliasDead": "es gibt kein Werkzeug namens {tool}, das erreicht würde",
+  "mcp.aliasesSaved": "Aliase gespeichert"
 }

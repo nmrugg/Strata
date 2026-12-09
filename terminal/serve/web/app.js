@@ -962,6 +962,58 @@ function mcpListClick(e) {
   }
 }
 
+// The tool-name aliases (todo #mcp-tool-alias). A tool name is code, so the box and its rows use the page's
+// monospace treatment. One pair per line, "the name the model writes = the tool it reaches".
+const ALIAS_LINE = /^([^=]+)=(.*)$/;
+function aliasPairs(text) {
+  const out = {};
+  for (const line of String(text || "").split("\n")) {
+    const m = ALIAS_LINE.exec(line);
+    if (!m) continue;
+    const a = m[1].trim(), t = m[2].trim();
+    if (a && t) out[a] = t;
+  }
+  return out;
+}
+const aliasText = (map) => Object.entries(map || {}).sort().map(([a, t]) => `${a} = ${t}`).join("\n");
+const liveToolNames = () => mcpServers().filter((s) => !s.off).flatMap((s) => s.chips.filter((c) => c.enabled).map((c) => c.name));
+function renderMcpAliases() {
+  const box = $("mcp-alias-box");
+  const saved = aliasText(mcpInfo.configured_aliases || {});
+  // the file's pairs fill the box only while nobody is typing in it, so a poll cannot eat a half-written line
+  if (!box._edited && box.value !== saved) box.value = saved;
+  // the last thing known to be saved. Seeded from the FILE, not from the box: a box that already holds a
+  // half-typed line when this view first paints must still offer Save, not read as "already saved".
+  if (box._was === undefined) box._was = saved;
+  const pairs = aliasPairs(box.value);
+  const names = Object.keys(pairs);
+  // A pair is dead when the name on the right is not a tool the model can call - saved or not, because saving
+  // it would create a pair that never fires. Judging the box rather than the file is what stops a retargeted
+  // pair reading as broken until you press Save. A good pair gets no tooltip: it already reads
+  // `the name -> the tool`, and its server is the card it sits under.
+  const on = new Set(liveToolNames());
+  const dead = names.filter((a) => !on.has(pairs[a]));
+  $("mcp-alias-sum").textContent = names.length
+    ? `${fmt(names.length)} pair${names.length === 1 ? "" : "s"}` +
+      `${dead.length ? ` · ${fmt(dead.length)} with no tool behind it` : ""}`
+    : tr("mcp.aliasNone", "none");
+  $("mcp-alias-list").innerHTML = names.map((a) => {
+    const bad = dead.includes(a);
+    return `<span class="mcp-alias__row${bad ? " dead" : ""}"` +
+           `${bad ? ` title="${esc(tr("mcp.aliasDead", "there is no tool named {tool} to reach", {tool: pairs[a]}))}"` : ""}>` +
+           `${esc(a)} → ${esc(pairs[a])}</span>`;
+  }).join("");
+  $("mcp-alias-save").disabled = aliasText(pairs) === box._was;
+}
+async function mcpAliasSave() {
+  const box = $("mcp-alias-box");
+  const b = await mcpWrite({mcp_aliases: aliasPairs(box.value)}, tr("mcp.aliasesSaved", "Aliases saved"));
+  if (!b) return;                       // a 400 keeps the box and the button as they were, so the line that was
+  box._edited = false;                  // refused can be fixed and saved again
+  box._was = undefined;                 // re-seed from what the server now says, which is what was written
+  renderMcpAliases();
+}
+
 function renderMcp() {
   const list = mcpServers();
   $("mcp-card").hidden = !list.length;
@@ -971,7 +1023,10 @@ function renderMcp() {
   $("mcp-row-sub").textContent = mcpInfo.tools ? `${fmt(mcpInfo.tools)} tools from ${ready.map((s) => s.name).join(", ")}; the model calls them when it decides to`
                                                : tr("mcp.noneYet", "no server is connected yet");
   $("mcp-list").innerHTML = list.map(mcpCardHtml).join("") + mcpUndoRow();
+  renderMcpAliases();
 }
+$("mcp-alias-box").addEventListener("input", () => { $("mcp-alias-box")._edited = true; renderMcpAliases(); });
+$("mcp-alias-save").onclick = mcpAliasSave;
 
 // ------------------------------------------------------------------ Model settings (GET / POST /config, #564)
 // A few documented keys of the run config (strata-<model>.json), for every client, from the next start on.  The

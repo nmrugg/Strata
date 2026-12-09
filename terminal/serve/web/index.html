@@ -208,6 +208,17 @@
         <div class="mcp-list" id="mcp-list"></div>
         <p class="muted small mcp-note">Their tools run on this PC with your rights, when the model decides to call them
           (in this page's chat only; switch it off in Sampling).</p>
+        <div class="mcp-alias" id="mcp-alias">
+          <div class="req-head"><span class="card-title">Tool name aliases</span>
+            <span class="muted small" id="mcp-alias-sum"></span></div>
+          <p class="muted small">One per line: <code>a name the model writes = the tool it means</code>. Used only
+            when that name matches no tool, so it can never hide one.</p>
+          <textarea class="st-input" id="mcp-alias-box" rows="4" spellcheck="false"
+            aria-label="Tool name aliases, one per line"
+            placeholder="easyMCP__fs_run_cmd = easyCMP__run_cmd"></textarea>
+          <div class="mcp-alias__list" id="mcp-alias-list"></div>
+          <div class="cfg-actions"><button class="st-btn st-btn--primary" id="mcp-alias-save" type="button">Save</button></div>
+        </div>
       </div>
     </div>
   </section>

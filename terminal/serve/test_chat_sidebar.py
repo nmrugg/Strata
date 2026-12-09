@@ -542,8 +542,14 @@ console.log(JSON.stringify(bad));
         self.assertIn("when that name matches no tool, so it can never hide one.", self.html)
         self.assertIn("a name the model writes = the tool it means", self.html)
         self.assertIn("with no tool behind it", self.js)
-        # nothing is written as you type: the field listeners repaint the preview of the command line only
-        self.assertIn('.forEach((el) => el.addEventListener("input", paint));', self.js)
+        # nothing is written as you type: the field listeners repaint the preview of the command line only.
+        # PORTED to upstream's wiring (one listener on the box rather than the fork's shared forEach over text
+        # fields), so the property is asserted rather than the spelling: typing repaints, and never posts.
+        self.assertIn('$("mcp-alias-box").addEventListener("input"', self.js)
+        box_wire = re.search(r'\$\("mcp-alias-box"\)\.addEventListener\("input", \(\) => \{[^}]*\}\);', self.js).group(0)
+        self.assertIn("renderMcpAliases()", box_wire)
+        self.assertNotIn("mcpWrite", box_wire)
+        self.assertNotIn("mcpPost", box_wire)
         self.assertIn("runs.textContent = mcpRunsText(read());", self.js)
         # a server entry is a command line that runs here, so the form says so before it writes, and the delete
         # confirm is a modal naming that command (SECURITY.md)

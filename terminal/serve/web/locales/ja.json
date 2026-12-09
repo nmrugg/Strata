@@ -274,5 +274,8 @@
   "mcp.off": "オフ",
   "mcp.offNote": "設定で無効化されています。再起動するまでツールは表示されません",
   "mcp.undoTitle": "これを開いた時の状態に戻します。",
-  "mcp.useServer": "MCP サーバー {name} を使用"
+  "mcp.useServer": "MCP サーバー {name} を使用",
+  "mcp.aliasNone": "なし",
+  "mcp.aliasDead": "{tool} という名前のツールは存在しません",
+  "mcp.aliasesSaved": "エイリアスを保存しました"
 }
