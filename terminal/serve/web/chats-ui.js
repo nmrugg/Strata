@@ -78,8 +78,12 @@ function setSidebarW(w, save) {
 // turn, not part of the conversation. Upstream keeps it on the tool record, so one tap pins a call open
 // through every reload after it - and a chat full of expanded calls is unreadable. Stripped where records
 // arrive from the store, so an old record that already carries it is cleaned on the way in.
+// It strips MESSAGES: a chat record is {id, title, time, messages}, so the caller reaches into each chat
+// before handing its list over. Passing the chat list itself matched nothing at all and the flag survived -
+// which is what serve/test_chat_sidebar.js case 49 caught, a stored open:true still pinning a block open.
 const dropToolOpen = (list) => (list || []).map((m) => (m && m.tools
   ? {...m, tools: m.tools.map((t) => ({...t, open: undefined}))} : m));
+const dropToolOpenChat = (c) => ({...c, messages: dropToolOpen(c.messages)});
 
 // ------------------------------------------------------------------ the saved-chats list (#1787)
 // Turning the list on: the chat on the screen becomes the first record. Only when the switch is flipped in this visit: on a page
@@ -87,7 +91,7 @@ const dropToolOpen = (list) => (list || []).map((m) => (m && m.tools
 // store is empty.
 async function openChats(fromScreen) {
   await chatStore.start();
-  chats = dropToolOpen(await chatStore.all());   // the array from getAll is ours to clean, in place
+  chats = (await chatStore.all()).map(dropToolOpenChat);   // a record is a chat: clean its messages, not itself
   if (!chats.length) {
     const old = fromScreen ? messages : dropToolOpen(store.get("chat", []));
     if (old.length) {

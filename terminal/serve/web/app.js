@@ -382,6 +382,13 @@ $("unload-btn").onclick = async () => {
   }
 };
 
+// PORT (fork): what a prompt read actually covers. The engine reports prompt_read as an absolute position in
+// the prompt, including the prefix it reused from the cache; prompt_cached is that prefix. The reader wants the
+// new part, so every "reading" figure on the page subtracts the same two numbers.
+const promptCached = (live) => live.prompt_cached || 0;
+const promptNew = (live) => Math.max(0, (live.prompt_read || 0) - promptCached(live));
+const promptUnreused = (live) => Math.max(0, (live.prompt_total || 0) - promptCached(live));
+
 function render(m) {
   const live = m.live || {}, hw = m.hardware || {}, st = m.hardware_static || {}, eng = m.engine || {}, h = m.history || {};
   const last = (m.requests || [])[0];
@@ -397,10 +404,23 @@ function render(m) {
   } else if (imageLive(live)) {
     setPill("reading", tr("pill.image", "Generating image…"));
   } else if (live.state === "reading") {
-    const pct = live.prompt_total ? Math.round((100 * live.prompt_read) / live.prompt_total) : null;
+    // PORT (fork): "Reading prompt" is the read of the NEW tokens, not of the whole prompt. The engine's PP line
+    // is an absolute position - it counts the reused prefix - so the reused part has to come out again, and the
+    // server sends it as live.prompt_cached. A 169,061-token chat that reads 1,931 new ones used to paint
+    // "167,130 / 169,061 tokens · 99%", which reads exactly like a full re-read of a chat the engine still has.
+    const left = promptUnreused(live);
+    const pct = left > 0 ? Math.round((100 * promptNew(live)) / left) : null;
     setPill("reading", pct != null ? tr("pill.readingPct", "Reading prompt · {pct}%", {pct}) : tr("pill.reading", "Reading prompt"));
   } else if (live.state === "generating") {
     setPill("generating", tr("pill.generating", "Generating · {rate} tok/s", {rate: fmt(live.tok_s, 1)}));
+  } else if (live.state === "running-tool") {
+    // PORT (fork, todo #waiting-state): an MCP call running is not idle. The server tracks it as its own state
+    // (serve/server.py, /metrics) because live_reqs only covers the engine's turn - between rounds there is no
+    // live request record at all, and /metrics answered state=idle in 3 of 3 samples while a 90-second tool ran.
+    // Grey, the Idle colour: the engine is producing nothing, which is the same fact the idle badge already
+    // shows in grey. It was blue once, which gave one state two colours across three components (the owner,
+    // 2026-11-22).
+    setPill("idle", tr("pill.waitingTool", "Waiting · {tool}", {tool: live.tool || "a tool"}));
   } else if (live.state === "unloaded") {
     setPill("idle", tr("pill.unloaded", "Unloaded"));
   } else {
@@ -617,12 +637,24 @@ function renderMonitor(live, hw, st, eng, h, last, requests, totals, kept) {
   } else if (live.state === "reading") {
     label = "Reading prompt";
     prog.dataset.tone = "info";
-    if (live.prompt_total) {
-      pct = (100 * live.prompt_read) / live.prompt_total;
-      detail = `${fmt(live.prompt_read)} / ${fmt(live.prompt_total)} tokens · ${fmt(pct)}%`;
+    // PORT (fork): new tokens, not the whole prompt - see promptNew/promptUnreused above. The card has room to
+    // say which is which, so it names the reused part instead of quietly leaving it out.
+    const cached = promptCached(live), left = promptUnreused(live);
+    if (left > 0) {
+      pct = (100 * promptNew(live)) / left;
+      detail = cached ? `${fmt(promptNew(live))} / ${fmt(left)} new tokens · ${fmt(pct)}% (${fmt(cached)} reused)`
+                      : `${fmt(live.prompt_read)} / ${fmt(live.prompt_total)} tokens · ${fmt(pct)}%`;
     } else {
       detail = `${fmt(live.prompt_tokens)} tokens`;
     }
+  } else if (live.state === "running-tool") {
+    // PORT (fork, todo #waiting-state): the Monitor says what the turn is doing while the engine is not the
+    // one working - the same fact the header pill shows, in the card that has room to name the call.
+    label = "Waiting";
+    prog.dataset.tone = "info";                    // the engine is not producing tokens right now
+    pct = 0;
+    detail = live.tool ? `${live.tool}${live.elapsed_s != null ? ` · ${fmt(live.elapsed_s, 1)} s into this turn` : ""}`
+                       : (live.elapsed_s != null ? `${fmt(live.elapsed_s, 1)} s into this turn` : "running");
   } else if (live.state === "generating") {
     label = live.phase ? live.phase[0].toUpperCase() + live.phase.slice(1) : "Generating";
     delete prog.dataset.tone;
@@ -1501,20 +1533,40 @@ function msgEl(m, i) {
 const TOOL_STATE = {writing: ["st-badge--reading", () => tr("tool.writing", "Writing")], running: ["st-badge--generating", () => tr("tool.running", "Running")],
                     done: ["", () => tr("tool.done", "Done")], error: ["st-badge--error", () => tr("tool.error", "Error")],
                     skipped: ["st-badge--queued", () => tr("tool.skipped", "Not run")]};
-function toolHtml(t, k) {
+// PORT (fork, todo #keep-tool-calls-open + #tool-fold-on-next-output): the one "Show thinking" control answers
+// for the calls as well as for the thinking. Upstream's control reaches only the thinking blocks, which leaves
+// "always" meaning "always" for one kind of block and "only if you clicked" for the other - and it strands the
+// streamed arguments (#tool-args-stream), which are worth watching while the call is still being written.
+// A block the reader has clicked wins over the policy for the rest of the turn: the click records t.open, and
+// send() drops it when the next turn starts. "live" opens a call while it is happening and folds it once the
+// model moves on - not the instant the result lands, which took the answer away before the reader had seen it.
+const toolLive = (t) => t.state === "writing" || t.state === "running";
+// Has the model moved on from this call yet?  The same two offsets the replay depends on - at = how much
+// answer text existed when the call began, rat = the same for the reasoning - are READ here, never written.
+// A new thinking round or new answer text grows past them, and a call after this one means the model has
+// moved on.  When the turn is over nothing more can follow, so a finished chat renders as it did before.
+const toolFollowed = (m, t, k) => !!m && ((m.text || "").length > (t.at || 0) ||
+  (m.reasoning || "").length > (t.rat || 0) ||
+  (k == null ? (m.tools || []).indexOf(t) : k) + 1 < (m.tools || []).length);
+const toolOpen = (t, m, k, streaming) => t.open !== undefined ? !!t.open
+  : settings.show === "always" ? true
+  : settings.show === "live" ? (toolLive(t) || (!!streaming && !toolFollowed(m, t, k)))
+  : false;
+function toolHtml(t, k, m, streaming) {
   const [cls, labelOf] = TOOL_STATE[t.state] || ["", () => t.state];
   const label = labelOf();
   const args = t.arguments != null ? JSON.stringify(t.arguments, null, 2) : (t.argsText || "");
   const preview = t.result != null ? t.result : args.replace(/\s+/g, " ");
+  const open = toolOpen(t, m, k, streaming);
   let body = "";
-  if (t.open) {
+  if (open) {
     body = `<div class="tool-call__label">${esc(tr("tool.arguments", "Arguments"))}</div><pre class="tool-call__pre">${esc(args || tr("tool.beingWritten", "(being written)"))}</pre>`;
     if (t.result != null) {
       body += `<div class="tool-call__label">${esc(t.ok ? tr("tool.result", "Result") : tr("tool.error", "Error"))}${t.chars ? ` · ${esc(tr("tool.chars", "{n} characters", {n: fmt(t.chars)}))}` : ""}` +
               `${t.truncated ? esc(tr("tool.cut", ", cut for the model")) : ""}</div><pre class="tool-call__pre">${esc(t.result)}</pre>`;
     }
   }
-  return `<details class="st-collapse tool-call" data-tool="${k}" data-state="${esc(t.state)}"${t.open ? " open" : ""}>` +
+  return `<details class="st-collapse tool-call" data-tool="${k}" data-state="${esc(t.state)}"${open ? " open" : ""}>` +
     `<summary>${icon("tool", "st-icon st-icon--sm")}<span class="tool-call__name" title="${esc(t.name || "")}">${esc(t.tool || t.name || "tool")}</span>` +
     (t.server ? `<span class="muted small">${esc(t.server)}</span>` : "") +
     `<span class="tool-call__preview muted">${esc(preview.slice(0, 200))}</span>` +
@@ -1621,6 +1673,7 @@ function answerHtml(m) {
   // PORT (fork, #think-per-round): each round's thinking goes next to the work it produced. Upstream already
   // interleaves text and calls; this extends that to the reasoning, using t.rat, which it already records.
   const tools = m.tools || [];
+  const streaming = !!(busy && busy.msg === m);
   if (!tools.length) return thinkHtml(m, thinkRuns(m)[0]) + answerMarkdown(m.text || "");
   const runs = thinkRuns(m), cutFirst = new Map(roundCuts(m).map((c, i) => [c.first, i]));
   let html = "", pos = 0, ri = 0;
@@ -1630,7 +1683,7 @@ function answerHtml(m) {
     const at = Math.min(Math.max(t.at || 0, pos), m.text.length);
     if (at > pos) html += answerMarkdown(m.text.slice(pos, at));
     pos = at;
-    html += toolHtml(t, k) + toolImages(t);
+    html += toolHtml(t, k, m, streaming) + toolImages(t);
   });
   flushTo(runs.length);                       // thinking with no call after it
   return html + answerMarkdown(m.text.slice(pos));
@@ -1711,12 +1764,16 @@ function updateAssistant(el, m, streaming) {
     // end, horizontal is always preserved - nobody wants the line ending dragged past them. Tool argument
     // boxes stream too, so they get the same treatment as code blocks - and so does each round's thinking
     // body (#thinking-follow), which now lives in the bubble and would otherwise jump on every token.
-    const was = [...bubble.querySelectorAll(".st-code pre, .tool-call__pre, .st-collapse__body.thinking")].map((pre) =>
+    // ONE selector list, used on both sides: the two arrays are matched by index, so capturing three kinds of
+    // box and restoring only .st-code pre would (a) never restore a tool box or a thinking body at all, and
+    // (b) hand a code block the scroll offset of whichever box happened to come first. That is what this said
+    // it did and did not do; found while driving it from serve/test_chat_sidebar.js case 30.
+    const was = [...bubble.querySelectorAll(SCROLL_BOXES)].map((pre) =>
       ({top: pre.scrollTop, left: pre.scrollLeft, follow: nearEnd(pre, 48)}));
     bubble.innerHTML = answerHtml(m);
     hydrateToolImages(bubble);
     if (settings.math) StrataMath.hydrate(bubble);
-    const now = [...bubble.querySelectorAll(".st-code pre")];
+    const now = [...bubble.querySelectorAll(SCROLL_BOXES)];
     for (let i = 0; i < was.length && i < now.length; i++) {
       now[i].scrollTop = was[i].follow ? now[i].scrollHeight : was[i].top;
       now[i].scrollLeft = was[i].left;
@@ -1750,6 +1807,10 @@ let stickToBottom = true, lastReaderInput = 0;
 // PORT (fork): "is this scroller at the end?" for an element of your choosing - the thinking block and each
 // code block follow their own text only when the reader was already at the end of that block, not the chat.
 const nearEnd = (s, px) => s.scrollHeight - s.scrollTop - s.clientHeight < px;
+// The boxes inside an answer whose scroll survives a rebuild: a code block, a tool call's arguments and result,
+// and each round's thinking body. One list, used for the capture and for the restore - the two are matched by
+// index, so the pair has to be the same query or the offsets land on the wrong boxes.
+const SCROLL_BOXES = ".st-code pre, .tool-call__pre, .st-collapse__body.thinking";
 function nearBottom() { return nearEnd($("chat-scroll"), 120); }
 const FOLLOW_SLACK = 24, FAR_AWAY = 400, INPUT_WINDOW_MS = 400;
 function followAfterScroll(distance, wasFollowing, msSinceInput) {
@@ -1811,7 +1872,11 @@ $("chat").addEventListener("click", (e) => {
     e.preventDefault();
     const el = sum.closest(".st-msg"), m = messages[+el.dataset.i], t = m && m.tools && m.tools[+sum.parentElement.dataset.tool];
     if (!t) return;
-    t.open = !t.open;
+    // PORT (fork, #keep-tool-calls-open): the click flips what the policy would have shown, not what is stored.
+    // With "Show thinking: always" a block is open before anyone touched it, and `!t.open` on an unset flag
+    // would answer that first click by leaving it open - the click would look dead.
+    const k = +sum.parentElement.dataset.tool;
+    t.open = !toolOpen(t, m, k, !!(busy && busy.msg === m));
     updateAssistant(el, m, !!busy && busy.msg === m);
   }
 });
@@ -1883,6 +1948,13 @@ function busyHint() {
 }
 // While an answer is written, Send is off ("wait", as always) or parks the message ("queue", "interject": Chat settings)
 const parksWhileBusy = () => settings.whileBusy === "queue" || settings.whileBusy === "interject";
+// PORT (fork, todo #leave-warning): an answer the model is still writing is thrown away when the tab closes -
+// the server keeps nothing of a turn that never finished, so the wait is lost with no trace. While a turn is
+// running the browser is asked to confirm first. The listener exists only while one does: a permanent one is
+// what makes a browser refuse to keep the page in its back/forward cache.
+function warnOnLeave(e) {
+  e.preventDefault();
+}
 function setBusy(on) {
   $("stop-btn").hidden = !on;
   $("send-btn").disabled = (on && !parksWhileBusy()) || !!panel;
@@ -1893,6 +1965,10 @@ function setBusy(on) {
   $("s-list").disabled = $("s-edit").disabled = !!busy || !!panel;      // they change the messages on the screen
   renderUndoBar();
   renderPending();
+  // the warning covers every turn, not only the one on screen: with a turn per chat (#switch-while-running)
+  // leaving the page loses all of them
+  if (turns.length) window.addEventListener("beforeunload", warnOnLeave);
+  else window.removeEventListener("beforeunload", warnOnLeave);
 }
 
 // A message sent while an answer is being written (#4004). "queue": it waits and goes when the answer is done. "interject": the
@@ -2078,6 +2154,16 @@ async function generateReply(opts = {}) {
           if (!thinkStart) thinkStart = performance.now();
           if (m._thinkAt == null) m._thinkAt = performance.now();   // #think-per-round: this run began here
           if (lastTool && m.reasoning && lastTool.rat === m.reasoning.length) m.reasoning += "\n\n";
+          // PORT (fork, todo #think-per-round): a thinking run starts here, so remember how much answer text
+          // already existed when it did - that is what tells a later paint the thought is over as soon as the
+          // model writes again (thinkRuns' tstart). roundCuts(m).length is the index of the run this chunk
+          // begins: 0 with no calls yet, one past the last call's round after one. (The run that begins AFTER a
+          // call is stamped in onTool(), as the call arrives; this is the run before the first.) Display only:
+          // m.rts holds numbers, never text, so the replay and the engine's prefix are untouched - case 46 of
+          // serve/test_chat_sidebar.js keeps that promise. Without the stamp "Show thinking: live" has nothing
+          // to fold a plain answer on, and the thought stays open across the whole of it.
+          if (!m.reasoning || (lastTool && lastTool.rat === m.reasoning.length))
+            (m.rts = m.rts || [])[roundCuts(m).length] = (m.text || "").length;
           m.reasoning += d.reasoning_content;
         }
         if (d.content) {
