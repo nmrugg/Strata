@@ -902,6 +902,7 @@ function openEditBox(el, m, mode) {
   grow();
   if (form.scrollIntoView) form.scrollIntoView({block: "nearest"});   // the whole box, buttons included
   ta.addEventListener("keydown", (e) => {
+    if (composerIme(e)) return;      // an IME conversion's Enter is the IME's, not the editor's (#5071)
     if (e.key === "Escape") { e.preventDefault(); cancel.onclick(); }
     else if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); save.onclick(); }
   });

@@ -58,6 +58,7 @@ const requestAnimationFrame = () => {};
 async function loadHealth() { await fetch("health"); }
 async function loadMcp() { await fetch("v1/mcp"); }
 function showTab(name) { focus.push("tab:" + (name || "chat")); }
+function renderSysCard() {}          // start() paints the system-prompt card once health has answered
 async function send() { sends.push(input.value); await fetch("v1/chat/completions", {method: "POST", headers: {Authorization: "Bearer saved-key"}}); }
 %(autosize)s
 %(start)s
