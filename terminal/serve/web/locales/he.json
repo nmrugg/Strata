@@ -13,6 +13,7 @@
   "chat.copyAnswer": "העתקת התשובה",
   "chat.deleted": "הצ'אט נמחק",
   "chat.empty": "אפשר לשאול כל דבר",
+  "chat.emptyDown": "{model} לא פעיל כעת. הפעל את השרת, או טען מחדש אחרי שהוא עולה.",
   "chat.emptyModel": "{model} רץ במחשב הזה. שום דבר לא יוצא ממנו.",
   "chat.finishFromThinking": "תשובה מתוך החשיבה הזו",
   "chat.finishFromThinkingTitle": "כתיבת תשובה ממה שהמודל הספיק לחשוב לפני שנעצר. הוא לא ממשיך לחשוב.",
@@ -213,6 +214,7 @@
   "pill.readingPct": "קורא את ההנחיה · {pct}%",
   "pill.unloaded": "נפרק",
   "pill.unreachable": "אין גישה לשרת",
+  "pill.waitingTool": "ממתין · {tool}",
   "preview.confirm": "להריץ את הקוד הזה עם סקריפטים?\n\nהוא רץ בדפדפן שלכם, מנותק מהצ'אט הזה ומהרשת, אבל הוא עדיין יכול להקפיא את הלשונית, וזה קוד שהמודל כתב.\n\nרק הבלוק הזה, ורק עד שסוגרים את התצוגה המקדימה.",
   "preview.runScripts": "הרצת סקריפטים",
   "preview.showCode": "הצגת הקוד",
@@ -292,5 +294,6 @@
   "mcp.useServer": "השתמש בשרת MCP {name}",
   "mcp.aliasNone": "אף אחד",
   "mcp.aliasDead": "אין כלי בשם {tool} להגיע אליו",
-  "mcp.aliasesSaved": "הכינויים נשמרו"
+  "mcp.aliasesSaved": "הכינויים נשמרו",
+  "page.failed": "משהו בדף נכשל"
 }

@@ -13,6 +13,7 @@
   "chat.copyAnswer": "Antwort kopieren",
   "chat.deleted": "Chat gelöscht",
   "chat.empty": "Fragen Sie, was Sie möchten",
+  "chat.emptyDown": "{model} läuft gerade nicht. Starten Sie den Server oder laden Sie neu, sobald er läuft.",
   "chat.emptyModel": "{model} läuft auf diesem PC. Nichts verlässt ihn.",
   "chat.image": "Bild",
   "chat.interrupted": "Unterbrochen",
@@ -205,6 +206,7 @@
   "pill.readingPct": "Liest die Eingabe · {pct} %",
   "pill.unloaded": "Entladen",
   "pill.unreachable": "Server nicht erreichbar",
+  "pill.waitingTool": "Wartet · {tool}",
   "preview.confirm": "Diesen Code mit Skripten ausführen?\n\nEr läuft in Ihrem Browser, abgeschottet von diesem Chat und vom Netzwerk, kann aber den Tab trotzdem einfrieren, und es ist Code, den das Modell geschrieben hat.\n\nNur dieser Block, und nur bis Sie die Vorschau schließen.",
   "preview.runScripts": "Skripte ausführen",
   "preview.showCode": "Den Code zeigen",
@@ -286,5 +288,6 @@
   "mcp.useServer": "Den MCP-Server {name} verwenden",
   "mcp.aliasNone": "keine",
   "mcp.aliasDead": "es gibt kein Werkzeug namens {tool}, das erreicht würde",
-  "mcp.aliasesSaved": "Aliase gespeichert"
+  "mcp.aliasesSaved": "Aliase gespeichert",
+  "page.failed": "Etwas auf der Seite ist fehlgeschlagen"
 }

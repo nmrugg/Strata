@@ -86,10 +86,14 @@ build-vision-cuda12.bat
 /terminal/.rocm-win/
 /.rocm-win/
 
-# Optional MCP raster cache
+# Optional MCP raster cache. This branch deliberately does NOT have one - a tool's pictures ride in the
+# conversation as data: URLs (serve/mcp.py image_payloads) - but re-merging upstream's mcp.py resurrects the
+# cache (HANDOFF trap 11), and upstream writes it un-dotted: terminal/serve/tool-media/. Cover both spellings.
 *.tool-media/
 /terminal/.tool-media/
 /.tool-media/
+tool-media/
+/terminal/serve/tool-media/
 
 # local Windows HIP packaging output
 dist-hip/

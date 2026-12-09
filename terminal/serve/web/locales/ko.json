@@ -13,6 +13,7 @@
   "chat.copyAnswer": "답변 복사",
   "chat.deleted": "채팅을 삭제했습니다",
   "chat.empty": "무엇이든 물어보세요",
+  "chat.emptyDown": "{model}이(는) 지금 실행 중이 아닙니다. 서버를 시작하거나, 서버가 올라온 뒤 다시 불러오세요.",
   "chat.emptyModel": "{model}은(는) 이 PC에서 실행됩니다. 밖으로 나가는 것은 없습니다.",
   "chat.image": "이미지",
   "chat.interrupted": "중단됨",
@@ -200,6 +201,7 @@
   "pill.readingPct": "프롬프트 읽는 중 · {pct}%",
   "pill.unloaded": "해제됨",
   "pill.unreachable": "서버에 연결할 수 없음",
+  "pill.waitingTool": "대기 · {tool}",
   "preview.confirm": "이 코드를 스크립트와 함께 실행할까요?\n\n코드는 이 채팅과 네트워크에서 격리된 채 브라우저 안에서 실행되지만, 탭이 멈출 수는 있으며 모델이 작성한 코드입니다.\n\n이 블록만, 미리보기를 닫을 때까지만 실행됩니다.",
   "preview.runScripts": "스크립트 실행",
   "preview.showCode": "코드 보기",
@@ -280,5 +282,6 @@
   "mcp.useServer": "MCP 서버 {name} 사용",
   "mcp.aliasNone": "없음",
   "mcp.aliasDead": "{tool}이라는 이름의 도구가 없습니다",
-  "mcp.aliasesSaved": "별칭 저장됨"
+  "mcp.aliasesSaved": "별칭 저장됨",
+  "page.failed": "페이지에서 문제가 발생했습니다"
 }

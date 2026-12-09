@@ -13,6 +13,7 @@
   "chat.copyAnswer": "复制回答",
   "chat.deleted": "聊天已删除",
   "chat.empty": "想问什么都可以",
+  "chat.emptyDown": "{model} 目前未运行。请启动服务器，或在它启动后重新加载。",
   "chat.emptyModel": "{model} 运行在这台电脑上，不会向外发送任何内容。",
   "chat.image": "图片",
   "chat.interrupted": "已打断",
@@ -200,6 +201,7 @@
   "pill.readingPct": "正在读取提示词 · {pct}%",
   "pill.unloaded": "已卸载",
   "pill.unreachable": "无法连接服务器",
+  "pill.waitingTool": "等待中 · {tool}",
   "preview.confirm": "要带脚本运行这段代码吗？\n\n它在你的浏览器中运行，与此聊天和网络隔离，但仍可能让标签页卡死，而且这是模型写的代码。\n\n仅限这一块，且只到你关闭预览为止。",
   "preview.runScripts": "运行脚本",
   "preview.showCode": "显示代码",
@@ -280,5 +282,6 @@
   "mcp.useServer": "使用 MCP 服务器 {name}",
   "mcp.aliasNone": "无",
   "mcp.aliasDead": "不存在名为 {tool} 的工具可到达",
-  "mcp.aliasesSaved": "别名已保存"
+  "mcp.aliasesSaved": "别名已保存",
+  "page.failed": "页面中有操作失败"
 }

@@ -13,6 +13,7 @@
   "chat.copyAnswer": "回答をコピー",
   "chat.deleted": "チャットを削除しました",
   "chat.empty": "なんでも聞いてください",
+  "chat.emptyDown": "{model} は現在起動していません。サーバーを起動するか、起動後に再読み込みしてください。",
   "chat.emptyModel": "{model} はこの PC で動いています。外部には何も送られません。",
   "chat.image": "画像",
   "chat.interrupted": "中断しました",
@@ -200,6 +201,7 @@
   "pill.readingPct": "プロンプトを読み込み中 · {pct}%",
   "pill.unloaded": "解放済み",
   "pill.unreachable": "サーバーに接続できません",
+  "pill.waitingTool": "待機中 · {tool}",
   "preview.confirm": "このコードをスクリプト付きで実行しますか？\n\nコードはお使いのブラウザー内で、このチャットとネットワークから隔離されて動きますが、タブがフリーズすることはあります。また、モデルが書いたコードです。\n\nこのブロックだけ、プレビューを閉じるまでの間だけ実行されます。",
   "preview.runScripts": "スクリプトを実行",
   "preview.showCode": "コードを表示",
@@ -280,5 +282,6 @@
   "mcp.useServer": "MCP サーバー {name} を使用",
   "mcp.aliasNone": "なし",
   "mcp.aliasDead": "{tool} という名前のツールは存在しません",
-  "mcp.aliasesSaved": "エイリアスを保存しました"
+  "mcp.aliasesSaved": "エイリアスを保存しました",
+  "page.failed": "ページ内で問題が発生しました"
 }

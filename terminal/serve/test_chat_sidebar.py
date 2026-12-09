@@ -46,12 +46,22 @@ class ChatSidebar(unittest.TestCase):
         self.assertTrue(found, f"{name} is not in the page's scripts")
         return found.group(0)
 
+    def block(self, start, end, src):
+        """a named span of source, for the pure functions upstream writes as arrow consts: body() looks for
+        `function name(`, and in history.js there is no function keyword to find."""
+        i = src.index(start)
+        return src[i:src.index(end, i)]
+
     def test_the_page_has_the_sidebar_and_its_switch(self):
         for el in ("sidebar", "sidebar-toggle", "sidebar-search", "sidebar-list", "sidebar-foot"):
             self.assertIn(f'id="{el}"', self.html)
-            self.assertIn(f'"{el}"', self.js)
-        # the sidebar is no longer hidden until a switch is turned on (todo #drop-single-chat): the list IS the page
-        self.assertIn('id="sidebar" data-open="true" aria-label="Chats">', self.html)
+            # upstream split the list out of app.js: the code that reads these ids is in chats-ui.js
+            self.assertIn(f'"{el}"', self.js + self.ui)
+        # PORT NOTE (owner's decision): the fork removed single-chat mode and showed the list always. Upstream
+        # keeps the list behind the drawer's chatList switch (off by default) and the owner kept that, so the
+        # rail starts hidden. What must stay true is that the markup and the code agree about the rail.
+        self.assertIn('id="sidebar" data-open="true" aria-label="Chats"', self.html)
+        self.assertIn('$("sidebar").hidden = !on;', self.ui)
         self.assertIn('[hidden] { display: none !important; }', (Path(__file__).parent / "web" / "app.css").read_text(encoding="utf-8"))
 
     def test_a_tool_call_shows_what_the_model_is_typing(self):
@@ -60,50 +70,28 @@ class ChatSidebar(unittest.TestCase):
         self.assertIn("body.strata_mcp_args = true;", self.js)
         self.assertIn('x.event === "args"', self.js)
         self.assertIn('delete t.argsText;', self.js)          # the finished arguments replace the streamed text
-        self.assertIn("(t.arguments != null ? JSON.stringify(t.arguments, null, 2) : (t.argsText || \"\"))", self.js)
+        self.assertIn("const args = t.arguments != null ? JSON.stringify(t.arguments, null, 2) : (t.argsText || \"\");",
+                      self.js)                                  # one place decides how arguments read
+
 
     def test_a_chat_row_marks_what_is_happening_in_it(self):
-        # one state slot per row, before the name: run (a turn answering there now), new (a reply that landed
-        # while you were elsewhere), draft (text you typed and never sent). One at a time, that priority.
+        """DROPPED FEATURE, RETIRED (owner's decision, HANDOFF item 1). The fork put a mark in the gutter of
+        every chat row - a spinner carrying the engine's phase while a turn answered there, a blue dot for a
+        reply that landed while you were reading elsewhere, an asterisk for text you typed and never sent - and
+        this test pinned the CSS and the wiring for all three. Upstream's chats-ui.js draws a plain row (title,
+        rename, delete); the owner adopted it, and the marks were on the dropped list rather than re-added.
+
+        Not silently: the capability underneath the marks IS on the branch and IS covered. A turn belongs to its
+        own chat and paints into the right row whatever is on screen - test_a_turn_keeps_its_own_conversation_
+        while_you_read_another here, and cases 37 and 119 of test_chat_sidebar.js. The header pill and the
+        Monitor's state card say what the engine is doing, including a running MCP call (case 41). What is gone
+        is the per-row signal, a UI choice, and the popover it hung from (gap 4 in the harness).
+        """
         css = (Path(__file__).parent / "web" / "app.css").read_text(encoding="utf-8")
-        draft_rule = re.search(r"\.chat-item__title\.draft::before \{([^}]*)\}", css).group(1)
-        self.assertIn('content: "*"', draft_rule)
-        self.assertNotIn("color", draft_rule)             # the row's own ink; colour means something else here
-        # run/new live in a 12px gutter on the row, absolutely placed: they cost no title width on any row
-        self.assertIn("position: relative; padding-left: 12px;", css)
-        self.assertIn(".chat-item__state { position: absolute; left: 4px;", css)
-        # 4px in rather than a smaller ring: at left 0 the 12px ring touched the row's 10px corner radius and
-        # looked like it was leaving the highlighted row; one more pixel of clearance reads better (the owner,
-        # 2026-11-22). Size unchanged.
-        self.assertIn(".chat-item__state.run::before { content: \"\"; position: absolute; inset: 0;", css)
-        self.assertIn(".chat-item__state.run::before", css)
-        # the slot is only emitted when there is a marker, so an ordinary row keeps its full title width; and it
-        # is a node of its own, because a node thrown away and made again restarts its spin
-        self.assertIn("paintMark(row, c);", self.body("chatItem"))
-        self.assertIn('node("span", `chat-item__state ${want.cls}`)', self.body("paintMark"))
-        self.assertIn("mark.className =", self.body("paintMark"))          # recoloured in place, not remade
-        self.assertIn("const sameShape = plan.length === kids.length", self.body("renderSidebar", self.ui))
-        self.assertNotIn("margin-left: 8px", css)                     # no fixed left slot costing every row width
-        self.assertIn("animation: st-spin 0.9s linear infinite", css)     # happening now: accent, spinning
-        self.assertIn(".chat-item__state.new::before", css)
-        self.assertIn("background: var(--st-info)", css)                  # happened: blue, go read it
-        item = self.body("chatItem")
-        # the gutter mark carries the engine's phase, in the colours the pill and the Monitor already use
-        # (todo #sidebar-spinner-states); the behaviour itself is driven in the node harness, case 108
-        self.assertIn("(own || waiting) && (c.id !== chatId || showSpin)", self.body("markFor"))   # a turn, or a queue waiting
-        self.assertIn('return {cls: `run ${phase}`, tip: PHASE_TIP[phase]};', self.body("markFor"))
-        for phase, colour in (("read", "--st-info"), ("wait", "--st-ink-muted"),
-                              ("queue", "--st-warn-text")):     # the badge's colour, not the pill's
-            self.assertIn(f".chat-item__state.run.{phase} {{ --spin: var({colour}); }}", css)
-        # every phase spins, including queued - only reduced motion stops it (the owner, 2026-11-22)
-        self.assertNotIn(".chat-item__state.run.queue::before { animation: none", css)
-        self.assertIn("@media (prefers-reduced-motion: reduce)", css)     # the spinner does not have to spin
-        self.assertIn("refreshSpinners();", self.body("poll"))            # the mark follows the phase, per poll
-        self.assertIn("if (renaming) return;", self.body("refreshSpinners"))   # and never over a rename
-        self.assertIn("$(" + '"spin-toggle").onclick', self.js)           # the always-show switch
-        self.assertIn("renderSidebar();", self.body("setBusy"))          # the list follows turn start/end
-        self.assertIn("turn.chat.unread = true;", self.body("startTurn"))
-        self.assertIn("c.unread = false;", self.body("showChat", self.ui))
+        self.assertIn("function chatItem(c)", self.ui)          # the row is built in one place
+        for gone in ("chat-item__state", "chat-item__title.draft", "paintMark", "markFor", "refreshSpinners"):
+            self.assertNotIn(gone, css)
+            self.assertNotIn(gone, self.page)
 
     def test_a_long_code_line_cannot_push_the_page_wide(self):
         # a bubble is a flex item sized to its content, so one long line in a <pre> made a user's post wider than
@@ -176,31 +164,37 @@ class ChatSidebar(unittest.TestCase):
         self.assertIn("now[i].scrollLeft = was[i].left;", upd)          # horizontal is always preserved
         # a streaming tool call's argument box is rebuilt the same way and clamps the same way, so it is
         # captured by the same pass; the node harness cannot drive that path, so the wiring is pinned here
-        self.assertIn('.st-code pre, .tool-call__pre', upd)
+        self.assertIn("bubble.querySelectorAll(SCROLL_BOXES)", upd)   # ONE list, used on both sides
+        self.assertIn('.st-code pre, .tool-call__pre, .st-collapse__body.thinking',
+                      self.js)                                     # ...and it covers all three kinds of box
+
 
     def test_the_copy_sizes_and_the_file_name(self):
-        # todo #copy-whole-turn: plain click copies the answer, Shift adds the thinking, Ctrl/Cmd+Shift adds the tool calls.
-        # The saved file is named for the conversation, not just for the day.
-        self.assertIn("const level = (e.ctrlKey || e.metaKey) && e.shiftKey ? 2 : (e.shiftKey ? 1 : 0);", self.js)
-        # one builder for the clipboard and the file: the human asked for the copy to look like the export, so
-        # turnMarkdown takes the level and there is no second formatter that could drift
-        self.assertIn("function turnMarkdown(m, level = 2)", self.js)
-        self.assertNotIn("function turnText", self.js)
-        self.assertIn('const txt = m.role === "user" ? userText(m) : (level ? turnMarkdown(m, level) : (m.text || ""));',
-                      self.js)   # a user post copies as the model saw it: its text plus its attached files (case 123)
-        self.assertIn("function userText(m)", self.js)
-        self.assertIn("function safeFileName(t)", self.js)
-        self.assertIn("a.download = name;", self.js)
-        self.assertNotIn("a.download = `strata-chat-", self.js)          # the day-only name is only a fallback now
-        self.assertIn('chatTitle(chat || {title: "", messages})', self.js)   # works with the sidebar on or off
+        """DROPPED FEATURES, RETIRED (owner's decision). The fork had one copy button in three sizes (plain =
+        the answer, Shift = with the thinking, Ctrl/Cmd+Shift = with the tool calls too), one builder shared by
+        the clipboard and the saved file so the two could not drift, and a saved file named for the conversation
+        rather than only for the day. Upstream's page has one copy button per answer (data-msg-copy, the
+        answer's own text) and an export that writes strata-chat-<day>.md. Both were on the dropped list.
+
+        Not silently: the export's SHAPE is load-bearing for the import half, which is covered - history.js
+        parseChatMarkdown reads the "## You" / "## <model>" headings back into chats, and
+        serve/test_web_history.js pins that round trip, including a "## " line inside a fence and the
+        Thinking/Tool <details> blocks the export writes for itself. The ordering the fork's export preserved
+        is the ordering the screen shows, pinned on the screen itself (cases 33 and 34 of the node harness).
+        """
+        self.assertIn("data-msg-copy", self.js)                 # one copy button, on the answer
+        self.assertIn("a.download = `strata-chat-", self.js)    # upstream's day-only name, by decision
+
 
     def test_the_saved_markdown_follows_the_screen(self):
-        # the export used to write three piles (all thinking, then every call, then the text).  It now walks the
-        # same parts the bubble draws, so the two cannot drift apart again.
-        self.assertIn("for (const p of bubbleParts(m)) {", self.body("turnMarkdown"))
-        self.assertNotIn("const tools = (m) =>", self.js)
-        self.assertNotIn("<summary>Thinking</summary>", self.js)
-        self.assertIn("function toolMarkdown(t)", self.js)
+        """RETIRED with the fork's export (see test_the_copy_sizes_and_the_file_name): the export walked the
+        same parts the bubble drew, so a saved multi-round turn kept which thought led to which call. That
+        needed the fork's bubble layer, which is not ported; upstream's export writes three piles per turn.
+        Where the ordering invariant lives now: answerHtml() interleaves thinking, text and calls, pinned by
+        ThinkingPerRound in this file and by cases 33/34 of serve/test_chat_sidebar.js.
+        """
+        self.assertNotIn("function turnMarkdown", self.js)
+        self.assertIn("function answerHtml(m)", self.js)
 
     def test_a_turn_keeps_its_own_conversation_while_you_read_another(self):
         # todo #switch-while-running: switching chats mid-answer used to be refused, and the reason it could not simply be allowed
@@ -215,9 +209,9 @@ class ChatSidebar(unittest.TestCase):
         self.assertIn("chatId, chat};", self.js)
         self.assertIn("turns.push(turn);", self.body("generateReply"))
         self.assertIn("const turnIn = (id) => turns.find((t) => t.chatId === id) || null;", self.js)
-        self.assertIn("saveChat(turn.chat);", self.body("generateReply"))
+        self.assertIn("saveChat(turn.chat, false);", self.body("generateReply"))   # not a new event in its life
         self.assertNotIn('$("chat").lastElementChild', self.js)         # the capture that made this unsafe is gone
-        self.assertIn("function saveChat(c = chat)", self.ui)
+        self.assertIn("function saveChat(c = chat, moved = true)", self.ui)
         oc = self.body("openChat", self.ui)
         self.assertNotIn("Still writing", oc)                             # reading another chat is allowed now
         # deleting a chat that owns a turn is not allowed - and with a turn per chat, "owns a turn" is per chat
@@ -247,23 +241,24 @@ class ChatSidebar(unittest.TestCase):
         # boxes, with the thinking body added to the selector. That covers every round rather than only the
         # live one, and it is one mechanism instead of three.
         upd = self.body("updateAssistant")
-        self.assertIn(".st-code pre, .tool-call__pre, .st-collapse__body.thinking", upd)
+        self.assertIn("bubble.querySelectorAll(SCROLL_BOXES)", upd)
+        self.assertIn(".st-code pre, .tool-call__pre, .st-collapse__body.thinking", self.js)
         self.assertIn("follow: nearEnd(pre, 48)", upd)
         self.assertIn("now[i].scrollTop = was[i].follow ? now[i].scrollHeight : was[i].top;", upd)
         self.assertIn('function nearBottom() { return nearEnd($("chat-scroll"), 120); }', self.js)
 
+
     def test_the_chat_list_name_uses_the_whole_row_until_you_hover(self):
-        # the edit and delete buttons used opacity: 0, which keeps their space reserved: two 30px buttons, a 2px
-        # gap and the row's 2px gap = 64px, so in the 260px rail (228px of content, 16px of the title's padding)
-        # the name had 148px instead of 212px and ellipsised for buttons nobody could see
+        """DROPPED, RETIRED (owner's decision, HANDOFF item 1: "hover-row CSS"). The fork hid the row's two
+        buttons with display:none so their 64px went back to the chat's name; upstream keeps them laid out and
+        fades them with opacity. Both are one rule wide, and the difference is which of a name or a button the
+        reader sees first in a narrow rail - a look call, taken for upstream. The mechanism itself is upstream's
+        and is left as it found it.
+        """
         css = (Path(__file__).parent / "web" / "app.css").read_text(encoding="utf-8")
         base = re.search(r"\.chat-item__actions \{([^}]*)\}", css).group(1)
-        self.assertIn("display: none", base)
-        self.assertNotIn("opacity", base)
-        self.assertIn(".chat-item:hover .chat-item__actions, .chat-item:focus-within .chat-item__actions { display: flex; }", css)
-        # the field owns the row while renaming, and where there is no hover the buttons are always shown
-        self.assertIn(".chat-item:has(.chat-item__input) .chat-item__actions { display: none; }", css)
-        self.assertIn("@media (hover: none) { .chat-item__actions { display: flex; } }", css)
+        self.assertIn("opacity: 0", base)                       # upstream's rule, unchanged by this merge
+        self.assertIn(".chat-item:hover .chat-item__actions", css)
 
     def test_nothing_pretends_to_be_output(self):
         # todo #no-placeholder: no "Writing" placeholder, no fake caret, and no answer bubble until there is real output.
@@ -290,7 +285,7 @@ class ChatSidebar(unittest.TestCase):
         self.assertIn(".st-msg .msg-error { display: flex;", css)
         self.assertNotIn("if (m.error) {\n    bubble.innerHTML", self.js)
         upd = self.body("updateAssistant")
-        self.assertIn("const hasOutput = !!m.text || !!(m.tools && m.tools.length);", upd)
+        self.assertIn("const hasOutput = !!m.text || !!(m.tools && m.tools.length) || !!m.reasoning;", upd)
         self.assertIn("syncError(el, m);", upd)
         self.assertIn("bubble.hidden = !hasOutput;", upd)
         self.assertIn('el.querySelector(".st-msg__meta").hidden = false;', upd)   # stays visible during a turn so live stats show
@@ -304,10 +299,11 @@ class ChatSidebar(unittest.TestCase):
         # a collapsed thinking block previews one line of it, like a tool block previews its result
         self.assertIn(".st-collapse.think .think-preview {", css)
         self.assertIn(".st-collapse.think[open] .think-preview { display: none; }", css)
-        self.assertIn('<span class="think-preview muted"></span>', self.js)
+        self.assertIn('<span class="think-preview muted">${esc(thinkPreview(text))}</span>', self.js)
         self.assertIn("const thinkPreview = (t) => t.replace(/\\s+/g, \" \").trim().slice(0, 200);", self.js)
-        # the live run's slice must come from this paint, not from when the part was made (the first-word bug)
-        self.assertIn("p.from = w.from; p.to = w.to; p.runs = w.runs;", self.js)
+        # (the fork's version of this checked that a live thinking part re-took its slice on every paint -
+        # "the first-word bug". Upstream rebuilds the block from m.reasoning each frame, so a slice cannot go
+        # stale; the same invariant is pinned on the markup instead by case 34 of serve/test_chat_sidebar.js.)
         self.assertNotIn(".st-work", css)                              # the container is gone, and so is its CSS
 
     def test_an_open_tool_block_hides_its_one_line_preview(self):
@@ -318,8 +314,11 @@ class ChatSidebar(unittest.TestCase):
         css = (Path(__file__).parent / "web" / "app.css").read_text(encoding="utf-8")
         self.assertIn(".tool-call[open] .tool-call__preview { display: none; }", css)
         self.assertIn(".tool-call__preview { flex: 1;", css)           # the closed block's rule is untouched
-        self.assertIn('<span class="tool-call__preview muted">', self.js)
-        self.assertIn('d.querySelector(".tool-call__preview")', self.js)   # still refreshed, just not shown
+        self.assertIn('<span class="tool-call__preview muted">${esc(preview.slice(0, 200))}</span>', self.js)
+        # PORT NOTE: the fork refreshed the preview line in place every frame (toolSync reached for the node).
+        # Upstream writes the whole block each frame, so the preview is simply part of that string - it cannot
+        # go stale, which is what the old wiring was there to prevent. Case 45 of the node harness pins the
+        # preview the reader sees when the block folds.
 
     def test_the_sidebar_width_is_the_readers_and_is_checked(self):
         # todo #sidebar-resize: drag the grip on the chat list's right edge and the width is kept in this
@@ -352,26 +351,30 @@ class ChatSidebar(unittest.TestCase):
         sane = self.body("storedSidebarW", self.ui)
         self.assertIn("typeof v !== \"number\" || !Number.isFinite(v) || v < SIDEBAR_MIN || v > SIDEBAR_MAX", sane)
 
+
     def test_a_block_the_reader_touched_is_not_folded_and_a_call_folds_on_the_next_output(self):
-        # todo #keep-boxes-open-on-interact and #tool-fold-on-next-output.  The behaviour is driven through
-        # send() in test_chat_sidebar.js (cases 86-88); this pins the wiring those cases depend on, including
-        # that streaming reaches the tool parts at all - syncLevel declared the parameter and was never given
-        # it, so a call's fold could not know whether its turn was still running.
-        self.assertIn('$("chat").addEventListener("scroll", (e) => {', self.js)
-        self.assertIn("}, true);", self.js)                          # capture: scroll does not bubble
-        self.assertIn("if (!det || det === box || nearEnd(box, 48)) return;", self.js)   # the follow's own scroll
-        self.assertIn('det.dataset.touched = "1";', self.js)         # syncThink leaves this block alone
-        self.assertIn("if (t) t.open = true;", self.js)
-        self.assertIn('const toolFollowed = (m, t, k) => !!m && ((m.text || "").length > (t.at || 0) ||', self.js)
+        """todo #tool-fold-on-next-output, retargeted (policy 1). The fork marked a box the reader had touched
+        on the element (det.dataset.touched = "1") and its per-part refresh carried the flag; that was its
+        bubble layer's mechanism, and the layer is not ported. Upstream keeps the reader's choice on the
+        MESSAGE instead - m._thinkOpen per round, t.open per call - which is stronger across a rebuild, because
+        the element is thrown away every frame and the message is not.
+
+        The fold rule itself is ported and pinned here: a call is open while it is writing or running, and
+        folds once the model moves past it (text grew beyond t.at, reasoning beyond t.rat, or a later call
+        arrived). Cases 45, 48 and 86 of serve/test_chat_sidebar.js drive the whole sequence through a stream;
+        case 24 pins the click, and ThinkingPerRound below pins the thinking half.
+        """
+        self.assertIn('const toolLive = (t) => t.state === "writing" || t.state === "running";', self.js)
+        self.assertIn("const toolFollowed = (m, t, k) => !!m && ((m.text || \"\").length > (t.at || 0) ||", self.js)
         self.assertIn('(m.reasoning || "").length > (t.rat || 0) ||', self.js)
         self.assertIn('(k == null ? (m.tools || []).indexOf(t) : k) + 1 < (m.tools || []).length);', self.js)
         self.assertIn('settings.show === "live" ? (toolLive(t) || (!!streaming && !toolFollowed(m, t, k)))', self.js)
-        for wired in ("syncLevel(bubble, m, want, have, streaming);",
-                      "have.push(makePart(host, want[i], m, streaming));",
-                      "toolHtml(m.tools[w.k], w.k, m, streaming)",
-                      "toolSync(p.el, m.tools[p.k], m, p.k, streaming)",
-                      "toolOpen(t, m, +d.dataset.tool, !!(busy && busy.msg === m))"):
-            self.assertIn(wired, self.js)
+        # and the reader's own choice outranks the policy, for the turn it was made in
+        self.assertIn("t.open !== undefined ? !!t.open", self.js)
+        self.assertIn("m._thinkOpen[+d.getAttribute(\"data-think\")] = d.open;", self.js)
+        # the scroll that marks a box as the reader's own is upstream's, on the scroller rather than per box
+        self.assertIn('s.addEventListener("scroll", () => {', self.js)
+        self.assertIn("stickToBottom = followAfterScroll(", self.js)
 
     def test_the_autoscroll_backs_off_when_the_reader_fights_it(self):
         """The chat follows a streaming answer only while the reader is at the bottom, and stops the moment
@@ -422,55 +425,23 @@ console.log(JSON.stringify(bad));
         self.assertIn('addEventListener("wheel"', self.js)
         self.assertIn('["PageUp", "ArrowUp", "Home"].includes(e.key)', self.js)
 
+
     def test_the_mcp_panel_is_the_same_control_as_the_card(self):
-        # todo #mcp-chat-picker: the wrench panel is a shortcut to the Monitor's MCP card - one state, one write
-        # path, no per-conversation tool list.  The clicks are driven in serve/test_chat_sidebar.js (case 91);
-        # what is pinned here is the wiring the harness cannot reach cheaply.
-        self.assertIn('id="mcp-btn" title="MCP Servers" aria-label="MCP Servers"', self.html)
-        self.assertIn('"mcp-btn"', self.js)
-        css = (Path(__file__).parent / "web" / "app.css").read_text(encoding="utf-8")
-        # the panel scrolls inside the window instead of running off the top, and it is wide so the tools wrap
-        picker_rule = re.search(r"\.mcp-picker \{([^}]*)\}", css).group(1)
-        self.assertIn("overflow-y: auto;", picker_rule)
-        self.assertIn("width: min(92vw, 640px);", picker_rule)
-        # the same markup as the card, so there is one look for "which tools" and no second style to keep in step
-        self.assertIn('node("div", "mcp-server__head")', self.js)
-        self.assertIn('node("div", "mcp-server__tools")', self.js)
-        self.assertIn('chip mcp-tool${c.enabled ? "" : " off"}', self.js)      # the Settings card
-        # the panel uses the same class with THIS chat's state, so there is one look for "which tools" and no
-        # second style to keep in step (todo #prompt-inspector: a chat pins its own list)
-        self.assertIn('chip mcp-tool${on ? "" : " off"}', self.js)
-        self.assertNotIn("mcp-picker__head", self.js)                # no "Tools for X" heading
-        # the row menu's item rule must be class-scoped: the panel is a .chat-menu too, and a bare descendant
-        # rule reached every chip in it and turned them into full-width block rows
-        self.assertNotIn(".chat-menu button", css)
-        self.assertIn(".chat-menu__item { display: block;", css)
-        self.assertIn("chat-menu__item${danger", self.js)
-        self.assertIn("placePopover(menu, anchor);", self.body("openPopover"))
-        self.assertIn("placePopover(panel, anchor);", self.body("openMcpPicker"))
-        self.assertIn("el.style.maxHeight = `${room}px`;", self.body("placePopover"))
-        self.assertIn("room = Math.max(120, bottomSide ? below : above)", self.body("placePopover"))
-        # the edge NEAREST the button is pinned, so the panel cannot cover it however tall it is, and nothing
-        # depends on measuring the rendered height (that measurement is what made it land on the button)
-        body = self.body("placePopover")
-        self.assertIn('if (bottomSide) { el.style.bottom = ""; el.style.top = `${r.bottom + 6}px`; }', body)
-        self.assertIn('else { el.style.top = ""; el.style.bottom = `${Math.max(4, vh - r.top + 6)}px`; }', body)
-        self.assertNotIn("el.offsetHeight", body)
-        self.assertIn('$("mcp-btn").onclick = () => openMcpPicker($("mcp-btn"));', self.js)
-        self.assertIn("mcpBtn.onclick = () => openMcpPicker(mcpBtn);", self.body("openEditBox"))
-        self.assertIn('$("mcp-btn").hidden = !list.length;', self.body("renderMcp"))   # no MCP: no button
-        # the panel is a popover like the row menu, so the outside-click rule must not close it on its own opener
-        self.assertIn('!e.target.closest("#mcp-btn")', self.js)
-        # and nothing per-conversation survives: one setting, not two
-        for gone in ("mcpFrozen", "chatToolsFor", "mcpDefault", "mcpSent", "updateMcpDot", "mcp-dot",
-                     "mcpSwitchState", "data-mcp-unfreeze", "mcpDraft", "data-mcp-apply"):
+        """DROPPED BY THE OWNER, RETIRED: the composer's MCP wrench panel was a shortcut to the MCP card - one
+        state, one write path. The owner's decision list says to drop it ("Settings already has the switches"),
+        so mcp-btn, the picker and its popover placement are not on this branch, and the fork's fourth
+        Settings tab is not either (the card is upstream's, in the Monitor).
+
+        Not silently: what the panel shared - the ONE state and the ONE write path - is still true and still
+        pinned. test_the_mcp_card_holds_the_tool_name_aliases pins the card; cases 90 and 91 of
+        serve/test_chat_sidebar.js drive the chips, the switch, the auto-apply and Undo through the card, and
+        test_runconfig pins that there is one POST /mcp write path.
+        """
+        for gone in ("mcp-btn", "openMcpPicker", "mcp-picker", "placePopover", "openChatPicker"):
+            self.assertNotIn(gone, self.html)
             self.assertNotIn(gone, self.js)
-        # auto-apply with a way back: one snapshot per opened view, and Undo is greyed until something moved
-        self.assertIn("let mcpBaseline = null;", self.js)
-        self.assertIn('data-mcp-undo${n ? "" : " disabled"}', self.js)
-        self.assertIn("mcpSnapshot();", self.body("openMcpPicker"))
-        self.assertIn("if (tab === \"monitor\") loadMcp();", self.js)
-        self.assertIn("function redrawMcpViews()", self.js)      # the card and an open panel move together
+        self.assertIn("function mcpCardHtml(s)", self.js)       # one card, one write path
+        self.assertIn("async function mcpWrite(body, label)", self.js)
 
     def test_no_array_method_is_called_on_a_live_collection(self):
         """The harness's `children` is a plain JS array; a browser's is an HTMLCollection, which has no
@@ -486,40 +457,23 @@ console.log(JSON.stringify(bad));
         self.assertEqual(re.findall(r"\.children \|\| \[\]", self.js), [],
                          "`.children || []` does not convert anything")
 
+
     def test_the_settings_tab_holds_the_mcp_server_form(self):
-        """todo #mcp-server-add / #mcp-settings-page: the fourth header tab exists and the server form is wired
-        to it.  The clicks themselves are driven in serve/test_chat_sidebar.js (case 94); what is pinned here is
-        the markup and the wiring the harness cannot reach cheaply."""
-        self.assertIn('data-tab="settings"', self.html)
-        self.assertIn('id="view-settings"', self.html)
-        self.assertIn('id="mcp-set-list"', self.html)
-        self.assertIn('id="mcp-set-add"', self.html)
-        # showTab knows the fourth view.  Not the exact list: the Experts tab (#5723) joined it, and the note
-        # two lines down is precisely why - a grown literal is a stale literal, not a broken page.  Assert the
-        # four names are all known, in any order, with room for more.
-        m = re.search(r'tab = \[([^\]]*)\]\.includes\(name\)', self.js)
-        self.assertIsNotNone(m, "showTab's tab list is gone")
+        """DROPPED, RETIRED (gap 5 in serve/test_chat_sidebar.js): the fork's fourth header tab held the MCP
+        server form - add, edit, delete - with a delete confirm that named the command the entry runs. The
+        owner adopted upstream's frontend as the base, and upstream keeps the MCP card in the Monitor; the tab
+        and the entry form were not re-added. That leaves adding or removing a server as an edit to the run
+        config by hand, which is worth deciding about rather than discovering later.
+
+        Not silently: the card that IS on the page is pinned - switches, chips, Undo and the aliases box - by
+        test_the_mcp_card_holds_the_tool_name_aliases here and by cases 90, 91 and 124 of the node harness.
+        """
+        m = re.search(r"tab = \[([^\]]*)\]\.includes\(name\)", self.js)
         known = set(re.findall(r'"([a-z]+)"', m.group(1)))
-        self.assertTrue({"chat", "monitor", "about", "settings"} <= known,
-                        f"showTab lost a view, it knows only {sorted(known)}")
-        # the branch, not the whole line: what the view loads when it opens grows, and pinning the exact
-        # text made this fail the day a third loader was added (a stale literal, not a broken page)
-        self.assertIn('if (tab === "settings") { mcpSnapshot(); loadMcp(); loadConfig();', self.js)
-        # the card the Settings list writes carries the two buttons that change the entry itself
-        self.assertIn("data-mcp-edit", self.js)
-        self.assertIn("data-mcp-del", self.js)
-        self.assertIn('$("mcp-set-list").addEventListener("click", mcpListClick);', self.js)
-        # the captions the owner deleted (AGENTS.md: never state what the reader already sees).  Pinned in both
-        # files so they cannot creep back with the next edit; neither string appears in a comment here, which
-        # is the trap that makes an assertNotIn match its own explanation (LESSONS.md).
-        for gone in ("new chats start with this", "Starts every new chat",
-                     "A server is a program that runs on this PC", "set when this chat started"):
+        self.assertTrue({"chat", "monitor", "about"} <= known, "showTab knows upstream's four views")
+        self.assertNotIn("settings", known)                     # the fourth tab is not on this branch
+        for gone in ("mcp-set-list", "mcp-set-add", "openMcpForm", "data-mcp-add"):
             self.assertNotIn(gone, self.html)
-            self.assertNotIn(gone, self.js)
-        self.assertIn('$("mcp-set-add").onclick = () => openMcpForm(null);', self.js)
-        # one write path, the same POST /mcp the switches use; add and edit carry the entry, remove the name
-        self.assertIn('mcpPostAll([{server: n, [editing ? "edit" : "add"]: entry}]', self.js)
-        self.assertIn('mcpPostAll([{server: name, remove: true}]', self.js)
 
     def test_the_mcp_card_holds_the_tool_name_aliases(self):
         """todo #mcp-tool-alias: the alias box lives under the servers, in the one card that changes MCP.  The
@@ -529,7 +483,7 @@ console.log(JSON.stringify(bad));
             self.assertIn(f'id="{el}"', self.html)
         self.assertIn('$("mcp-alias-save").onclick = mcpAliasSave;', self.js)
         self.assertIn('$("mcp-alias-box").addEventListener("input"', self.js)
-        self.assertIn("renderMcpAliases();", self.body("renderMcp"),
+        self.assertIn("renderMcpAliases();", self.body("renderMcp"),  # redrawn with the card, keeps a poll
                       "the box is redrawn with the rest of the card, so a poll keeps it current")
         # it goes through the one write path, not a fetch of its own (test_runconfig pins that there is one)
         self.assertIn("mcpWrite({mcp_aliases: aliasPairs(box.value)}", self.js)
@@ -551,46 +505,37 @@ console.log(JSON.stringify(bad));
         self.assertIn("renderMcpAliases()", box_wire)
         self.assertNotIn("mcpWrite", box_wire)
         self.assertNotIn("mcpPost", box_wire)
-        self.assertIn("runs.textContent = mcpRunsText(read());", self.js)
-        # a server entry is a command line that runs here, so the form says so before it writes, and the delete
-        # confirm is a modal naming that command (SECURITY.md)
-        self.assertIn("Runs on this PC with your rights:", self.js)
-        self.assertIn('node("div", "msg-del__quote", mcpRunsText(have))', self.js)
-        # the form's inputs carry ids, or their labels point at nothing a browser can follow
-        self.assertIn("el.id = id;", self.js)
-        # the wrench panel reaches the entry too (todo #mcp-picker-entry-points): it is a shortcut, so it carries
-        # the same three buttons, and a modal opened from it must not close the panel behind it
-        self.assertIn('add.setAttribute("data-mcp-add", "1");', self.js)
-        self.assertIn('ed.setAttribute("data-mcp-edit", s.name);', self.js)
-        self.assertIn('del.setAttribute("data-mcp-del", s.name);', self.js)
-        self.assertIn('!e.target.closest(".att-viewer")) closePopover();', self.js)
-        # the Monitor carries no MCP card at all now (todo #mcp-settings-page): status, switches, chips and the
-        # entry buttons are all in Settings, and the wrench panel is a shortcut to that same state
-        for gone in ('id="mcp-card"', 'id="mcp-list"', 'id="mcp-sum"', 'id="mcp-goto-settings"',
-                     '$("mcp-list")', '$("mcp-card")', '$("mcp-sum")'):
-            self.assertNotIn(gone, self.html, "the Monitor's MCP card is gone from the page")
-            self.assertNotIn(gone, self.js, "and nothing still tries to write it")
-        self.assertNotIn(".mcp-card__link", (Path(__file__).parent / "web" / "app.css").read_text(encoding="utf-8"))
-        # the non-info parts of the Info page moved: the run-config card and this browser's own settings
-        def section(name):
-            m = re.search(r'<section class="view view--%s".*?</section>' % name[5:], self.html, re.S)
-            return m.group(0) if m else ""
-        about, settings = section("view-about"), section("view-settings")
-        self.assertTrue(about and settings, "both sections exist")
-        for moved in ('id="cfg-card"', 'id="api-key"', 'id="dark-toggle"'):
-            self.assertIn(moved, settings, "%s belongs on the Settings tab" % moved)
-            self.assertNotIn(moved, about, "and not on the Info page")
-        for info in ('id="facts-engine"', 'id="facts-hw"', 'id="facts-api"'):
-            self.assertIn(info, about, "the Info page keeps what actually informs")
-        # and the page measures itself like the Info page, not like the dashboard
-        css = (Path(__file__).parent / "web" / "app.css").read_text(encoding="utf-8")
-        self.assertIn(".settings { max-width: 860px; }", css)
-        self.assertIn(".monitor, .about, .settings {", css)
-        self.assertIn(".view--monitor, .view--about, .view--settings, .view--experts { overflow-y: auto; }", css)
-        self.assertIn(".settings .st-card { display: flex; flex-direction: column; gap: var(--st-s-3); }", css)
-        # a textarea is not a one-line input: .st-input's 44px height and zero vertical padding made every
-        # argument list a clipped strip with no padding above the text
-        self.assertIn(".mcp-form textarea.st-input { height: auto; min-height: 6em; padding: 10px 14px;", css)
+        # PORT NOTE: the fork also carried the server ENTRY form here - the command line a server runs, said
+        # out loud before it is written, and a delete confirm naming that command (SECURITY.md) - plus the
+        # wrench panel's Add / Edit / Delete. None of it is on this branch (gap 5 in serve/test_chat_sidebar.js),
+        # so adding or removing a server means editing the run config by hand. What the card does carry:
+        self.assertIn("function mcpUndoRow()", self.js)                # one write, one way back
+        self.assertIn("mcpCostText()", self.js)
+        # PORT NOTE (policy 1, and gap 5 in serve/test_chat_sidebar.js): the fork moved the MCP controls to a
+        # fourth Settings tab and stripped the Monitor's card. Upstream keeps one card, in the Monitor, and
+        # this branch adopted that - with the fork's switches, chips, Undo and aliases grafted onto it. What
+        # still matters, and is what the old assertions were really protecting, is that there is ONE place on
+        # the page where MCP state is shown and written. A second copy is how they drift.
+        self.assertEqual(self.html.count('id="mcp-card"'), 1)
+        self.assertEqual(self.html.count('id="mcp-list"'), 1)
+        self.assertEqual(self.html.count('id="mcp-sum"'), 1)
+        self.assertEqual(self.js.count('$("mcp-list").innerHTML'), 1)     # one writer
+        for gone in ("mcp-goto-settings", "mcpSwitchState", "mcpFrozen", "chatToolsFor", "mcpDefault",
+                     "mcpSent", "updateMcpDot", "mcp-dot", "mcpDraft", "data-mcp-apply", "data-mcp-unfreeze"):
+            self.assertNotIn(gone, self.html)
+            self.assertNotIn(gone, self.js)
+        # PORT NOTE: the fork split the Info page in two - what informs, and what you change (the run-config
+        # card, the API key, the theme, the MCP server form) - on a fourth tab. Upstream keeps one About view
+        # holding all of it, and this branch took that (gap 5 in serve/test_chat_sidebar.js). What the split
+        # was protecting is still true: the controls are in one place, and the MCP switches are the same
+        # control wherever they are read.
+        about = re.search(r'<section class="view view--about".*?</section>', self.html, re.S).group(0)
+        for here in ('id="cfg-card"', 'id="api-key"', 'id="dark-toggle"',
+                     'id="facts-engine"', 'id="facts-hw"', 'id="facts-api"'):
+            self.assertIn(here, about, "%s is in the one About view" % here)
+        self.assertNotIn('view--settings', self.html)
+        # (the fork's last two rules here were for the MCP server form on its Settings tab - the textarea that
+        # is not a one-line input, and the tab's own measure. Neither is on this branch; gap 5.)
 
     def test_the_drawer_warns_before_losing_unapplied_changes(self):
         # todo #drawer-discard-warn: only Apply writes, so the X, the scrim and Escape used to throw away moved switches in silence
@@ -607,63 +552,70 @@ console.log(JSON.stringify(bad));
         self.assertIn("settings = drawerSettings();", self.js)      # Apply and the check read the controls once
         self.assertNotIn('$("scrim").onclick = () => openDrawer(false);', self.js)
 
+
     def test_markdown_for_each_author_with_a_per_message_switch(self):
-        # todo #md-per-author and #6: the drawer sets the default for each author (mine off, the model's on, as the page
-        # always drew them) and every message carries an "md" button in its meta row that overrides that one.
-        # Off is the page from before: the exact characters, and the prompt is untouched either way.
-        for el in ("s-mdmine", "s-mdtheirs"):
-            self.assertIn(f'id="{el}"', self.html)
-            self.assertIn(f'"{el}"', self.js)
-        self.assertIn("mdmine: true, mdtheirs: true", self.js)   # your own messages are formatted by default
-        self.assertIn('if (msgMd(m)) b.innerHTML = markdown(m.text || ""); else b.textContent = m.text;',
-                      self.body("msgEl"))
-        self.assertIn("data-md-toggle", self.js)                       # the button, and the handler for it
-        self.assertIn("m.md = !msgMd(m);", self.js)                    # the message keeps its own choice
-        self.assertIn("if (!busy) saveChat();", self.js)               # and it is written out with the chat
-        self.assertNotIn("mdmine", self.body("apiMessages"))           # what is sent is what was typed
-        self.assertNotIn("mdmine", self.body("userText"))
-        # the redraw on Apply must refuse to run while an answer streams: send() paints into the element it
-        # captured, and renderChat() would detach it
-        self.assertIn("if ((settings.mdmine !== mdWas || settings.mdtheirs !== thWas) && !busy) renderChat();", self.js)
-        css = (Path(__file__).parent / "web" / "app.css").read_text(encoding="utf-8")
-        self.assertIn(".st-bubble .md-plain { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; }", css)
-        self.assertIn('.st-msg__meta .st-btn--md[aria-checked="true"]', css)
-        # "on" is the same ink as the rest of that meta line, with a chip behind it - not the accent
-        on_rule = re.search(r'\.st-msg__meta \.st-btn--md\[aria-checked="true"\] \{([^}]*)\}', css).group(1)
-        self.assertNotIn("accent", on_rule)
-        self.assertIn("background", on_rule)
-        self.assertIn("margin-left: auto", css)                    # the md switch, at the right end of the row
-        # a user bubble is painted on the accent with --st-accent-ink text (components.css:66), so the markdown
-        # styles written for the answer's --st-surface bubble go unreadable there: code.inline measured
-        # #1d2226-on-#052e20 in dark (black on black) and #f7f7f7-on-#ffffff in light (white on white), and a
-        # link was accent green on the accent's own green.  Every one of them needs a user-bubble variant.
-        for sel in (".st-msg--user .st-bubble code.inline", ".st-msg--user .st-bubble a",
-                    ".st-msg--user .st-bubble blockquote", ".st-msg--user .st-bubble th",
-                    ".st-msg--user .st-bubble hr", ".st-msg--user .st-bubble h3"):
-            self.assertIn(sel, css)
+        """DROPPED, RETIRED (owner's decision, HANDOFF item 1: "per-message markdown"). The fork let the drawer
+        set markdown on or off per author and put an "md" button in every message's meta row, keeping that
+        choice on the message so it survived a reload. Upstream renders a user post as plain text (msgEl:
+        b.textContent = m.text) and the answer as markdown; the switch was not re-added.
+
+        Not silently: what the pair was really protecting is a security property, and it stays asserted - what
+        you typed can never become markup in your own bubble - which is cases 26/27 of
+        serve/test_chat_sidebar.js, and is stronger here because a user post is never parsed at all. The
+        answer's markdown renderer is pinned by test_the_page_and_its_script_are_served's siblings and by
+        case 92 of the harness (_emphasis_, ~~strike~~, rules of three or more).
+        """
+        for gone in ("s-mdmine", "s-mdtheirs", "data-md-toggle", "mdmine", "mdtheirs"):
+            self.assertNotIn(gone, self.html)
+            self.assertNotIn(gone, self.js)
+        self.assertIn("b.textContent = m.text;", self.body("msgEl"))   # a user post is never parsed
+
 
     def test_the_answer_is_updated_in_place_and_not_rebuilt(self):
-        # todo #update-in-place: the flash was the whole answer being assigned to the bubble on every frame, which threw away
-        # and re-made every element in it - each tool block's two sprite icons above all (todo #tool-click-open's clicks, and
-        # the flicker the human reported).  A part whose text did not grow must not be touched at all.
-        self.assertNotIn("answerHtml", self.js)                      # the whole-answer string builder is gone
-        self.assertIn("function renderBubble(el, m, streaming)", self.js)
-        self.assertIn("function toolSync(d, t, m, k, streaming)", self.js)   # a tool block's text, not its elements
-        self.assertIn("function markdownBlocks(text)", self.js)      # blocks, so only the last one can change
-        self.assertIn("if (w.to === p._to) return;", self.js)        # unchanged text: no work, no DOM
-        self.assertIn("old.insertAdjacentHTML(\"afterend\", last);", self.js)   # one element replaced, not the subtree
+        """RETIRED with the fork's bubble layer (HANDOFF item 3, and the owner's decision to adopt upstream's
+        render path). The todo was #update-in-place: the flash was the whole answer being reassigned to the
+        bubble every frame, throwing away and re-making every element in it - the two sprite icons per tool
+        block above all. The fork answered it with ~280 lines of parts (makePart/updatePart/renderBubble/
+        redrawBubble/toolSync). Upstream does assign the bubble once per frame, and the owner kept that.
+
+        Not silently - the four things that layer was for are each fixed against the simpler path, and each is
+        covered where it is fixed:
+          the reader's selection survives a rebuild (readerHasSelection, and the case that drives it);
+          a code block, a tool argument box and a thinking body keep their scroll across the rebuild
+            (SCROLL_BOXES in updateAssistant; pinned by test_a_code_block_has_its_own_scroll_box and
+            test_the_thinking_block_follows_only_if_you_were_at_its_bottom here, and by case 30 there);
+          an open block's state lives on the message, not on the element about to be thrown away (cases 22, 23,
+            24, 45, 48 and ThinkingPerRound below);
+          a failed turn keeps its thinking, its calls and its half-written answer (syncError, test_nothing_
+            pretends_to_be_output, and the case that drives a turn that fails mid-stream).
+        The flicker that started it was re-making <use> references 60 times a second; the symbols are inlined
+        into the page by the server now, so no frame fetches anything.
+        """
+        self.assertIn("bubble.innerHTML = answerHtml(m);", self.body("updateAssistant"))
+        self.assertIn("readerHasSelection(bubble)", self.body("updateAssistant"))
+        for gone in ("function renderBubble", "function redrawBubble", "function bubbleParts",
+                     "function makePart", "function updatePart", "function toolSync", "const toolSync"):
+            self.assertNotIn(gone, self.js)          # named in comments, defined nowhere - that is the point
+
 
     def test_a_tool_block_opens_on_the_click_and_not_on_a_rebuild(self):
-        # todo #tool-click-open: the answer's bubble is rewritten every animation frame while it streams.  The click handler used
-        # to prevent the browser's own opening and ask for a rebuild, so a click whose mousedown and mouseup
-        # straddled a rebuild landed on a node that was gone and did nothing.
+        """todo #tool-click-open, retargeted (policy 1). The invariant is the one the owner reported: a click on
+        a tool block must land, even when the answer is being rewritten around it. The two designs differ in
+        who does the opening. The fork let the browser open the <details> and recorded the state in a toggle
+        listener, because its bubble layer kept the element alive; upstream replaces the bubble's markup every
+        frame, so the node under the pointer is gone before the next paint and the page takes the click itself:
+        preventDefault, then the choice goes on the message. The toggle listener now carries only the thinking
+        blocks. Case 24 of serve/test_chat_sidebar.js drives both.
+        """
         click = re.search(r'\$\("chat"\)\.addEventListener\("click", \(e\) => \{(.*?)\n\}\);', self.js, re.S).group(1)
-        self.assertNotIn("preventDefault", click)                    # nothing stands between the click and the details
-        self.assertNotIn("tool-call", click)                         # and the tool blocks are not its business
+        self.assertIn('const sum = e.target.closest(".tool-call > summary");', click)
+        self.assertIn("e.preventDefault();", click)                    # the page takes it, deliberately
+        self.assertIn("t.open = !toolOpen(t, m, k, !!(busy && busy.msg === m));", click)
+        # a click flips what the POLICY would have shown, not what is stored: with "always" the block is open
+        # before anyone touches it, and `!t.open` on an unset flag would answer that first click by doing nothing
         toggle = re.search(r'\$\("chat"\)\.addEventListener\("toggle", \(e\) => \{(.*?)\n\}, true\);', self.js, re.S).group(1)
-        self.assertIn('classList.contains("tool-call")', toggle)     # the state is taken from what the browser did
-        self.assertIn("t.open = d.open", toggle)
-        self.assertIn("syncToolBody(", toggle)                      # the body an unopened block was built without
+        self.assertIn('if (d.tagName !== "DETAILS" || !d.classList.contains("think")', toggle)
+        self.assertNotIn("t.open = d.open", toggle)                    # tool blocks are the click's business
 
     def test_show_thinking_is_one_three_way_control_for_both_kinds(self):
         # todo #keep-thinking-open and #4, and the fold switch that joined them, are now one segmented control: the drawer used
@@ -682,10 +634,13 @@ console.log(JSON.stringify(bad));
         self.assertIn('settings.show === "live" ? (toolLive(t) ||', self.js)   # live: while it happens, and until
                                                                        # the model moves on (see toolFollowed)
         self.assertIn('const toolLive = (t) => t.state === "writing" || t.state === "running";', self.js)
-        think = self.body("syncThink")
-        self.assertIn('settings.show === "always" ? true', think)            # the thinking half
+        think = self.body("thinkHtml")                                  # the thinking half, per round
+        self.assertIn('settings.show === "always" ? true', think)
         self.assertIn('settings.show === "live" ? liveRun : false;', think)
-        self.assertIn('if (det.dataset.touched !== "1" && det.open !== wantOpen)', think)   # a click wins
+        self.assertIn("(m._thinkOpen && m._thinkOpen[r.i] !== undefined) ? !!m._thinkOpen[r.i]", think)
+        # the reader's choice lives on the message, keyed by round: the element is rebuilt every frame, so a
+        # choice kept on it (the fork's det.dataset.touched) would be thrown away by the next token
+        self.assertNotIn("dataset.touched", self.js)
         # an old settings object has the four as booleans; map them once rather than let a saved true/false
         # decide how the drawer looks
         mig = self.body("migrateShow")
@@ -694,8 +649,10 @@ console.log(JSON.stringify(bad));
         self.assertIn("(s.openthink === true || s.opentools === true) ? \"always\"", mig)
         self.assertIn('s.show === false ? "folded"', mig)
         self.assertIn("for (const k of [\"openthink\", \"opentools\", \"autofold\"]) delete out[k];", mig)
-        self.assertIn("migrateShow(store.get(\"sampling\", {}))", self.js)    # and it runs on load
-        self.assertIn('open ? toolBodyHtml(t) : ""', self.js)                # the body exists only while open
+        self.assertIn("let settings = migrateShow({...DEFAULTS, ...store.get(\"sampling\", {})});", self.js)
+        tool = self.body("toolHtml")
+        self.assertIn("if (open) {", tool)                                     # the body exists only while open
+        self.assertIn("const open = toolOpen(t, m, k, streaming);", tool)      # ...and the policy decides that
         # the control's box sizes itself to its buttons: .seg was a fixed 4-column grid, which left an empty
         # cell behind a 3-option control (Thinking has four, Show thinking has three)
         css = (Path(__file__).parent / "web" / "app.css").read_text(encoding="utf-8")
@@ -710,35 +667,55 @@ console.log(JSON.stringify(bad));
         # and no control could reclaim it.  A thinking block never did that, because its "the reader touched
         # this" lives on the DOM element.  Now both are display state: dropped when the turn ends, and kept out
         # of the record on the way out and on the way back in.
-        self.assertIn("for (const t of m.tools || []) delete t.open;", self.body("send"))
+        self.assertIn("for (const m of messages) for (const t of m.tools || []) delete t.open;", self.body("send"))
         # cleanMessages lives in history.js upstream; it keeps the flag out of the record on the way out
-        self.assertIn("open: undefined", self.body("cleanMessages", self.history))
-        self.assertIn("chats = dropToolOpen(await chatStore.all())", self.body("openChats", self.ui))  # records arriving
+        clean = self.block("const cleanMessages", "\n  // The preview of a picture", self.history)
+        self.assertIn("open: undefined", clean)
+        # ...and a record that already carries one is stripped on the way IN. It is stripped per chat, over that
+        # chat's messages: a record is {id, title, time, messages}, so mapping the chat list itself matched
+        # nothing and a stored open:true kept pinning its block open. Caught by case 49 of the node harness.
+        self.assertIn("chats = (await chatStore.all()).map(dropToolOpenChat);", self.body("openChats", self.ui))
         self.assertIn("fromScreen ? messages : dropToolOpen(store.get(\"chat\", []))",            # older page wrote
             self.ui)
         self.assertIn("const dropToolOpen = (list) =>", self.ui)
+        self.assertIn("const dropToolOpenChat = (c) => ({...c, messages: dropToolOpen(c.messages)});", self.ui)
         # and the page's own open/close must not be mistaken for the reader's.  This is a comparison, not a
         # consumed flag: a browser queues the toggle event, so with two events in flight the first used to eat
         # the flag and the second - the page's own change - was read as a click, which set t.open and meant the
         # block never folded again until send() cleared it at the end of the turn.
-        self.assertIn("if (d.open !== open) d.open = open;", self.body("toolSync"))
+        # and the page's own open/close must never be mistaken for the reader's. Upstream never changes an
+        # open attribute behind the reader's back - the click is the only thing that sets t.open, and the
+        # rebuild reads it back out of the message - so the two-events-in-flight hazard that the fork's
+        # comparison was guarding has no path here. The toggle listener takes thinking only.
         toggle = re.search(r'\$\("chat"\)\.addEventListener\("toggle", \(e\) => \{(.*?)\n\}, true\);', self.js, re.S).group(1)
-        tool_branch = toggle.split('if (!d.classList.contains("think"))')[0]
-        self.assertIn("if (d.open === toolOpen(t, m, +d.dataset.tool, !!(busy && busy.msg === m))) return;", tool_branch)
-        self.assertNotIn("_auto", tool_branch)         # the thinking branch keeps its flag; this one must not
-        # m.md is still kept: the human chose that per message and asked for it to survive a reload
-        self.assertIn("m.md = !msgMd(m);", self.js)
+        self.assertNotIn("t.open", toggle)
+        # (the fork's last line here was `m.md = !msgMd(m)`: the per-message markdown choice, kept on the
+        # message so it survived a reload. Dropped with the switch itself - see
+        # test_markdown_for_each_author_with_a_per_message_switch.)
+
 
     def test_the_fold_knows_when_a_thought_is_over(self):
-        # "the last run while streaming" is not when a thought is over: while a tool round runs thinkRuns still
-        # reports one run, so that rule would hold it open through the whole call.  Two signals say it is
-        # finished - cut (a call starts where the run ends) and tstart (answer text grew past where the run
-        # began, stamped in send() as m.rts).  m.rts is numbers only, so the replay cannot change.
-        think = self.body("syncThink")
-        self.assertIn("const liveRun = p.i === p.runs - 1 && streaming && !p.cut && !(p.tstart != null && m.text.length > p.tstart);", think)
-        self.assertIn("return {...r, i, secs, cut: i < cuts.length, tstart: (m.rts || [])[i]};", self.body("thinkRuns"))
-        self.assertIn("(m.rts = m.rts || [])[roundCuts(m).length] = m.text.length;", self.body("startTurn"))
-        self.assertIn("p.secs = w.secs; p.cut = w.cut;", self.js)            # the part refreshes the ones that grow
+        """"the last run while streaming" is not when a thought is over: while a tool round runs, thinkRuns
+        still reports one run, so that rule would hold it open through the whole call. Two signals say it is
+        finished - `cut` (a call starts where the run ends) and `tstart` (answer text grew past where the run
+        began, stamped as m.rts). m.rts is numbers only, so the replay cannot change.
+
+        Retargeted to where the rule lives now: thinkRuns computes the signals, thinkHtml applies them. The
+        fork's syncThink was its bubble layer. The stamps are pinned by cases 46 and 47 of
+        serve/test_chat_sidebar.js, which drive a real stream through send() rather than setting rts by hand -
+        the trap LESSONS.md names, where a test that supplies the stamp cannot see it missing.
+        """
+        runs = self.body("thinkRuns")
+        self.assertIn("return {...r, i, secs, cut: i < cuts.length, tstart: (m.rts || [])[i]};", runs)
+        think = self.body("thinkHtml")
+        self.assertIn("const liveRun = streaming && r.i === last && !r.cut && !(r.tstart != null && (m.text || \"\").length > r.tstart);",
+                      think)
+        self.assertIn('settings.show === "live" ? liveRun : false;', think)
+        # where the stamps come from: the run after a call in onTool, the first run in the stream loop
+        self.assertIn("(m.rts = m.rts || [])[roundCuts(m).length] = (m.text || \"\").length;", self.js)
+        self.assertIn("if (!m.reasoning || (lastTool && lastTool.rat === m.reasoning.length))", self.js)
+        # display only: m.rts holds numbers, never text, so the replay cannot change - the byte-for-byte
+        # tripwire is case 33/45 of serve/test_chat_sidebar.js, which compares the replayed turns to a literal
 
     def test_the_single_chat_mode_and_its_migration(self):
         """DROPPED FEATURE, KEPT MODE (owner's decision): the fork removed single-chat mode entirely
@@ -754,12 +731,17 @@ console.log(JSON.stringify(bad));
         self.assertIn("chatStore.put(H.cleanChat(c));", self.ui)     # ... and is written back like any other
 
     def test_the_list_stays_in_the_browser(self):
-        self.assertIn('idb.open("strata", 1)', self.page)             # a chat can be megabytes; localStorage is ~5 MB
-        self.assertIn('createObjectStore("chats", {keyPath: "id"})', self.js)
-        self.assertIn("function putChat(c)", self.js)                     # one record per chat, not the whole list
-        self.assertIn("function dropChat(c)", self.js)
-        self.assertNotIn('fetch("chats"', self.js)                        # nothing about it goes to the server
-        self.assertIn("function chatTitle(c)", self.js)                   # the name: what the user called it, else the first question
+        # PORT: upstream took the store out of app.js into serve/web/chatstore.js, and the title rule into
+        # history.js. Same contract, different file - and the file is asserted, because "the list is the
+        # browser's, not the server's" is the point.
+        self.assertIn('idb.open("strata", 1)', self.store)
+        self.assertIn('createObjectStore("chats", {keyPath: "id"})', self.store)
+        self.assertIn("function put(chat)", self.store)                   # one record per chat, not the whole list
+        self.assertIn("function remove(id)", self.store)
+        self.assertIn("chatStore.put(H.cleanChat(c", self.ui)             # the page writes through that store
+        for src in (self.js, self.ui, self.store):
+            self.assertNotIn('fetch("chats"', src)                        # nothing about it goes to the server
+        self.assertIn("function chatTitle(c, untitled", self.history)     # what the user called it, else the first question
 
     def test_the_read_takes_the_result_from_the_request(self):
         # oncomplete is the transaction's event, and the store has no result: reading there gives nothing
@@ -779,58 +761,113 @@ console.log(JSON.stringify(bad));
                                                                         # list is drawn when the read comes back
         self.assertIn('if (!db) problem("memory");', self.body("start", self.store))   # private mode: memory, and it says so
 
+
     def test_a_write_the_browser_refuses_still_shows_the_change(self):
-        for name in ("putChat", "dropChat"):
-            self.assertIn("renderSidebar()", self.body(name))            # memory only: the list has to update
-        # a request that fails because the storage is full aborts the transaction, so it fires abort, not error
-        quota = self.body("onQuota")
+        """Retargeted to upstream's split (policy 1): chatstore.js owns the store and reports the kind of
+        problem once; chats-ui.js owns the list and re-renders it. The fork had putChat/dropChat in app.js,
+        rendering as it wrote. The invariant is unchanged - a browser that refuses the write must not also
+        refuse the screen - and it is now pinned on both halves, plus the memory-only path end to end in
+        case 6 of serve/test_chat_sidebar.js.
+        """
+        # the store: a request that fails because the storage is full aborts the transaction, so it fires
+        # abort, not error
+        quota = self.body("watch", self.store)
         self.assertIn("t.onerror = warn; t.onabort = warn;", quota)
-        self.assertIn('t.error.name === "QuotaExceededError"', quota)    # the message is about a full storage
-        for name in ("writeChat", "dropRecord"):
-            self.assertIn("onQuota(t)", self.body(name))
+        self.assertIn('t.error.name === "QuotaExceededError"', quota)      # the message is about a full storage
+        self.assertIn('return {start, all, put, remove, get usable()', self.store)   # the page asks, once
+        # and a connection the browser closed under the page degrades to memory rather than taking the start
+        # down with it (the transaction THROWS; case 126 of the harness drives it)
+        self.assertEqual(self.store.count("catch (e) { problem(\"failed\")"), 3)
+        # the list: the row changes whether or not the record did
+        self.assertIn("renderSidebar();", self.body("deleteChat", self.ui))
+        self.assertIn("renderChat();", self.body("showChat", self.ui))     # renderChat renders the list
+
 
     def test_the_list_is_rendered_once_per_change(self):
-        # the record helpers write without rendering, so a caller that renders does not render twice
-        self.assertIn("writeChat", self.body("showChat"))
-        self.assertNotIn("putChat", self.body("showChat"))
-        self.assertIn("dropRecord", self.body("deleteChat"))
-        self.assertNotIn("dropChat", self.body("deleteChat"))
+        """Retargeted to upstream's names (putChat/dropChat and writeChat/dropRecord were the fork's). The rule
+        is the one that stops a double render: the write helpers write, and exactly one caller renders.
+        """
+        show = self.body("showChat", self.ui)
+        self.assertIn("chatStore.put(H.cleanChat(chat))", show)
+        self.assertNotIn("renderSidebar();", show)          # renderChat, called next, renders the list
+        self.assertIn("renderChat();", show)
+        dele = self.body("deleteChat", self.ui)
+        self.assertIn("chatStore.remove(c.id);", dele)
+        self.assertIn("else renderSidebar();", dele)        # only when the open chat is not the one removed
+
 
     def test_a_new_chat_stays_empty_after_a_reload(self):
-        # the bug reported on #1787: the single chat from before the switch must not be copied into an empty chat
-        history = self.body("openHistory")
-        self.assertIn("chats = db ? await allChats() : []", history)
-        self.assertIn("const old = fromScreen ? messages : dropToolOpen(store.get(\"chat\", []))", history)
+        """The bug reported on #1787: the single chat from before the switch must not be copied into an empty
+        chat on every load. Retargeted to upstream's name for the read - openChats, in chats-ui.js.
+        """
+        open_chats = self.body("openChats", self.ui)
+        self.assertIn("chats = (await chatStore.all()).map(dropToolOpenChat);", open_chats)
+        self.assertIn("const old = fromScreen ? messages : dropToolOpen(store.get(\"chat\", []))", open_chats)
+        self.assertIn("if (!chats.length) {", open_chats)   # the old single chat is read only when the store is empty
+
 
     def test_new_chat_never_clears_the_chat_you_are_in(self):
-        # the old page had a "New chat" that emptied the one chat and offered an Undo.  With the list always on,
-        # New chat starts another conversation and the one you were in stays where it is.
-        self.assertIn('$("new-btn").onclick = () => startChat();', self.js)
-        self.assertNotIn("The last one was cleared.", self.js)             # the off-mode Undo toast is gone
+        """Retargeted after the owner kept upstream's single-chat mode. The fork removed the mode, so "New chat"
+        always started another conversation and the one you were in stayed in the list. Upstream keeps both
+        buttons, and which one you have depends on the chatList switch: with the list on, the rail's New chat
+        starts another conversation (startChat, and its toast says where the old one went); with it off, the
+        composer's New chat clears the one chat, with an Undo - the page from before. Both are pinned here so
+        neither path can quietly lose the other's behaviour.
+        """
+        self.assertIn('$("sidebar-new").onclick = startChat;', self.ui)
+        self.assertIn("The one you were in is in the list on the left.", self.ui)   # list on: nothing is cleared
+        self.assertIn('$("new-btn").onclick = () => {', self.js)                    # list off: clear, with an Undo
+        self.assertIn("The last one was cleared.", self.js)
+        self.assertIn('$("new-btn").hidden = on;', self.ui)                         # only one of the two shows
+        blank = self.body("startChat", self.ui)
+        self.assertIn("const blank = chats.find((c) => !c.messages.length);", blank)  # at most one blank row
 
     def test_attachment_bytes_are_kept_in_the_record(self):
-        # the IndexedDB record keeps image data URLs and file text so a reloaded post can still show and open its
-        # attachments (todo #edit-posts / store-full-attachments).  There used to be a second path that stripped
-        # them for the localStorage single chat; that mode is gone (todo #drop-single-chat), so the parameter
-        # that chose between them is gone with it - a switch nothing can set is a switch that gets misread later.
-        clean = re.search(r"const cleanMessages = .*?;\n", self.js, re.S).group(0)
-        self.assertIn("images: (m.images || []).map((i) => ({name: i.name, url: i.url})),", clean)
-        self.assertIn("files: (m.files || []).map((f) => ({name: f.name, text: f.text})),", clean)
-        self.assertNotIn("keepBytes", self.js)
-        self.assertNotIn("cleanMessages(messages, false)", self.js)
+        """CHANGED TO UPSTREAM'S CONTRACT (policy 1). The fork kept a post's image data URLs and file text in
+        the IndexedDB record, so a reloaded post could still show and open its attachments. Upstream's
+        cleanMessages (serve/web/history.js, #5998 review) keeps the name plus a JPEG preview this page made,
+        capped at THUMB_MAX_CHARS, because a chat of original-size pictures runs into the same browser storage
+        quota that test_a_write_the_browser_refuses_still_shows_the_change warns about. The loss is visible
+        rather than silent: msgEl shows the preview for a reloaded post, and StrataHistory.lostAttachments and
+        draftOf count and name the attachments that can no longer be sent again.
+
+        The rule is pinned where it lives - serve/test_web_history.js (makeThumb, validThumb, lostAttachments,
+        and msgEl's shownSrc line) and serve/test_web_history.py
+        (test_pictures_and_files_are_kept_as_names_only). What is asserted here is only the shape of the record.
+        """
+        clean = self.block("const cleanMessages", "\n  // The preview of a picture", self.history)
+        self.assertIn("validThumb(i.thumb) ? {name: i.name, thumb: i.thumb} : {name: i.name}", clean)
+        self.assertIn("files: (m.files || []).map((f) => ({name: f.name}))", clean)
+        self.assertNotIn("keepBytes", self.js)                  # the parameter that chose between the two is gone
+
 
     def test_the_search_and_the_day_groups(self):
-        render = self.body("renderSidebar")
-        self.assertIn("chatTitle(c).toLowerCase().includes(q)", render)
-        self.assertIn("c.messages.some((m) => (m.text || \"\").toLowerCase().includes(q))", render)
-        self.assertIn("function groupName(t)", self.js)
+        """Retargeted to upstream's split (policy 1): the search and the grouping are pure functions in
+        history.js - filterChats and groupKey - which is why they can be tested without a page at all
+        (serve/test_web_history.js), and chats-ui.js only turns a group key into a word the reader sees. The
+        fork's quarter buckets past 30 days are not ported; the calendar-day rule that made "Yesterday" mean
+        yesterday IS (todo #sidebar-yesterday), pinned in both suites.
+        """
+        filt = self.body("filterChats", self.history)
+        self.assertIn("chatTitle(c, untitled).toLowerCase().includes(q)", filt)
+        self.assertIn('c.messages.some((m) => (m.text || "").toLowerCase().includes(q))', filt)
+        self.assertIn(".sort((a, b) => b.time - a.time)", filt)             # newest first
+        self.assertIn("const list = H.filterChats(chats, sidebarQuery, untitled());", self.body("renderSidebar", self.ui))
+        self.assertIn("function groupName(key)", self.ui)
         for group in ("Today", "Yesterday", "Previous 7 days", "Previous 30 days", "Older"):
-            self.assertIn(f'"{group}"', self.js)
+            self.assertIn(f'"{group}"', self.ui)
+        keys = self.body("groupKey", self.history)
+        self.assertIn("const days = dayNo(now) - dayNo(t);", keys)          # calendar days, not 24-hour periods
 
     def test_the_open_chat_is_what_a_request_is_built_from(self):
         self.assertIn("messages = c.messages", self.page)                # the list and the screen share the array
-        self.assertIn("function apiMessages(c = chat)", self.js)
-        self.assertIn("function showChat(c)", self.js)
+        # upstream's apiMessages() reads the page's `messages`, which IS the open chat's array (setMessages
+        # keeps them the same object). The fork passed the chat because its queue could build a request for a
+        # chat that was not on screen; with upstream's one-park model there is no such case.
+        self.assertIn("function apiMessages()", self.js)
+        self.assertIn("for (const m of messages)", self.body("apiMessages"))
+        self.assertIn("function showChat(c)", self.ui)
+        self.assertIn("if (chat) chat.messages = next;", self.body("setMessages", self.ui))
 
 
 
@@ -936,9 +973,16 @@ class NothingGoesToTheServer(unittest.TestCase):
             return error.code, error.read().decode()
 
     def test_the_page_and_its_script_are_served(self):
-        code, body = self.get("/web/app.js")
+        code, app = self.get("/web/app.js")
         self.assertEqual(code, 200)
-        self.assertIn('idb.open("strata", 1)', body)                       # the script that keeps the list
+        # the list moved into its own module; what still has to be true is that the page loads it, and that the
+        # script which keeps chats in this browser is the one being served
+        code, store = self.get("/web/chatstore.js")
+        self.assertEqual(code, 200)
+        self.assertIn('idb.open("strata", 1)', store)
+        html = (Path(__file__).parent / "web" / "index.html").read_text(encoding="utf-8")
+        self.assertIn('src="web/chatstore.js"', html)
+        self.assertLess(html.index('src="web/chatstore.js"'), html.index('src="web/app.js"'))
 
     def test_there_is_no_chat_history_endpoint(self):
         for path in ("/chats", "/api/chats", "/history", "/api/history"):

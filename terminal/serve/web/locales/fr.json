@@ -13,6 +13,7 @@
   "chat.copyAnswer": "Copier la réponse",
   "chat.deleted": "Conversation supprimée",
   "chat.empty": "Posez n’importe quelle question",
+  "chat.emptyDown": "{model} ne tourne pas pour le moment. Démarrez le serveur, ou rechargez une fois qu'il est actif.",
   "chat.emptyModel": "{model} tourne sur ce PC. Rien n’en sort.",
   "chat.image": "image",
   "chat.interrupted": "Interrompue",
@@ -205,6 +206,7 @@
   "pill.readingPct": "Lecture du prompt · {pct} %",
   "pill.unloaded": "Déchargé",
   "pill.unreachable": "Serveur injoignable",
+  "pill.waitingTool": "En attente · {tool}",
   "preview.confirm": "Exécuter ce code avec ses scripts ?\n\nIl s’exécute dans votre navigateur, coupé de cette conversation et du réseau, mais il peut quand même bloquer l’onglet, et c’est du code écrit par le modèle.\n\nSeulement ce bloc, et seulement jusqu’à la fermeture de l’aperçu.",
   "preview.runScripts": "Exécuter les scripts",
   "preview.showCode": "Afficher le code",
@@ -286,5 +288,6 @@
   "mcp.useServer": "Utiliser le serveur MCP {name}",
   "mcp.aliasNone": "aucun",
   "mcp.aliasDead": "il n'y a pas d'outil nommé {tool} à atteindre",
-  "mcp.aliasesSaved": "Alias enregistrés"
+  "mcp.aliasesSaved": "Alias enregistrés",
+  "page.failed": "Un élément de la page a échoué"
 }
