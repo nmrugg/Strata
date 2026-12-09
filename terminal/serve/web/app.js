@@ -514,6 +514,303 @@ const promptCached = (live) => live.prompt_cached || 0;
 const promptNew = (live) => Math.max(0, (live.prompt_read || 0) - promptCached(live));
 const promptUnreused = (live) => Math.max(0, (live.prompt_total || 0) - promptCached(live));
 
+// PORT (fork, todo #import-export): conversations as files - out to llama.cpp and back in. A .jsonl line is
+// OpenAI `messages` so any other tool can read it, plus a `strata` sidecar carrying what OpenAI's shape has
+// no room for (message ids, thinking, tool calls, attachments, usage) - so a chat that leaves this page can
+// come back without losing the parts that make it editable.
+const safeFileName = (t) => String(t || "").replace(/[\\/:*?"<>|]+/g, "_").trim().slice(0, 60) || "chat";
+function chatToJsonl(c) {
+  const messages = c.messages.map((m) => {
+    if (m.role === "user") {
+      const imgs = (m.images || []).filter((i) => i.url);
+      return {role: "user", content: imgs.length ? [{type: "text", text: m.text || ""},
+        ...imgs.map((i) => ({type: "image_url", image_url: {url: i.url}}))] : (m.text || "")};
+    }
+    return {role: "assistant", content: m.text || ""};
+  });
+  return JSON.stringify({title: H.chatTitle(c, untitled()), time: c.time, messages,
+    strata: {id: c.id, messages: c.messages.map((m) => ({id: m.id, role: m.role, time: m.time,
+      reasoning: m.reasoning, tools: m.tools, images: m.images, files: m.files, usage: m.usage}))}});
+}
+function parseChatsJsonl(text) {
+  const out = [];
+  for (const line of String(text || "").split("\n")) {
+    const s = line.trim(); if (!s) continue;
+    let obj; try { obj = JSON.parse(s); } catch (e) { continue; }
+    const msgs = obj.messages || [];
+    const sm = (obj.strata && obj.strata.messages) || [];
+    const messages = msgs.map((m, i) => {
+      const extra = sm[i] || {};
+      const base = {id: extra.id || mid(), role: m.role === "user" ? "user" : "assistant",
+                    time: extra.time || obj.time || Date.now(), images: extra.images || [], files: extra.files || [],
+                    reasoning: extra.reasoning || "", tools: extra.tools || []};
+      if (extra.usage) base.usage = extra.usage;
+      if (m.role === "user") {
+        base.text = typeof m.content === "string" ? m.content
+          : (Array.isArray(m.content) ? m.content.filter((x) => x.type === "text").map((x) => x.text).join("") : "");
+      } else base.text = typeof m.content === "string" ? m.content : "";
+      return base;
+    });
+    if (messages.length) out.push({id: (obj.strata && obj.strata.id) || H.newChat().id,
+                                   title: obj.title || "", time: obj.time || Date.now(), messages});
+  }
+  return out;
+}
+// llama.cpp's own session format: a `session` header naming the current node, then `message` rows linked by
+// `parent`, each with `toolCalls` / `toolCallId` and `reasoningContent`, and attachments under `extra`
+// (TEXT -> file, IMAGE -> image). Walking from the current node back to the root gives the conversation as
+// llama.cpp was actually reading it - a branch that was not current stays out. Its rounds are then folded
+// back into the one Strata message they belong to, so an imported chat is editable here rather than a chain
+// of half-turns: the assistant text is the last one in the round, the tool results attach by call id, and
+// the reasoning carries over.
+function parseLlamaJsonl(text) {
+  const lines = String(text || "").split("\n").map((l) => l.trim()).filter(Boolean);
+  let session = null; const msgs = [];
+  for (const l of lines) {
+    let o; try { o = JSON.parse(l); } catch (e) { continue; }
+    if (o.type === "session") session = o;
+    else if (o.type === "message" && o.message) msgs.push(o.message);
+    else if (o.messages) { const c = parseChatsJsonl(l); if (c.length) return c; }   // our own JSONL line
+  }
+  if (!msgs.length) return [];
+  const byId = new Map(); msgs.forEach((m) => byId.set(m.id, m));
+  const leaf = (session && session.currNode && byId.has(session.currNode))
+    ? session.currNode : msgs[msgs.length - 1].id;
+  const path = []; let node2 = byId.get(leaf), guard = 0;
+  while (node2 && guard++ < 10000) { path.unshift(node2); node2 = node2.parent ? byId.get(node2.parent) : null; }
+  const parseArgs = (raw) => { try { return JSON.parse(raw || "{}"); } catch (e) { return {}; } };
+  const out = [];
+  let cur = null;
+  for (const m of path) {
+    if (m.role === "system") continue;                 // the root and the system turn are not conversation
+    if (m.role === "user") {
+      const u = {id: mid(), role: "user", text: typeof m.content === "string" ? m.content : "",
+                 time: m.timestamp || Date.now(), images: [], files: [], reasoning: "", tools: []};
+      for (const a of (m.extra || [])) {
+        // llama.cpp has used both spellings across versions; accept either rather than dropping the attachment
+        if (a.type === "TEXT") {
+          u.files.push({name: a.file_name || a.name || "file.txt",
+                        text: a.file_text !== undefined ? a.file_text : (a.content || "")});
+        } else if (a.type === "IMAGE") {
+          u.images.push({name: a.image_name || a.name || "image.png",
+                         url: a.image_url || a.base64Url || a.url || ""});
+        }
+      }
+      out.push(u); cur = null;
+    } else if (m.role === "assistant") {
+      if (!cur) { cur = {id: mid(), role: "assistant", text: "", time: m.timestamp || Date.now(),
+                         images: [], files: [], reasoning: "", tools: []}; out.push(cur); }
+      const re = m.reasoningContent || m.reasoning || "";
+      if (re) cur.reasoning = cur.reasoning ? `${cur.reasoning}\n\n${re}` : re;
+      // where this round's calls sit in the text and the reasoning. The replay (apiMessages/assistantMessages)
+      // rebuilds the turn from these offsets, and a chat imported without them cannot be re-sent as the
+      // engine read it - so an imported conversation would break the prefix on its very next message.
+      const atPos = cur.text.length, ratPos = cur.reasoning.length;
+      if (m.content) cur.text = m.content;
+      for (const tc of (m.toolCalls || [])) {
+        cur.tools.push({id: tc.id || mid(), name: (tc.function || {}).name, arguments: parseArgs((tc.function || {}).arguments),
+                        at: atPos, rat: ratPos, state: "running"});
+      }
+    } else if (m.role === "tool") {
+      const t = cur && cur.tools.find((x) => x.id === m.toolCallId);
+      if (t) { t.result = typeof m.content === "string" ? m.content : ""; t.ok = true; t.state = "done"; }
+    }
+  }
+  if (!out.length) return [];
+  return [{...H.newChat(), title: (session && session.name) || "", messages: out}];
+}
+
+// A zip written STORED (method 0): the browser can inflate a Deflate entry on the way in, but there is no
+// streaming deflater in the DOM, and hand-rolling one inside a single-file app is not worth it. What llama.cpp
+// and every other unzipper needs is a correct archive, not a compressed one.
+let CRC_TABLE = null;
+function crc32(buf) {
+  if (!CRC_TABLE) {
+    CRC_TABLE = new Uint32Array(256);
+    for (let n = 0; n < 256; n++) {
+      let c = n;
+      for (let k = 0; k < 8; k++) c = (c & 1) ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1);
+      CRC_TABLE[n] = c >>> 0;
+    }
+  }
+  let c = 0xFFFFFFFF;
+  for (let i = 0; i < buf.length; i++) c = CRC_TABLE[(c ^ buf[i]) & 0xFF] ^ (c >>> 8);
+  return (c ^ 0xFFFFFFFF) >>> 0;
+}
+function zipTexts(files) {
+  const td = new TextEncoder(); let offset = 0; const parts = [], centrals = [];
+  for (const f of files) {
+    const name = td.encode(f.name), data = td.encode(f.text), crc = crc32(data);
+    const lh = new Uint8Array(30 + name.length); const v = new DataView(lh.buffer);
+    v.setUint32(0, 0x04034b50, true); v.setUint16(4, 20, true); v.setUint16(8, 0, true);
+    v.setUint32(14, crc, true); v.setUint32(18, data.length, true); v.setUint32(22, data.length, true);
+    v.setUint16(26, name.length, true);
+    lh.set(name, 30); parts.push(lh, data);
+    const cd = new Uint8Array(46 + name.length); const cv = new DataView(cd.buffer);
+    cv.setUint32(0, 0x02014b50, true); cv.setUint16(4, 20, true); cv.setUint16(6, 20, true); cv.setUint16(10, 0, true);
+    cv.setUint32(16, crc, true); cv.setUint32(20, data.length, true); cv.setUint32(24, data.length, true);
+    cv.setUint16(28, name.length, true); cv.setUint32(42, offset, true); cd.set(name, 46); centrals.push(cd);
+    offset += lh.length + data.length;
+  }
+  let cdSize = 0; for (const c of centrals) cdSize += c.length;
+  const eocd = new Uint8Array(22); const ev = new DataView(eocd.buffer);
+  ev.setUint32(0, 0x06054b50, true); ev.setUint16(8, centrals.length, true); ev.setUint16(10, centrals.length, true);
+  ev.setUint32(12, cdSize, true); ev.setUint32(16, offset, true);
+  return new Blob([...parts, ...centrals, eocd], {type: "application/zip"});
+}
+// Read a zip back: central directory first, then each local header. A Deflate entry (what llama.cpp and every
+// command-line zip write) is inflated with DecompressionStream, which is in every current browser; a stored
+// entry is the bytes as they are.
+async function unzipEntries(input) {
+  const buf = (input && typeof input.arrayBuffer === "function") ? await input.arrayBuffer() : input;
+  const dv = new DataView(buf), u8 = new Uint8Array(buf);
+  let eocd = -1;
+  for (let i = buf.byteLength - 22; i >= 0 && i > buf.byteLength - 66000; i--) {
+    if (dv.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
+  }
+  if (eocd < 0) return [];
+  const count = dv.getUint16(eocd + 10, true); let off = dv.getUint32(eocd + 16, true);
+  const td = new TextDecoder(), files = [];
+  for (let n = 0; n < count; n++) {
+    if (dv.getUint32(off, true) !== 0x02014b50) break;
+    const method = dv.getUint16(off + 10, true), csize = dv.getUint32(off + 20, true);
+    const nlen = dv.getUint16(off + 28, true), elen = dv.getUint16(off + 30, true), clen = dv.getUint16(off + 32, true);
+    const lho = dv.getUint32(off + 42, true);
+    const name = td.decode(u8.subarray(off + 46, off + 46 + nlen));
+    const lnlen = dv.getUint16(lho + 26, true), lelen = dv.getUint16(lho + 28, true);
+    const dstart = lho + 30 + lnlen + lelen;
+    const raw = u8.subarray(dstart, dstart + csize);
+    let text = null;
+    try {
+      if (method === 0) text = td.decode(raw);
+      else if (method === 8 && typeof DecompressionStream === "function") {
+        const ds = new DecompressionStream("deflate-raw");
+        const stream = new Blob([raw]).stream().pipeThrough(ds);
+        text = await new Response(stream).text();
+      }
+    } catch (e) { text = null; }
+    if (text !== null) files.push({name, text});
+    off += 46 + nlen + elen + clen;
+  }
+  return files;
+}
+function downloadBlob(blob, name) {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob); a.download = name; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+}
+// one conversation as Markdown - the same builder and file name the composer's export button uses, so the
+// screen, the button and the row menu cannot drift into three different files
+function chatMarkdown(c) {
+  const tools = (m) => (m.tools || []).filter((t) => t.result != null).map((t) =>
+    `<details><summary>Tool ${t.server ? `${t.server} / ` : ""}${t.tool || t.name}${t.ok ? "" : " (error)"}</summary>\n\n` +
+    `\`\`\`json\n${JSON.stringify(t.arguments || {}, null, 2)}\n\`\`\`\n\n\`\`\`\n${t.result}\n\`\`\`\n\n</details>\n\n`).join("");
+  return c.messages.map((m) => m.role === "user" ? `## You\n\n${m.text}\n`
+    : `## ${health.model}\n\n${m.reasoning ? `<details><summary>Thinking</summary>\n\n${m.reasoning}\n\n</details>\n\n` : ""}${tools(m)}${m.text || m.error || ""}\n`).join("\n");
+}
+function exportChatMd(c) {
+  if (!(c.messages || []).length) { toast("info", tr("export.nothing", "Nothing to save yet")); return; }
+  downloadBlob(new Blob([chatMarkdown(c)], {type: "text/markdown"}),
+    `${safeFileName(H.chatTitle(c, untitled()))}-${new Date().toISOString().slice(0, 16).replace(/[:T]/g, "-")}.md`);
+}
+function exportChatsJsonl(list, zip) {
+  const chatsToWrite = list.length ? list : [];
+  if (!chatsToWrite.length) { toast("info", tr("export.nothing", "Nothing to save yet")); return; }
+  if (!zip) {
+    downloadBlob(new Blob([chatsToWrite.map(chatToJsonl).join("\n") + "\n"], {type: "application/x-jsonl"}),
+      "strata-conversations.jsonl");
+    return;
+  }
+  downloadBlob(zipTexts(chatsToWrite.map((c) => ({name: `${safeFileName(H.chatTitle(c, untitled()))}.jsonl`,
+    text: chatToJsonl(c) + "\n"}))), "strata-conversations.zip");
+}
+
+// PORT (fork, todo #import-export): picking WHICH conversations an action applies to. A modal, because the
+// action is bulk and irreversible; a filter and a date range, because a year of chats is a long list; All /
+// None acting on what is VISIBLE, not on everything, so "filter, then None" is a way to uncheck a set.
+const chatAttCount = (c) => (c.messages || []).reduce((n, m) => n + (m.images || []).length + (m.files || []).length, 0);
+const chatSize = (c) => JSON.stringify(c).length;
+let settingsModal = null;
+function closeSettingsModal() { if (settingsModal) settingsModal.remove(); settingsModal = null; }
+function openChatPicker({title, verb, danger, list, onRun, onBack, toggles}) {
+  closeSettingsModal();
+  const items = list || chats;
+  const idOf = (c) => c.id;
+  const checked = new Map(); items.forEach((c) => checked.set(idOf(c), true));
+  const togState = new Map(); (toggles || []).forEach((t) => togState.set(t.id, t.def !== false));
+  const back = node("div", "st-modal");
+  back.onclick = (e) => { if (e.target === back) closeSettingsModal(); };
+  const panel = node("div", "st-modal__panel chat-picker");
+  const head = node("div", "chat-picker__head");
+  if (onBack) {
+    const bk = node("button", "st-btn st-btn--icon chat-picker__back", ""); bk.type = "button";
+    bk.title = tr("picker.back", "Back"); bk.setAttribute("aria-label", tr("picker.back", "Back"));
+    bk.innerHTML = icon("chevron", "st-icon st-icon--sm"); bk.onclick = onBack; head.appendChild(bk);
+  }
+  head.appendChild(node("h3", "st-modal__title", title || tr("picker.title", "{verb} conversations", {verb})));
+  panel.appendChild(head);
+  const controls = node("div", "chat-picker__controls");
+  const filter = document.createElement("input");
+  filter.type = "search"; filter.placeholder = tr("picker.filter", "Filter by name"); filter.className = "st-input";
+  const from = document.createElement("input"); from.type = "date"; from.title = tr("picker.from", "From date (inclusive)");
+  const to = document.createElement("input"); to.type = "date"; to.title = tr("picker.to", "To date (inclusive)");
+  const allBtn = node("button", "st-btn st-btn--secondary", tr("picker.all", "All")); allBtn.type = "button";
+  const noneBtn = node("button", "st-btn st-btn--secondary", tr("picker.none", "None")); noneBtn.type = "button";
+  controls.append(filter, from, to);
+  const row2 = node("div", "chat-picker__row2"); row2.append(allBtn, noneBtn); controls.appendChild(row2);
+  panel.appendChild(controls);
+  const listBox = node("div", "chat-picker__list"); panel.appendChild(listBox);
+  const visible = () => {
+    const q = (filter.value || "").toLowerCase();
+    const f = from.value ? new Date(from.value + "T00:00:00").getTime() : null;
+    const t = to.value ? new Date(to.value + "T23:59:59").getTime() : null;
+    return items.filter((c) => {
+      if (q && !H.chatTitle(c, untitled()).toLowerCase().includes(q)) return false;
+      const tm = c.time || 0;
+      if (f != null && tm < f) return false;
+      if (t != null && tm > t) return false;
+      return true;
+    });
+  };
+  const render = () => {
+    listBox.innerHTML = "";
+    for (const c of visible()) {
+      const row = node("label", "chat-picker__row");
+      const cb = document.createElement("input"); cb.type = "checkbox"; cb.checked = checked.get(idOf(c)) !== false;
+      cb.onchange = () => checked.set(idOf(c), cb.checked);
+      row.appendChild(cb);
+      row.appendChild(node("span", "chat-picker__name", H.chatTitle(c, untitled())));
+      const att = chatAttCount(c);
+      row.appendChild(node("span", "chat-picker__meta",
+        `${kfmt(chatSize(c))}B${att ? ` · ${att} ${att > 1 ? tr("picker.attachments", "attachments") : tr("picker.attachment", "attachment")}` : ""}`));
+      listBox.appendChild(row);
+    }
+  };
+  allBtn.onclick = () => { visible().forEach((c) => checked.set(idOf(c), true)); render(); };
+  noneBtn.onclick = () => { visible().forEach((c) => checked.set(idOf(c), false)); render(); };
+  filter.addEventListener("input", render); from.addEventListener("change", render); to.addEventListener("change", render);
+  const togBox = node("div", "chat-picker__toggles");
+  for (const t of (toggles || [])) {
+    const row = node("label", "toggle-row");
+    row.appendChild(node("span", "", t.label));
+    const sw = document.createElement("button"); sw.className = "st-toggle"; sw.setAttribute("role", "switch");
+    sw.setAttribute("aria-checked", String(togState.get(t.id))); sw.setAttribute("aria-label", t.label);
+    sw.onclick = () => { const nv = !togState.get(t.id); togState.set(t.id, nv); sw.setAttribute("aria-checked", String(nv)); if (t.onChange) t.onChange(nv); };
+    row.appendChild(sw); togBox.appendChild(row);
+  }
+  panel.appendChild(togBox);
+  const bar = node("div", "msg-edit__bar");
+  const bk = node("button", "st-btn st-btn--secondary", tr("picker.back", "Back")); bk.type = "button";
+  bk.onclick = onBack || closeSettingsModal;
+  const go = node("button", "st-btn st-btn--primary", verb); go.type = "button";
+  if (danger) go.classList.add("danger");
+  go.onclick = () => { const sel = items.filter((c) => checked.get(idOf(c)) !== false); closeSettingsModal(); onRun(sel, togState); };
+  bar.append(bk, go); panel.appendChild(bar);
+  back.appendChild(panel); document.body.appendChild(back); settingsModal = back;
+  render();
+  return settingsModal;
+}
+
 // PORT (fork, todo #edit-posts): editing and deleting posts. Upstream has Regenerate / Edit answer / Rewind;
 // this adds the inline box (Save keeps everything below, Submit re-asks from here), a mode menu for a turn
 // that used tools (its rounds are offsets into its own text, so "edit the final answer only" has to be a
@@ -3226,18 +3523,39 @@ $("new-btn").onclick = () => {
     messages = backup; saveChat(); renderChat();
   }});
 };
+// the three ways into the picker: export (Markdown or JSONL, zipped or not), import, and delete
+$("chats-export").onclick = () => openChatPicker({
+  verb: tr("picker.export", "Export"), list: chats,
+  toggles: [{id: "jsonl", label: tr("picker.asJsonl", "JSONL (OpenAI messages, with the Strata sidecar)"), def: true},
+            {id: "zip", label: tr("picker.asZip", "Zip (one file per conversation)"), def: false}],
+  onRun: (sel, tog) => {
+    if (!sel.length) { toast("info", tr("export.nothing", "Nothing to save yet")); return; }
+    if (tog.get("jsonl")) exportChatsJsonl(sel, tog.get("zip"));
+    else for (const c of sel) exportChatMd(c);
+  },
+});
+$("chats-import").onclick = () => $("chats-import-file").click();
+$("chats-import-file").addEventListener("change", (e) => { importChats(e.target.files); e.target.value = ""; });
+$("chats-delete").onclick = () => openChatPicker({
+  verb: tr("picker.delete", "Delete"), danger: true, list: chats,
+  onRun: (sel) => {
+    if (!sel.length) return;
+    if (!confirm(tr("picker.deleteConfirm", "Delete {n} conversation(s)? This cannot be undone.", {n: sel.length}))) return;
+    for (const c of sel) {
+      const i = chats.indexOf(c);
+      if (i >= 0) chats.splice(i, 1);
+      chatStore.remove(c.id);
+    }
+    if (sel.some((c) => c.id === chatId)) { const next = chats[0] || newChat(); chats.push(next); showChat(next); }
+    renderSidebar();
+  },
+});
+
 $("export-btn").onclick = () => {
   if (!messages.length) { toast("info", tr("export.nothing", "Nothing to save yet")); return; }
-  const tools = (m) => (m.tools || []).filter((t) => t.result != null).map((t) =>
-    `<details><summary>Tool ${t.server ? `${t.server} / ` : ""}${t.tool || t.name}${t.ok ? "" : " (error)"}</summary>\n\n` +
-    `\`\`\`json\n${JSON.stringify(t.arguments || {}, null, 2)}\n\`\`\`\n\n\`\`\`\n${t.result}\n\`\`\`\n\n</details>\n\n`).join("");
-  const md = messages.map((m) => m.role === "user" ? `## You\n\n${m.text}\n` :
-    `## ${health.model}\n\n${m.reasoning ? `<details><summary>Thinking</summary>\n\n${m.reasoning}\n\n</details>\n\n` : ""}${tools(m)}${m.text || m.error || ""}\n`).join("\n");
-  const a = document.createElement("a");
-  a.href = URL.createObjectURL(new Blob([md], {type: "text/markdown"}));
-  a.download = `strata-chat-${new Date().toISOString().slice(0, 16).replace(/[:T]/g, "-")}.md`;
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  // one builder for the file: the row menu's Export and this button cannot drift into two different formats
+  downloadBlob(new Blob([chatMarkdown({messages})], {type: "text/markdown"}),
+    `strata-chat-${new Date().toISOString().slice(0, 16).replace(/[:T]/g, "-")}.md`);
 };
 
 // pictures and text files: the attach button, dropping them on the chat, or pasting a picture (issue #30)

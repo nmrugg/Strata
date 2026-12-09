@@ -291,6 +291,14 @@ function chatItem(c) {
   const btn = node("button", "chat-item__title");
   btn.setAttribute("data-open-chat", "");
   const acts = node("span", "chat-item__actions");
+  // PORT (fork, todo #chat-row-menu): one overflow button instead of three always-present ones. The menu is a
+  // fixed popover appended to <body>, not a child of the row - #sidebar-list is a scroll container and would
+  // clip a menu placed inside a row.
+  const more = node("button", "st-btn st-btn--icon chat-item__more", "⋮");
+  more.setAttribute("data-chat-menu", "");
+  more.setAttribute("aria-haspopup", "menu");
+  more.setAttribute("aria-label", tr("sidebar.actionsAria", "Chat actions"));
+  more.setAttribute("title", tr("sidebar.actionsTitle", "Chat actions"));
   const ren = node("button", "st-btn st-btn--icon");
   ren.setAttribute("data-rename", "");
   ren.setAttribute("aria-label", tr("sidebar.rename", "Rename this chat"));
@@ -301,7 +309,7 @@ function chatItem(c) {
   del.setAttribute("aria-label", tr("sidebar.delete", "Delete this chat"));
   del.setAttribute("title", tr("sidebar.deleteShort", "Delete"));
   del.innerHTML = icon("trash");
-  acts.append(ren, del);
+  acts.append(more, ren, del);
   row.append(btn, acts);
   paintRow(row, c);                                   // title, tooltip, draft asterisk and the mark
   return row;
@@ -389,9 +397,49 @@ function startChat() {
         {label: tr("undo", "Undo"), run: () => openChat(prev)});
 }
 // bring a saved chat back: a file the composer's save wrote (or any .md in that shape) becomes a chat in the list
+// Bring conversations back: a Markdown file this page wrote, a Strata .jsonl (OpenAI messages plus a `strata`
+// sidecar), a llama.cpp session .jsonl, or a .zip of any of those. Routing is by content, not just by name -
+// a llama.cpp file and a Strata file share an extension.
+async function importChatText(name, text) {
+  const isJsonl = /\.jsonl$/i.test(name) || /^\s*\{/.test(text);
+  if (!isJsonl) { const c = H.parseChatMarkdown(text); if (c) { importChatRecord(c); return true; } return false; }
+  const ours = parseChatsJsonl(text);
+  if (ours.length) { ours.forEach(importChatRecord); return true; }
+  const llama = parseLlamaJsonl(text);
+  if (llama.length) { llama.forEach(importChatRecord); return true; }
+  const md = H.parseChatMarkdown(text);
+  if (md) { importChatRecord(md); return true; }
+  return false;
+}
+function importChatRecord(c) {
+  const rec = {...c, id: newChat().id, time: Date.now()};
+  chats.push(rec);
+  chatStore.put(H.cleanChat(rec));
+}
+
 function importChats(files) {
   for (const file of files || []) {
     if (busy) { stillWriting(); return; }
+    if (/\.zip$/i.test(file.name || "")) {                 // a zip of conversations: read it, then route each entry
+      file.arrayBuffer().then(async (buf) => {
+        const entries = await unzipEntries(buf);
+        let n = 0;
+        for (const e of entries) if (await importChatText(e.name, e.text)) n++;
+        renderSidebar();
+        toast(n ? "success" : "warn", n ? tr("sidebar.imported", "Chat brought back") : tr("sidebar.importFailed", "Nothing to bring back"),
+              n ? tr("sidebar.importedN", "{n} conversation(s)", {n}) : tr("sidebar.importFailedText", "This file has no chat turns in it. Choose a file saved with “Save this chat as Markdown”."));
+      }).catch(() => toast("error", tr("sidebar.importFailed", "Nothing to bring back"), ""));
+      continue;
+    }
+    if (/\.(jsonl|json)$/i.test(file.name || "")) {         // a conversation file: route by content
+      file.text().then(async (text) => {
+        const ok = await importChatText(file.name, text);
+        renderSidebar();
+        toast(ok ? "success" : "warn", ok ? tr("sidebar.imported", "Chat brought back") : tr("sidebar.importFailed", "Nothing to bring back"),
+              ok ? "" : tr("sidebar.importFailedText", "This file has no chat turns in it. Choose a file saved with “Save this chat as Markdown”."));
+      }).catch(() => toast("error", tr("sidebar.importFailed", "Nothing to bring back"), ""));
+      continue;
+    }
     file.text().then((text) => {
       const c = H.parseChatMarkdown(text);
       if (!c) { toast("warn", tr("sidebar.importFailed", "Nothing to bring back"), tr("sidebar.importFailedText", "This file has no chat turns in it. Choose a file saved with “Save this chat as Markdown”."), 6000); return; }
@@ -428,6 +476,32 @@ function deleteChat(c) {
   }});
 }
 // rename: the row turns into a field; Enter or a click outside keeps the name, Escape gives it up
+// Rename / Duplicate / Export / Delete for one conversation. Duplicate is a fresh id and a deep-enough copy
+// of the messages; display-only state (unread, an open queue) must not carry over to the clone.
+function openChatMenu(btn, row, c) {
+  openPopover(btn, [["rename", tr("sidebar.renameShort", "Rename"), false],
+                    ["copy", tr("sidebar.duplicate", "Duplicate"), false],
+                    ["export", tr("sidebar.export", "Export"), false],
+                    ["delete", tr("sidebar.deleteShort", "Delete"), true]],
+    (act) => {
+      if (act === "rename") renameChat(row, c);
+      else if (act === "copy") cloneChat(c);
+      else if (act === "export") exportChatMd(c);
+      else if (act === "delete") deleteChat(c);
+    });
+}
+function cloneChat(c) {
+  if (turnIn(c.id)) { stillWriting(); return; }
+  const copy = {...c, id: newChat().id, time: Date.now(), unread: false};
+  delete copy.queue;                                  // a queue belongs to the conversation it was typed into
+  copy.messages = (c.messages || []).map((m) => ({...m, id: mid()}));
+  chats.push(copy);
+  chatStore.put(H.cleanChat(copy));
+  renderSidebar();
+  toast("success", tr("sidebar.duplicated", "Duplicated"), H.chatTitle(c, untitled()));
+  return copy;
+}
+
 function renameChat(row, c) {
   renaming = true;                       // PORT (fork): the poll must not redraw the list mid-rename
   const title = row.querySelector(".chat-item__title");
@@ -746,6 +820,8 @@ function initChats() {
     if (!c) return;
     if (e.target.closest("[data-delete]")) { deleteChat(c); return; }
     if (e.target.closest("[data-rename]")) { renameChat(row, c); return; }
+    const menuBtn = e.target.closest("[data-chat-menu]");
+    if (menuBtn) { openChatMenu(menuBtn, row, c); return; }
     openChat(c.id);
   });
   // a narrow screen starts with the list closed so the chat has room

@@ -211,7 +211,12 @@ class ChatSidebar(unittest.TestCase):
         is the ordering the screen shows, pinned on the screen itself (cases 33 and 34 of the node harness).
         """
         self.assertIn("data-msg-copy", self.js)                 # one copy button, on the answer
-        self.assertIn("a.download = `strata-chat-", self.js)    # upstream's day-only name, by decision
+        # upstream's day-only file name is kept, and it is built in one place now: the composer's export
+        # button and the chat row's Export both go through chatMarkdown() + downloadBlob(), so the two cannot
+        # drift into two different files
+        self.assertIn("strata-chat-", self.js)
+        self.assertIn("new Blob([chatMarkdown({messages})], {type: \"text/markdown\"})", self.js)
+        self.assertIn("function chatMarkdown(c)", self.js)
 
 
     def test_the_saved_markdown_follows_the_screen(self):

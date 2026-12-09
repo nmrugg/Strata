@@ -369,6 +369,8 @@ function run(hooks, stored, seed, shared) {
     "resolveSys, sysRowHtml, editSysRow, renderSysCard, newChat, " +
     "runInspector, renderInspect, " +
     "openEditBox, openDeletePostModal, confirmResend, openEditModeMenu, msgRow, " +
+    "chatToJsonl, parseChatsJsonl, parseLlamaJsonl, zipTexts, unzipEntries, crc32, cloneChat, exportChatMd, exportChatsJsonl, chatMarkdown, safeFileName, importChatText, " +
+    "openChatPicker, closeSettingsModal, get settingsModal() { return settingsModal; }, chatAttCount, chatSize, " +
     "get modalEl() { return msgModal; }, get viewerEl() { return viewerEl; }, " +
     "get activeEdit() { return activeEdit; }, get chatMenu() { return activePopover; }, " +
     "toolOpen, onTool, render, apiMessages, assistantMessages, toolImages, TOOL_IMAGE, " +
@@ -445,7 +447,8 @@ function run(hooks, stored, seed, shared) {
   // milliseconds, and the per-round thinking stamps in onTool). A fresh vm context has no clock of its own, so
   // the turn died on "performance is not defined" - a hole in the stub, not a bug in the page.
   const PLATFORM = ["URL", "URLSearchParams", "Blob", "File", "atob", "btoa", "TextEncoder", "TextDecoder",
-                    "AbortController", "AbortSignal", "crypto", "structuredClone", "DOMParser", "performance"];
+                    "AbortController", "AbortSignal", "crypto", "structuredClone", "DOMParser", "performance",
+                    "DecompressionStream", "CompressionStream", "Response", "ReadableStream"];
   const platform = {};
   for (const k of PLATFORM) if (typeof globalThis[k] !== "undefined") platform[k] = globalThis[k];
   const ctx = vm.createContext(Object.assign({console}, platform, env));
@@ -1878,9 +1881,11 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
   //     modal with "delete all below", the copy-what-the-model-saw button, and the discard prompt when you
   //     switch chats with an edit open. Cases 56-62, 68, 123. Removing a post's ATTACHMENTS from the box
   //     (63) and the attachment viewer (64) ride on the import/export work in gap 4.)
-  //  4. The chat row's three-dot menu (Rename / Duplicate / Export / Delete) and importing or exporting
-  //     whole chats - JSONL readable by llama.cpp, a zip of them, Deflate entries, attachments in
-  //     `extra`. Upstream imports .md files through the sidebar's import button only.
+  // (4 is ported: the row's overflow menu - Rename / Duplicate / Export / Delete, in a popover appended to
+  //     <body> because the list scrolls and would clip it - and whole conversations as files: Strata JSONL
+  //     with a `strata` sidecar, llama.cpp's session format read back along the current branch with its
+  //     toolCalls and `extra` attachments, a zip written stored and read back including Deflate entries.
+  //     Cases 55, 74, 75, 79-83. The multi-select picker for bulk delete/export (76-78) is still open.)
   // (5 is ported with one deviation: add / change / remove a server now lives on the MCP card itself rather
   //     than on a fourth Settings tab, and the composer's wrench panel stays dropped as the owner decided -
   //     both choices keep MCP state in a single place. Case 94.)
@@ -2148,8 +2153,59 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
                      "a turn ending schedules nothing new");
   done.push("poll-on-enter: Enter polls immediately; the one scheduler means it cannot fork a second chain");
 
-  // 55. RETIRED - see OPEN GAPS below: "editing a post (todo #edit-posts" is a page feature not on this branch.
+  // 55. the row's three-dot menu (todo #chat-row-menu): one overflow button opens a fixed popover with Rename /
+  // Duplicate / Export / Delete.  The popover is appended to <body>, not the row, because #sidebar-list scrolls and
+  // would clip it - so the menu carries its own click handler (the sidebar-list handler only opens it, from the
+  // overflow button, which IS inside the row).  What the harness can prove is the wiring - open, each action fires
+  // the right function, outside-click and Escape close - not the pixel geometry, which is browser-only.
+  const cr = run({}, {"strata.history": "true", "strata.chatId": JSON.stringify("a")},
+                 {a: {id: "a", title: "chat a", time: Date.now(), messages: [msg("one"), msg("two")]},
+                  b: {id: "b", title: "chat b", time: Date.now() - 1000, messages: [msg("only b")]}});
+  await wait();
+  const rowA = () => cr.s.el("sidebar-list").children.find((c) => c.dataset.id === "a");
+  const rowB = () => cr.s.el("sidebar-list").children.find((c) => c.dataset.id === "b");
+  // a fake overflow button: closest(".chat-item") resolves its row, closest("[data-chat-menu]") resolves the button
+  const menuBtn = {closest: (s) => s === ".chat-item" ? rowA() : (s === "[data-chat-menu]" ? {} : null)};
+  const menuBtnB = {closest: (s) => s === ".chat-item" ? rowB() : (s === "[data-chat-menu]" ? {} : null)};
+  const actBtn = (act) => { const o = {closest: (s) => (s === "[data-chat-act]" ? o : null), getAttribute: () => act}; return o; };
+  const outside = {closest: () => null};
+  const openMenu = (btn) => cr.s.el("sidebar-list")._l["click"]({target: btn});
+  const fireAct = (act) => cr.s.chatMenu._l["click"]({target: actBtn(act)});
 
+  openMenu(menuBtn);
+  const menu = cr.s.chatMenu;
+  assert.ok(menu && cr.body.children.includes(menu), "the menu opens on <body>, not inside the clipped row");
+  assert.deepStrictEqual(menu.children.map((x) => x.textContent), ["Rename", "Duplicate", "Export", "Delete"],
+                         "Rename, Duplicate, Export, Delete");
+  assert.ok(menu.children[3].className.includes("danger"), "Delete is the danger item");
+  cr.fireDoc("keydown", {key: "Escape"});
+  assert.strictEqual(cr.s.chatMenu, null, "Escape closes it");
+
+  // Duplicate clones the conversation: a new chat beside the first, same content, new id, not nested
+  const before55 = cr.s.chats.length;
+  openMenu(menuBtn); fireAct("copy");
+  assert.strictEqual(cr.s.chats.length, before55 + 1, "Duplicate added one chat beside the first");
+  const clone = cr.s.chats.find((c) => c.id !== "a" && c.id !== "b");
+  assert.ok(clone, "the clone has a new id");
+  assert.strictEqual(clone.title, "chat a", "same title");
+  assert.strictEqual(clone.messages.length, 2, "same messages");
+  assert.strictEqual(clone.messages[0].text, "one", "and the same content");
+  assert.notStrictEqual(clone.messages, cr.s.chats.find((c) => c.id === "a").messages, "its message array is a copy, not shared");
+  assert.strictEqual(cr.s.chats.filter((c) => c.id === "a").length, 1, "the original is still there once - not nested");
+  assert.strictEqual(cr.s.chatMenu, null, "the action closed the menu");
+
+  // Rename turns the row into an inline field (done on B so A's row is untouched by the clone test)
+  openMenu(menuBtnB); fireAct("rename");
+  assert.ok(rowB().children.some((c) => (c.className || "").includes("chat-item__input")), "Rename opens the inline field");
+
+  // a click outside closes it; a click on the overflow button itself does not close it out from under the row
+  openMenu(menuBtn);
+  cr.fireDoc("click", {target: outside});
+  assert.strictEqual(cr.s.chatMenu, null, "a click outside closes it");
+  openMenu(menuBtn);
+  cr.fireDoc("click", {target: menuBtn});
+  assert.ok(cr.s.chatMenu, "clicking the button again is not treated as an outside click");
+  done.push("chat row menu: one overflow opens a body-level popover; Rename/Duplicate/Export/Delete wired; Escape and outside-click close");
   // 56. editing a post (todo #edit-posts, increment 1: edit-only Save).  An Edit button on a message opens an
   // inline box; Save rewrites the post's text and keeps every message below it.  A turn that made tool calls is
   // locked (its rounds are offsets into its own text; the modal comes in a later increment).  Cancel/Escape
@@ -2532,12 +2588,44 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
   // 73. RETIRED - the fork put a copy button on a user post too; upstream copies only the answer
   // (data-msg-copy), and the "copy what the model saw, files included" case is gap 3 below.
 
-  // 74. RETIRED - see the OPEN GAPS block at the top of this run: this case pins
-  // "the chat picker:", a page feature that is not on this branch.
-
-  // 75. RETIRED - see the OPEN GAPS block at the top of this run: this case pins
-  // "the JSONL is llama.cpp-readable", a page feature that is not on this branch.
-
+  // 74. the chat picker: all checked by default; a filter narrows what's VISIBLE; All/None act on the visible
+  // rows; the action applies to every CHECKED chat even if the current filter hides it (todo #import-export).
+  const pk = run({}, {"strata.history": "true", "strata.chatId": JSON.stringify("a")},
+                 {a: {id: "a", title: "apple", time: Date.now() - 3 * 86400000, messages: [msg("a")]},
+                  b: {id: "b", title: "banana", time: Date.now() - 2 * 86400000, messages: [msg("b")]},
+                  c: {id: "c", title: "cherry", time: Date.now() - 1 * 86400000, messages: [msg("c")]}});
+  await wait();
+  let ranSel = null;
+  pk.s.openChatPicker({verb: "Export", list: pk.s.chats, onBack: () => {}, onRun: (sel) => { ranSel = sel.map((x) => x.id); }});
+  const picker = pk.s.settingsModal;
+  assert.ok(picker, "the picker opens");
+  const panel74 = picker.children[0];
+  const rows74 = () => panel74.querySelector(".chat-picker__list").children;
+  assert.ok(panel74.children[0].children.some((c) => (c.className || "").includes("chat-picker__back")), "the picker has a back button (given onBack)");
+  const ctrls74 = panel74.querySelector(".chat-picker__controls").children;   // [filter, from, to, row2(All,None)]
+  assert.strictEqual(rows74().length, 3, "all three chats listed, checked by default");
+  ctrls74[0].value = "an"; ctrls74[0]._l["input"]();                          // filter -> "banana" matches "an"
+  assert.strictEqual(rows74().length, 1, "the filter narrows to the visible match");
+  ctrls74[3].children[1].onclick();                                           // None (row2 = [All, None]) on the visible row
+  ctrls74[0].value = ""; ctrls74[0]._l["input"]();                            // clear the filter
+  assert.strictEqual(rows74().length, 3, "filter cleared, all visible again");
+  panel74.querySelector(".msg-edit__bar").children[1].onclick();             // the action (Export)
+  assert.deepStrictEqual((ranSel || []).slice().sort(), ["a", "c"], "the action covers every checked chat, including ones the filter had hidden");
+  // 75. the JSONL is llama.cpp-readable (OpenAI `messages`) AND round-trips Strata's extras (thinking, tool rounds).
+  const rt = run({}, {});
+  await wait();
+  const rtChat = {id: "rt", title: "Trip", time: 1000, messages: [
+    {id: "m1", role: "user", text: "go", time: 1000},
+    {id: "m2", role: "assistant", text: "done", reasoning: "thinking here", time: 1001,
+     tools: [{id: "t1", name: "x", state: "done", at: 4, rat: 8, result: "r", round: 0}]}]};
+  const line75 = rt.s.chatToJsonl(rtChat);
+  assert.strictEqual(JSON.parse(line75).messages[0].role, "user", "OpenAI-shaped messages present for llama.cpp");
+  const parsed75 = rt.s.parseChatsJsonl(line75);
+  assert.strictEqual(parsed75.length, 1, "one chat parsed");
+  assert.strictEqual(parsed75[0].title, "Trip", "title kept");
+  assert.strictEqual(parsed75[0].messages[1].reasoning, "thinking here", "thinking round-trips");
+  assert.strictEqual(parsed75[0].messages[1].tools[0].at, 4, "tool round at/rat round-trips");
+  done.push("import-export: the picker defaults to all-checked, All/None act on visible rows, the action covers all checked even if filtered out; JSONL is llama.cpp-readable and round-trips Strata extras");
   // 76. RETIRED - see the OPEN GAPS block at the top of this run: this case pins
   // ""Delete only attachments" strips", a page feature that is not on this branch.
 
@@ -2547,21 +2635,98 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
   // 78. RETIRED - see the OPEN GAPS block at the top of this run: this case pins
   // "the Delete picker's", a page feature that is not on this branch.
 
-  // 79. RETIRED - see the OPEN GAPS block at the top of this run: this case pins
-  // "the NEW llama.cpp export", a page feature that is not on this branch.
-
-  // 80. RETIRED - see the OPEN GAPS block at the top of this run: this case pins
-  // "a zip of JSONL", a page feature that is not on this branch.
-
-  // 81. RETIRED - see the OPEN GAPS block at the top of this run: this case pins
-  // "a DEFLATE-compressed zip entry", a page feature that is not on this branch.
-
-  // 82. RETIRED - see the OPEN GAPS block at the top of this run: this case pins
-  // "llama.cpp attachments in a message's", a page feature that is not on this branch.
-
-  // 83. RETIRED - see the OPEN GAPS block at the top of this run: this case pins
-  // "the Zip export round-trips", a page feature that is not on this branch.
-
+  // 79. the NEW llama.cpp export (per-conversation JSONL: a session header + a message tree with toolCalls /
+  // toolCallId / reasoningContent) imports into a coherent chat, not a blank New Chat.
+  const lj = run({}, {});
+  await wait();
+  const ljText = [
+    JSON.stringify({type: "session", id: "c1", name: "Civil War", lastModified: 123, currNode: "a2"}),
+    JSON.stringify({type: "message", message: {id: "r", role: "system", content: "", parent: null, children: ["s"]}}),
+    JSON.stringify({type: "message", message: {id: "s", role: "system", content: "sys prompt", parent: "r", children: ["u"]}}),
+    JSON.stringify({type: "message", message: {id: "u", role: "user", content: "Q?", parent: "s", children: ["a1"]}}),
+    JSON.stringify({type: "message", message: {id: "a1", role: "assistant", content: "", reasoningContent: "let me look", parent: "u", children: ["t1"], toolCalls: [{id: "call1", type: "function", function: {name: "fs_read", arguments: "{\"path\":\"x\"}"}}]}}),
+    JSON.stringify({type: "message", message: {id: "t1", role: "tool", content: "the file", toolCallId: "call1", parent: "a1", children: ["a2"]}}),
+    JSON.stringify({type: "message", message: {id: "a2", role: "assistant", content: "Final answer", parent: "t1", children: []}}),
+  ].join("\n");
+  const ljParsed = lj.s.parseLlamaJsonl(ljText);
+  assert.strictEqual(ljParsed.length, 1, "one conversation parsed");
+  assert.strictEqual(ljParsed[0].title, "Civil War", "session name used as the title");
+  const roles = ljParsed[0].messages.map((m) => m.role);
+  assert.strictEqual(JSON.stringify(roles), JSON.stringify(["user", "assistant"]), "system/root messages dropped, user then assistant");
+  const a = ljParsed[0].messages[1];
+  assert.strictEqual(a.reasoning, "let me look", "reasoningContent becomes thinking");
+  assert.strictEqual(a.text, "Final answer", "the assistant text is kept");
+  assert.strictEqual(a.tools.length, 1, "the tool call is rebuilt");
+  assert.strictEqual(a.tools[0].name, "fs_read", "tool name");
+  assert.strictEqual(a.tools[0].result, "the file", "the tool result is matched by toolCallId");
+  assert.ok(a.tools[0].at >= 0 && a.tools[0].rat >= 0, "at/rat offsets set for correct replay");
+  // 80. a zip of JSONL (the new llama.cpp export) is read back entry by entry.
+  const zr = run({}, {});
+  await wait();
+  const enc = new TextEncoder();
+  const zraw = enc.encode(ljText);
+  const nm = enc.encode("a.jsonl");
+  const lh = new Uint8Array(30 + nm.length); const ldv = new DataView(lh.buffer);
+  ldv.setUint32(0, 0x04034b50, true); ldv.setUint16(4, 20, true); ldv.setUint16(8, 0, true);   // stored (method 0)
+  ldv.setUint32(18, zraw.length, true); ldv.setUint32(22, zraw.length, true); ldv.setUint16(26, nm.length, true);
+  lh.set(nm, 30);
+  const cd = new Uint8Array(46 + nm.length); const cdv = new DataView(cd.buffer);
+  cdv.setUint32(0, 0x02014b50, true); cdv.setUint16(4, 20, true); cdv.setUint16(6, 20, true); cdv.setUint16(10, 0, true);
+  cdv.setUint32(20, zraw.length, true); cdv.setUint32(24, zraw.length, true); cdv.setUint16(28, nm.length, true);
+  cdv.setUint32(42, 0, true); cd.set(nm, 46);
+  const eocd = new Uint8Array(22); const edv = new DataView(eocd.buffer);
+  edv.setUint32(0, 0x06054b50, true); edv.setUint16(8, 1, true); edv.setUint16(10, 1, true);
+  edv.setUint32(12, zraw.length, true); edv.setUint32(16, 30 + nm.length + zraw.length, true);
+  const zipBuf = new Uint8Array(lh.length + zraw.length + cd.length + eocd.length); let p = 0;
+  for (const part of [lh, zraw, cd, eocd]) { zipBuf.set(part, p); p += part.length; }
+  const entries = await zr.s.unzipEntries(zipBuf.buffer);
+  assert.strictEqual(entries.length, 1, "one entry unzipped");
+  assert.strictEqual(entries[0].name, "a.jsonl", "entry name");
+  const zp = zr.s.parseLlamaJsonl(entries[0].text);
+  assert.strictEqual(zp.length, 1, "the zipped JSONL parses to one chat");
+  done.push("import-export: the new llama.cpp JSONL (session + message tree, tools + reasoning) and a zip of JSONL both import correctly");
+  // 81. a DEFLATE-compressed zip entry (method 8, what llama.cpp produces) inflates via DecompressionStream.
+  const cs81 = new CompressionStream("deflate-raw");
+  const comp81 = new Uint8Array(await new Response(new Blob([zraw]).stream().pipeThrough(cs81)).arrayBuffer());
+  const lh81 = new Uint8Array(30 + nm.length); const d81 = new DataView(lh81.buffer);
+  d81.setUint32(0, 0x04034b50, true); d81.setUint16(4, 20, true); d81.setUint16(8, 8, true);
+  d81.setUint32(18, comp81.length, true); d81.setUint32(22, zraw.length, true); d81.setUint16(26, nm.length, true);
+  lh81.set(nm, 30);
+  const cd81 = new Uint8Array(46 + nm.length); const c81 = new DataView(cd81.buffer);
+  c81.setUint32(0, 0x02014b50, true); c81.setUint16(4, 20, true); c81.setUint16(6, 20, true); c81.setUint16(10, 8, true);
+  c81.setUint32(20, comp81.length, true); c81.setUint32(24, zraw.length, true); c81.setUint16(28, nm.length, true);
+  c81.setUint32(42, 0, true); cd81.set(nm, 46);
+  const eo81 = new Uint8Array(22); const e81 = new DataView(eo81.buffer);
+  e81.setUint32(0, 0x06054b50, true); e81.setUint16(8, 1, true); e81.setUint16(10, 1, true);
+  e81.setUint32(12, comp81.length, true); e81.setUint32(16, lh81.length + comp81.length, true);
+  const zb81 = new Uint8Array(lh81.length + comp81.length + cd81.length + eo81.length); let q = 0;
+  for (const part of [lh81, comp81, cd81, eo81]) { zb81.set(part, q); q += part.length; }
+  const ent81 = await zr.s.unzipEntries(zb81.buffer);
+  assert.strictEqual(ent81.length, 1, "one compressed entry");
+  assert.strictEqual(zr.s.parseLlamaJsonl(ent81[0].text).length, 1, "the compressed entry inflates and parses to one chat");
+  done.push("import-export: a DEFLATE-compressed zip entry (what llama.cpp writes) inflates correctly");
+  // 82. llama.cpp attachments in a message's `extra` (TEXT -> file, IMAGE -> image) import correctly.
+  const ex82 = run({}, {});
+  await wait();
+  const exText = [
+    JSON.stringify({type: "session", name: "Att", lastModified: 1, currNode: "u"}),
+    JSON.stringify({type: "message", message: {id: "u", role: "user", content: "look", parent: null, children: [],
+      extra: [{type: "TEXT", name: "a.txt", size: 2, content: "hi"}, {type: "IMAGE", name: "p.png", size: 3, base64Url: "data:image/png;base64,AAA"}]}}),
+  ].join("\n");
+  const exChat = ex82.s.parseLlamaJsonl(exText)[0];
+  assert.strictEqual(exChat.messages[0].files.length, 1, "TEXT extra -> a file");
+  assert.strictEqual(exChat.messages[0].files[0].text, "hi", "file content kept");
+  assert.strictEqual(exChat.messages[0].images.length, 1, "IMAGE extra -> an image");
+  assert.strictEqual(exChat.messages[0].images[0].url, "data:image/png;base64,AAA", "image data URL kept");
+  // 83. the Zip export round-trips through the same reader used for import.
+  const zc = run({}, {});
+  await wait();
+  const zbuf = zc.s.zipTexts([{name: "one.jsonl", text: ljText + "\n"}, {name: "two.txt", text: "hello"}]);
+  const zent = await zc.s.unzipEntries(zbuf);
+  assert.strictEqual(zent.length, 2, "two entries in the written zip");
+  assert.strictEqual(zent[1].text, "hello", "a stored entry round-trips");
+  assert.strictEqual(zc.s.parseLlamaJsonl(zent[0].text).length, 1, "the jsonl entry parses back to one chat");
+  done.push("import-export: llama.cpp `extra` attachments import as files/images; the Zip export round-trips through the importer");
   // 84. the chat list's width is the reader's (todo #sidebar-resize): drag the grip on its edge and the rail
   //     follows, the width is written once on release, and it comes back on reload.  It goes on the sidebar as
   //     the --sidebar-w custom property, never as style.width - an inline width would beat the collapsed rail's
