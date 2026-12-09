@@ -159,7 +159,8 @@ class ChatSidebar(unittest.TestCase):
         # same rule, same reason: without it a wide block cannot be read across while it streams, because the
         # browser clamps a scroll offset that no longer fits and scrollLeft falls to 0 every frame.
         upd = self.body("updateAssistant")
-        self.assertIn("follow: nearEnd(pre, 48)", upd)
+        self.assertIn("follow: at};", upd)                     # the decision is taken once, before the write
+        self.assertIn("const at = nearEnd(pre, 48);", upd)
         self.assertIn("now[i].scrollTop = was[i].follow ? now[i].scrollHeight : was[i].top;", upd)
         self.assertIn("now[i].scrollLeft = was[i].left;", upd)          # horizontal is always preserved
         # a streaming tool call's argument box is rebuilt the same way and clamps the same way, so it is
@@ -243,7 +244,8 @@ class ChatSidebar(unittest.TestCase):
         upd = self.body("updateAssistant")
         self.assertIn("bubble.querySelectorAll(SCROLL_BOXES)", upd)
         self.assertIn(".st-code pre, .tool-call__pre, .st-collapse__body.thinking", self.js)
-        self.assertIn("follow: nearEnd(pre, 48)", upd)
+        self.assertIn("const at = nearEnd(pre, 48);", upd)
+        self.assertIn("follow: at};", upd)
         self.assertIn("now[i].scrollTop = was[i].follow ? now[i].scrollHeight : was[i].top;", upd)
         self.assertIn('function nearBottom() { return nearEnd($("chat-scroll"), 120); }', self.js)
 

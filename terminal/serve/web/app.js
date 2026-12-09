@@ -1921,18 +1921,18 @@ function liveMeta(m) {
   // cumulative output for the WHOLE turn: the poll's `generated` counts the current round only and resets when
   // a new round starts after a tool call, so noteLive accumulates it onto m._gen.
   const chars = (m.text || "").length + (m.reasoning || "").length;
-  const gen = (m._gen != null) ? m._gen : Math.round(chars / 4);
+  const n = (m._gen != null) ? m._gen : Math.round(chars / 4);   // `count: n` by number, not by the formatted text
   const secs = m._firstTok ? (Date.now() - m._firstTok) / 1000 : 0;   // generation time, not the prompt read
-  const rate = secs > 0.5 ? ` · ${fmt(gen / secs, 1)} tok/s` : "";
+  const rate = secs > 0.5 ? ` · ${fmt(n / secs, 1)} tok/s` : "";
   const ran = (m.tools || []).length;             // count a call as soon as it starts, not when it finishes
   const calls = ran ? ` · ${ran} tool call${ran > 1 ? "s" : ""}` : "";
   let ctx = " (" + tr("chat.ctxUnknown", "– context") + ")";
   if (health.max_context) {
-    const used = ((lastLive && lastLive.prompt_tokens) || 0) + gen;
+    const used = ((lastLive && lastLive.prompt_tokens) || 0) + n;
     const pct = Math.round(used / health.max_context * 100);
     if (pct > 0) ctx = ` (~${pct}% context)`;
   }
-  return `${tr("chat.tokens", {one: "{n} token", other: "{n} tokens"}, {n: fmt(gen), count: gen})}${rate}${calls}${ctx}`;
+  return `${tr("chat.tokens", {one: "{n} token", other: "{n} tokens"}, {n: fmt(n), count: n})}${rate}${calls}${ctx}`;
 }
 // `generated` counts the current round only and drops when a new round starts, so add its growth and reset the
 // round baseline when it falls. Without this the streaming count went "back to 0" at every tool round.
@@ -2500,12 +2500,12 @@ async function generateReply(opts = {}) {
     // PORT (fork, todo #edit-posts): a stopped turn never gets a usage chunk, which collapsed the meta row to
     // just "Stopped" - the tokens you had watched arriving disappeared the moment you pressed Stop. Keep the
     // held live figures instead, and put them on the message as usage so the context fill survives too.
-    const gen = (lastLive && lastLive.generated) || 0, prompt = (lastLive && lastLive.prompt_tokens) || 0;
+    const n = (lastLive && lastLive.generated) || 0, prompt = (lastLive && lastLive.prompt_tokens) || 0;
     const secs = m.turnStart ? (Date.now() - m.turnStart) / 1000 : 0;
     m.meta = `${cut ? tr("chat.interrupted", "Interrupted") : tr("chat.stopped", "Stopped")}`
-           + ` · ${tr("chat.tokens", {one: "{n} token", other: "{n} tokens"}, {n: fmt(gen), count: gen})}`
-           + (secs > 0.25 ? ` · ${fmt(gen / secs, 1)} tok/s` : "");
-    if (prompt) m.usage = {prompt_tokens: prompt, completion_tokens: gen,
+           + ` · ${tr("chat.tokens", {one: "{n} token", other: "{n} tokens"}, {n: fmt(n), count: n})}`
+           + (secs > 0.25 ? ` · ${fmt(n / secs, 1)} tok/s` : "");
+    if (prompt) m.usage = {prompt_tokens: prompt, completion_tokens: n,
                            prompt_tokens_details: {cached_tokens: (lastLive.reused || 0)}};
   }
   for (const t of m.tools || []) if (t.state === "writing" || t.state === "running") { t.state = "skipped"; t.ms = null; }
