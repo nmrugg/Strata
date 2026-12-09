@@ -67,8 +67,12 @@ class OffIsThePageFromBefore(unittest.TestCase):
                     self.assertNotRegex(call, r"chat|histor", f"{name}: {call}")
 
     def test_the_edit_controls_wait_for_a_finished_answer(self):
-        self.assertIn("const historyLocked = () => !!busy || !!panel || !!pending;", self.ui)
-        self.assertIn("$(\"s-list\").disabled = $(\"s-edit\").disabled = !!busy || !!panel;", self.app)
+        # PORTED: the page now allows reading another chat while an answer is being written (#switch-while-
+        # running), so `busy` follows whichever chat is on screen and no longer means "a turn is running".
+        # The list and the edit controls rewrite the whole store, so they have to wait for ANY chat's turn -
+        # turns.length is the right predicate, and leaving it as !!busy would have made this feature unsafe.
+        self.assertIn("const historyLocked = () => !!turns.length || !!panel || !!pending;", self.ui)
+        self.assertIn('$("s-list").disabled = $("s-edit").disabled = !!busy || !!panel;', self.app)
 
     def test_an_interrupted_answer_keeps_what_was_written(self):
         self.assertIn("if (cut) m.interrupted = true;", self.app)

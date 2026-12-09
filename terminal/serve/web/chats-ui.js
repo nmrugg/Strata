@@ -39,10 +39,13 @@ function setMessages(next) {
   messages = next;
   if (chat) chat.messages = next;
 }
-function saveChat() {
+// Takes the chat to write. With a turn per chat (#switch-while-running) the turn that just finished may
+// belong to a chat you are no longer looking at, and saving "the open one" would write the wrong record.
+function saveChat(c = chat) {
   if (!listOn) { store.set("chat", H.cleanMessages(messages)); return; }   // off: one chat, as before
-  chat.time = Date.now();
-  chatStore.put(H.cleanChat(chat));
+  if (!c) return;
+  c.time = Date.now();
+  chatStore.put(H.cleanChat(c));
   renderSidebar();
 }
 function stillWriting() { toast("warn", tr("busy.stillWriting", "Still writing"), tr("busy.stopFirst", "Stop the answer first.")); }
@@ -159,9 +162,13 @@ function showChat(c) {
   chatStore.put(H.cleanChat(chat));       // renderChat renders the list, so the write here does not render it again
   renderChat();
   loadDraft();                            // and the box takes on the text that belongs to the chat you are entering
+  rebindBusy();                           // #switch-while-running: Stop and the composer follow this chat now
 }
 function openChat(id) {
-  if (busy) { stillWriting(); return; }
+  // PORT (fork, #switch-while-running): switching mid-answer used to be refused. It is safe now because the
+  // turn carries its own chat and the row is resolved every frame, so a paint can never land in the wrong
+  // conversation - and `busy` follows the chat you moved to, so Stop still stops the right answer and the
+  // composer shows the right state.
   const c = chats.find((x) => x.id === id);
   if (!c || c === chat) return;
   releasePending();
@@ -201,7 +208,10 @@ function importChats(files) {
   }
 }
 function deleteChat(c) {
-  if (busy && c.id === chatId) { stillWriting(); return; }
+  // #switch-while-running: "owns a running turn" is per chat now. The old guard asked `busy`, which follows
+  // whichever chat is on screen - so with a turn running in a chat you are not looking at, deleting it would
+  // have gone through and left the paint writing into a record that no longer exists.
+  if (turnIn(c.id)) { stillWriting(); return; }
   const i = chats.indexOf(c), wasOpen = c.id === chatId;
   if (i < 0) return;                                // the list only ever passes a chat it holds
   chats.splice(i, 1);
@@ -271,7 +281,7 @@ function renderParent() {
 // ------------------------------------------------------------------ edit, regenerate, go back (#2615, #3823)
 // Every change keeps the messages it replaced for one Undo: a new question, another chat or a reload ends it. The controls
 // are off while an answer is written (stop it first), while something is open, and while a message waits to be sent.
-const historyLocked = () => !!busy || !!panel || !!pending;
+const historyLocked = () => !!turns.length || !!panel || !!pending;   // #switch-while-running: ANY chat's turn, not just the one on screen
 function clearUndo() { undoState = null; renderUndoBar(); }
 function renderUndoBar() {
   let el = $("history-undo");
@@ -334,7 +344,7 @@ function msgActions(m, i) {
 // true when a history change may start now (and says why not when it may not)
 function historyReady() {
   if (!settings.chatEdit) return false;
-  if (busy) { stillWriting(); return false; }
+  if (turns.length) { stillWriting(); return false; }   // historyReady: the store is about to be rewritten
   if (panel) { toast("warn", tr("hist.finishFirst", "Finish what is open first"), tr("hist.finishFirstText", "Save it or press Cancel.")); return false; }
   if (pending) { toast("warn", tr("hist.pendingFirst", "A message is waiting"), tr("hist.pendingFirstText", "Send it or take it back first.")); return false; }
   return true;

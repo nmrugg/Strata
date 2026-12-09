@@ -1035,6 +1035,20 @@ if (samplingUntouched(settings)) settings.temperature = DEFAULTS.temperature;
 let messages = store.get("chat", []);   // the open chat's messages (chats-ui.js: with the saved-chats list on, also that chat's own)
 let attachments = [];                 // {name, url}
 let busy = null;                      // {controller, msg, cut, cutAfterTool}
+// PORT (fork, todo #switch-while-running): a turn belongs to the chat it was started in, not to whichever
+// chat is on screen. Switching used to be refused mid-answer, and the reason it could not simply be allowed
+// is that send() captured one element and renderChat() destroys them all - so the paint landed on a row from
+// another conversation. The row is now resolved every frame, and `busy` follows the chat you are looking at.
+const turns = [];
+const turnIn = (id) => turns.find((t) => t.chatId === id) || null;
+function rebindBusy() { busy = turnIn(chatId); }
+function rowOf(m, c = chat) {
+  if (!c || c.id !== chatId) return null;           // another chat is on screen: nothing to paint into
+  const i = c.messages.indexOf(m);                  // -1 when the message is not in this conversation
+  if (i < 0) return null;
+  // +e.dataset.i: dataset values are text in a real DOM and numbers in the stub; neither should matter
+  return Array.from($("chat").children).find((e) => +e.dataset.i === i) || null;
+}
 let pending = null;                   // a message parked while an answer is written: {text, images, files, mode}
 function timeStr(t) { return new Date(t).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"}); }
 
@@ -1513,9 +1527,12 @@ async function generateReply(opts = {}) {
   if (finishing) { delete m.stopped; delete m.meta; m.fromThinking = true; }
   else messages.push(m);
   renderChat();
-  const el = $("chat").lastElementChild;
   const controller = new AbortController();
-  busy = {controller, msg: m, cut: false, cutAfterTool: false};
+  // the turn carries the chat it belongs to; the row is looked up every frame rather than captured once,
+  // because switching chats (or any renderChat) destroys the element this was painting into
+  const turn = {controller, msg: m, cut: false, cutAfterTool: false, chatId, chat};
+  turns.push(turn);
+  busy = turn;
   setBusy(true);
   paintLive();
 
@@ -1535,12 +1552,9 @@ async function generateReply(opts = {}) {
   }
   if (projectionLoaded()) body.experimental_speed_projection = !!settings.esp;
   if (settings.mcp !== false && mcpInfo.tools > 0) body.strata_mcp = true;   // this server may run MCP tools for it
-  // mcp_keep_round_thinking default, so sending it is what makes the page's control mean anything - and it has
-  // to be the same value assistantMessages() rebuilds the history with, or the loop's round and the page's
-  // round differ token-for-token and the engine re-reads from there (#2100).
 
   let firstAt = null, thinkStart = null, usage = null, frame = 0;
-  const paint = () => { frame = 0; updateAssistant(el, m, true); scrollDown(); };
+  const paint = () => { frame = 0; const el = rowOf(m, turn.chat); if (el) { updateAssistant(el, m, true); scrollDown(); } };
   try {
     const r = await fetch("v1/chat/completions", {method: "POST", headers: headers(true), body: JSON.stringify(body),
                                                    signal: controller.signal});
@@ -1610,12 +1624,15 @@ async function generateReply(opts = {}) {
   if (ran) m.meta = `${m.meta ? `${m.meta} · ` : ""}${tr("chat.toolCalls", {one: "{n} tool call", other: "{n} tool calls"}, {n: ran})}`;
   if (m.limit) m.meta = `${m.meta || ""} · ${tr("chat.toolLimit", "stopped at the limit of {n} tool rounds (mcp.max_rounds)", {n: m.limit})}`;
   if (m.fromThinking) m.meta = `${m.meta ? `${m.meta} · ` : ""}${tr("chat.fromStoppedThinking", "answer from the stopped thinking")}`;
-  busy = null;
-  setBusy(false);
+  // the turn is over: retire it, and let `busy` follow whichever chat is on screen now (it may not be this one)
+  turns.splice(turns.indexOf(turn), 1);
+  rebindBusy();
+  setBusy(!!busy);
   paintLive();
   if (frame) cancelAnimationFrame(frame);
-  updateAssistant(el, m, false);
-  saveChat();
+  const fin = rowOf(m, turn.chat);
+  if (fin) updateAssistant(fin, m, false);
+  saveChat(turn.chat);                           // the chat the TURN belongs to, not whichever is on screen
   scrollDown();
   settlePending(cut, !m.stopped && !m.error);
 }

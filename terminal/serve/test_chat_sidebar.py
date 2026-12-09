@@ -207,16 +207,18 @@ class ChatSidebar(unittest.TestCase):
         # is that send() captured one element and renderChat() destroys them all (LESSONS.md, render-path trap 1).
         # The turn now belongs to a chat, and the row is looked up each frame.
         self.assertIn("function rowOf(m, c = chat)", self.js)
-        self.assertIn("const el = rowOf(m, c); if (el)", self.body("startTurn"))
+        # PORTED TO UPSTREAM: the fork's startTurn is generateReply there, and its paint is an arrow that
+        # resolves the row each frame.
+        self.assertIn("const el = rowOf(m, turn.chat); if (el)", self.body("generateReply"))
         # the turn records which conversation it belongs to - and with the queue it can belong to one that is
         # not on screen at all
-        self.assertIn("const turn = {controller, msg: m, chat: c, chatId: c.id};", self.js)
-        self.assertIn("turns.push(turn);", self.body("startTurn"))
+        self.assertIn("chatId, chat};", self.js)
+        self.assertIn("turns.push(turn);", self.body("generateReply"))
         self.assertIn("const turnIn = (id) => turns.find((t) => t.chatId === id) || null;", self.js)
-        self.assertIn("saveChat(turn.chat);", self.body("startTurn"))
-        self.assertNotIn("$(\"chat\").lastElementChild", self.js)          # the capture that made this unsafe is gone
-        self.assertIn("function saveChat(c = chat)", self.js)
-        oc = self.body("openChat")
+        self.assertIn("saveChat(turn.chat);", self.body("generateReply"))
+        self.assertNotIn('$("chat").lastElementChild', self.js)         # the capture that made this unsafe is gone
+        self.assertIn("function saveChat(c = chat)", self.ui)
+        oc = self.body("openChat", self.ui)
         self.assertNotIn("Still writing", oc)                             # reading another chat is allowed now
         # deleting a chat that owns a turn is not allowed - and with a turn per chat, "owns a turn" is per chat
         self.assertIn("if (turnIn(c.id))", self.body("deleteChat"))
