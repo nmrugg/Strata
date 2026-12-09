@@ -361,7 +361,13 @@ Object.assign(cases, {
     assert.ok(long.content.includes("THE END") && long.content.includes("…"), "a long thinking keeps its end");
     assert.ok(long.content.length < H.FINISH_CHARS + 400, "and no more than FINISH_CHARS of it");
     const app = require("node:fs").readFileSync(path.join(__dirname, "web", "app.js"), "utf8");
-    assert.match(app, /\$\("stop-btn"\)\.onclick = \(\) => \{ if \(busy\) busy\.controller\.abort\(\); \};/, "Stop only aborts: no request of its own");
+    // Stop only aborts: no request of its own. It also HOLDS the posts waiting behind the turn it stopped
+    // (serve/web/app.js, #queue-other-chats), so a conversation you stopped does not fire a queued message
+    // the moment the abort lands - but it still sends nothing itself.
+    const stop = /stop-btn"\)\.onclick = \(\) => \{([\s\S]*?)\n\};/.exec(app);
+    assert.ok(stop, "Stop is wired to the abort");
+    assert.match(stop[1], /busy\.controller\.abort\(\)/, "Stop aborts the running turn");
+    assert.doesNotMatch(stop[1], /fetch\(|send\(/, "and makes no request of its own");
     assert.match(app, /reasoning_effort: finishing \? "none" : settings\.thinking/, "the finishing request has thinking off");
   },
   the_composer_attaches_first_and_adds_the_preview_later() {
