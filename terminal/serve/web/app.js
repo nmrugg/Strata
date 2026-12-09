@@ -845,29 +845,132 @@ async function loadMcp() {
     if (!r.ok) return;
     mcpInfo = await r.json();
   } catch (e) { return; /* an older server: no MCP */ }
+  mcpSnapshot();          // the state the Undo offers to go back to, taken when the view reads the hub
   renderMcp();
   clearTimeout(mcpRetry);                          // right after the start, servers may still be starting (npx downloads)
   if ((mcpInfo.servers || []).some((s) => s.status === "starting")) mcpRetry = setTimeout(loadMcp, 3000);
 }
+$("mcp-list").addEventListener("click", mcpListClick);
 const MCP_STATE = {ready: ["st-badge--generating", "Connected"], starting: ["st-badge--reading", "Starting"],
                    failed: ["st-badge--error", "Failed"], stopped: ["st-badge--queued", "Stopped"], idle: ["", "Waiting"]};
+// ------------------------------------------------------------------ MCP: one state, one write path
+// PORT (fork, todo #mcp-live-toggles). Upstream's card is read-only status; the server already accepts
+// POST /mcp with {"mcp": [...]} for the server and tool switches and {"mcp_aliases": {...}} for the name
+// pairs, and updates the running hub with no restart. Everything below goes through mcpWrite, so there is
+// exactly one fetch for every change - two write paths drift apart, and the card and the wrench panel did.
+// A switch applies at once, so the escape hatch is an Undo that posts the whole baseline back.
+let mcpBaseline = null;                       // server name -> {off, on: Set(own tool names)}
+const mcpServers = () => {
+  const cfg = mcpInfo.configured || {}, live = mcpInfo.servers || [];
+  const names = live.map((s) => s.name).concat(Object.keys(cfg).filter((n) => !live.some((s) => s.name === n)));
+  return names.map((n) => {
+    const s = live.find((x) => x.name === n) || {name: n, status: "off", tools: []};
+    const c = cfg[n] || {};
+    const offTools = c.disabled_tools || [];
+    const tools = (s.tools || []).map((t) => ({...t, enabled: t.enabled !== false}));
+    return {...s, off: c.disabled === true, tools,
+            chips: tools.length ? tools : offTools.map((t) => ({tool: t, name: `${n}__${t}`, enabled: false, description: ""}))};
+  });
+};
+const mcpLiveOn = (s) => new Set(s.chips.filter((c) => c.enabled).map((c) => c.tool));
+const sameSet = (a, b) => a.size === b.size && [...a].every((x) => b.has(x));
+function mcpSnapshot() {
+  if (mcpBaseline) return;                    // an outstanding Undo window survives polls, so a refresh cannot close it
+  mcpBaseline = new Map(mcpServers().map((s) => [s.name, {off: s.off, on: mcpLiveOn(s)}]));
+}
+function mcpChangedServers() {
+  if (!mcpBaseline) return [];
+  return mcpServers().filter((s) => {
+    const b = mcpBaseline.get(s.name);
+    return !b || b.off !== s.off || !sameSet(b.on, mcpLiveOn(s));
+  });
+}
+// What a switch costs, said where the switches are: the tool list is the first system turn of every
+// conversation, so a conversation whose list changed reads its history again on its next message.
+const mcpPaid = new Map();                 // chat id -> the tool-list signature its last turn used
+const mcpSignature = () => mcpServers().map((s) => `${s.name}${s.off ? "-off" : "-on"}` +
+  `:${[...mcpLiveOn(s)].sort().join(",")}`).join("|");
+function mcpCostText() {
+  if (!mcpChangedServers().length) return "";
+  if (mcpPaid.get(chatId) === mcpSignature()) return "";   // this conversation has already read it back
+  const n = (messages[messages.length - 1] && messages[messages.length - 1].usage || {}).prompt_tokens || 0;
+  return n ? `This re-reads ${fmt(n)} tokens in this conversation.` : "";
+}
+async function mcpWrite(body, label) {
+  try {
+    const r = await fetch("mcp", {method: "POST", headers: headers(true), body: JSON.stringify(body)});
+    const b = await r.json();
+    if (!r.ok) throw new Error((b.error || {}).message || `HTTP ${r.status}`);
+    if ((b.changed || []).length) toast("success", label || "Applied", (b.changed || []).join(", "));
+    await loadMcp();
+    return b;
+  } catch (err) {
+    toast("error", "Not changed", String(err.message || err), 6000);
+    return null;
+  }
+}
+async function mcpPostAll(changes, label) { await mcpWrite({mcp: changes}, label); }
+const mcpPost = (change) => mcpPostAll([change]);
+async function mcpUndo() {
+  const back = [];
+  for (const s of mcpChangedServers()) {
+    const b = mcpBaseline.get(s.name);
+    if (!b) continue;
+    if (b.off !== s.off) back.push({server: s.name, disabled: b.off});
+    if (!b.off && s.status !== "off") back.push({server: s.name, tools: [...b.on]});
+  }
+  if (!back.length) return;
+  await mcpPostAll(back, "Reverted");
+  mcpBaseline = null;
+}
+
+function mcpCardHtml(s) {
+  const [cls, text] = s.off ? ["st-badge--queued", tr("mcp.off", "Off")] : (MCP_STATE[s.status] || ["", s.status]);
+  const info = s.info && s.info.name ? ` · ${s.info.name}${s.info.version ? ` ${s.info.version}` : ""}` : "";
+  return `<div class="mcp-server" data-mcp-server="${esc(s.name)}"><div class="mcp-server__head">` +
+    `<button class="st-toggle" role="switch" data-mcp-toggle aria-checked="${String(!s.off)}" ` +
+    `aria-label="${esc(tr("mcp.useServer", "Use the MCP server {name}", {name: s.name}))}"></button>` +
+    `<span class="st-badge ${cls}">${esc(text)}</span>` +
+    `<strong>${esc(s.name)}</strong>` +
+    `<span class="muted small">${esc(s.transport || "")} · ${fmt(s.tools.length)} tools${esc(info)}</span></div>` +
+    (s.error ? `<div class="msg-error">${esc(s.error)}</div>` : "") +
+    (s.chips.length ? `<div class="mcp-server__tools">` + s.chips.map((c) =>
+      `<button class="chip mcp-tool${c.enabled ? "" : " off"}" data-mcp-tool="${esc(c.tool)}" ` +
+      `aria-pressed="${String(c.enabled)}" title="${esc(c.name)}${esc(c.description ? " — " + c.description : "")}">` +
+      `${esc(c.tool || c.name)}</button>`).join("") + `</div>` : "") +
+    (s.off ? `<p class="mcp-note muted small">${esc(tr("mcp.offNote", "off in the config; its tools are not listed until it starts again"))}</p>` : "") +
+    `</div>`;
+}
+function mcpUndoRow() {
+  const n = mcpChangedServers().length;
+  return `<p class="mcp-note" title="${esc(tr("mcp.undoTitle", "Put back everything as it was when you opened this."))}">` +
+    `<button class="st-btn st-btn--secondary" data-mcp-undo${n ? "" : " disabled"}>${esc(tr("undo", "Undo"))}</button>` +
+    `<span class="mcp-note-text muted small">${esc(mcpCostText())}</span></p>`;
+}
+function mcpListClick(e) {
+  if (e.target.closest("[data-mcp-undo]")) { mcpUndo(); return; }
+  const row = e.target.closest("[data-mcp-server]");
+  if (!row) return;
+  const server = row.getAttribute("data-mcp-server");
+  const sw = e.target.closest("[data-mcp-toggle]"), chip = e.target.closest("[data-mcp-tool]");
+  if (sw) mcpPost({server, disabled: sw.getAttribute("aria-checked") === "true"});
+  else if (chip) {
+    const tool = chip.getAttribute("data-mcp-tool");
+    const on = chip.getAttribute("aria-pressed") !== "true";
+    const keep = (mcpServers().find((s) => s.name === server) || {chips: []}).chips.filter((c) => c.enabled).map((c) => c.tool);
+    mcpPost({server, tools: on ? [...new Set([...keep, tool])] : keep.filter((t) => t !== tool)});
+  }
+}
+
 function renderMcp() {
-  const servers = mcpInfo.servers || [];
-  $("mcp-card").hidden = !servers.length;
-  $("mcp-row").hidden = !servers.length;
-  const ready = servers.filter((s) => s.status === "ready" || s.status === "stopped");
-  $("mcp-sum").textContent = servers.length ? `${fmt(mcpInfo.tools)} tools · ${ready.length} of ${servers.length} servers connected` : "";
+  const list = mcpServers();
+  $("mcp-card").hidden = !list.length;
+  $("mcp-row").hidden = !list.length;
+  const ready = list.filter((s) => s.status === "ready" || s.status === "stopped");
+  $("mcp-sum").textContent = list.length ? `${fmt(mcpInfo.tools)} tools · ${ready.length} of ${list.length} servers connected` : "";
   $("mcp-row-sub").textContent = mcpInfo.tools ? `${fmt(mcpInfo.tools)} tools from ${ready.map((s) => s.name).join(", ")}; the model calls them when it decides to`
-                                               : "no server is connected yet (see the Monitor)";
-  $("mcp-list").innerHTML = servers.map((s) => {
-    const [cls, text] = MCP_STATE[s.status] || ["", s.status];
-    const info = s.info && s.info.name ? ` · ${s.info.name}${s.info.version ? ` ${s.info.version}` : ""}` : "";
-    return `<div class="mcp-server"><div class="mcp-server__head"><span class="st-badge ${cls}">${esc(text)}</span>` +
-      `<strong>${esc(s.name)}</strong><span class="muted small">${esc(s.transport)} · ${fmt(s.tools.length)} tools${esc(info)}</span></div>` +
-      (s.error ? `<div class="msg-error">${esc(s.error)}</div>` : "") +
-      (s.tools.length ? `<div class="mcp-server__tools">${s.tools.map((t) => `<span class="chip" title="${esc(t.description || "")}">${esc(t.tool)}</span>`).join("")}</div>` : "") +
-      `</div>`;
-  }).join("");
+                                               : tr("mcp.noneYet", "no server is connected yet");
+  $("mcp-list").innerHTML = list.map(mcpCardHtml).join("") + mcpUndoRow();
 }
 
 // ------------------------------------------------------------------ Model settings (GET / POST /config, #564)
@@ -1552,6 +1655,9 @@ async function generateReply(opts = {}) {
   }
   if (projectionLoaded()) body.experimental_speed_projection = !!settings.esp;
   if (settings.mcp !== false && mcpInfo.tools > 0) body.strata_mcp = true;   // this server may run MCP tools for it
+  // the conversation has now sent with the current tool list, so it has paid any re-read the last switch
+  // cost - the note under the switches goes quiet on its own rather than needing a clear button
+  mcpPaid.set(chatId, mcpSignature());
 
   let firstAt = null, thinkStart = null, usage = null, frame = 0;
   const paint = () => { frame = 0; const el = rowOf(m, turn.chat); if (el) { updateAssistant(el, m, true); scrollDown(); } };

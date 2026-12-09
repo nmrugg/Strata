@@ -275,5 +275,10 @@
   "sidebar.importFailedText": "Ce fichier ne contient aucun échange de conversation. Choisissez un fichier enregistré avec « Enregistrer cette conversation en Markdown ».",
   "chat.finishFromThinking": "Répondre à partir de cette réflexion",
   "chat.finishFromThinkingTitle": "Rédige une réponse à partir de ce que le modèle avait trouvé avant que vous ne l’arrêtiez. Il ne réfléchit pas davantage.",
-  "chat.fromStoppedThinking": "réponse tirée de la réflexion arrêtée"
+  "chat.fromStoppedThinking": "réponse tirée de la réflexion arrêtée",
+  "mcp.noneYet": "aucun serveur connecté pour le moment",
+  "mcp.off": "Désactivé",
+  "mcp.offNote": "désactivé dans la configuration ; ses outils ne sont pas listés tant qu'il ne redémarre pas",
+  "mcp.undoTitle": "Tout remettre comme c'était à l'ouverture.",
+  "mcp.useServer": "Utiliser le serveur MCP {name}"
 }

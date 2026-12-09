@@ -275,5 +275,10 @@
   "sidebar.importFailedText": "Este arquivo não tem mensagens de chat. Escolha um arquivo salvo com “Salvar este chat como Markdown”.",
   "chat.finishFromThinking": "Responder a partir deste raciocínio",
   "chat.finishFromThinkingTitle": "Escreve uma resposta com o que o modelo tinha descoberto antes de você pará-lo. Ele não pensa mais.",
-  "chat.fromStoppedThinking": "resposta a partir do raciocínio interrompido"
+  "chat.fromStoppedThinking": "resposta a partir do raciocínio interrompido",
+  "mcp.noneYet": "nenhum servidor conectado ainda",
+  "mcp.off": "Desligado",
+  "mcp.offNote": "desligado na configuração; suas ferramentas não são listadas até que ele reinicie",
+  "mcp.undoTitle": "Restaura tudo como estava quando isto foi aberto.",
+  "mcp.useServer": "Usar o servidor MCP {name}"
 }

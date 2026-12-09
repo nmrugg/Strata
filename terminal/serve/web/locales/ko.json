@@ -269,5 +269,10 @@
   "sidebar.importFailedText": "이 파일에는 채팅 내용이 없습니다. '이 채팅을 Markdown으로 저장'으로 저장한 파일을 고르세요.",
   "chat.finishFromThinking": "이 생각으로 답하기",
   "chat.finishFromThinkingTitle": "멈추기 전까지 모델이 생각해 낸 내용으로 답을 씁니다. 더 생각하지 않습니다.",
-  "chat.fromStoppedThinking": "멈춘 생각에서 나온 답변"
+  "chat.fromStoppedThinking": "멈춘 생각에서 나온 답변",
+  "mcp.noneYet": "아직 연결된 서버가 없습니다",
+  "mcp.off": "끄기",
+  "mcp.offNote": "설정에서 꺼져 있습니다. 다시 시작할 때까지 도구가 표시되지 않습니다",
+  "mcp.undoTitle": "이것을 열었을 때의 상태로 되돌립니다.",
+  "mcp.useServer": "MCP 서버 {name} 사용"
 }

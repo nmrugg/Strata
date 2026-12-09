@@ -269,5 +269,10 @@
   "sidebar.importFailedText": "このファイルにはチャットのやり取りがありません。「このチャットを Markdown で保存」で保存したファイルを選んでください。",
   "chat.finishFromThinking": "この思考から回答する",
   "chat.finishFromThinkingTitle": "停止する前にモデルが考えた内容から回答を書きます。これ以上は考えません。",
-  "chat.fromStoppedThinking": "停止した思考からの回答"
+  "chat.fromStoppedThinking": "停止した思考からの回答",
+  "mcp.noneYet": "まだサーバーが接続されていません",
+  "mcp.off": "オフ",
+  "mcp.offNote": "設定で無効化されています。再起動するまでツールは表示されません",
+  "mcp.undoTitle": "これを開いた時の状態に戻します。",
+  "mcp.useServer": "MCP サーバー {name} を使用"
 }
