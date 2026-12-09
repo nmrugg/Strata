@@ -1243,31 +1243,29 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
   // the tripwire: the layout is display only.  What goes back to the server must be byte for byte what it was,
   // or the engine's prompt prefix breaks at the first tool round and the chat re-reads everything after it
   // (serve/server.py:4470-4481, #2100)
-  assert.strictEqual(JSON.stringify(gr.s.assistantMessages(gm)), JSON.stringify([
+  assert.strictEqual(JSON.stringify(gr.s.assistantMessages(gm, true)), JSON.stringify([
     {role: "assistant", content: "I'll read the file first.", tool_calls: [{id: "c1", type: "function",
-        function: {name: "easyCMP__fs_read", arguments: "{}"}}]},
+        function: {name: "easyCMP__fs_read", arguments: "{}"}}], reasoning_content: "first thought"},
     {role: "tool", tool_call_id: "c1", content: "r1"},
     {role: "assistant", content: "Now let me run it.", tool_calls: [{id: "c2", type: "function",
-        function: {name: "easyCMP__run_cmd", arguments: "{}"}}]},
+        function: {name: "easyCMP__run_cmd", arguments: "{}"}}], reasoning_content: "second thought"},
     {role: "tool", tool_call_id: "c2", content: "r2"},
-    {role: "assistant", content: "here is the answer"}]),
-    "the replay is unchanged by the layout (and see 33b: none of the thinking goes back on this branch)");
+    {role: "assistant", content: "here is the answer"}]), "the replay is unchanged by the layout");
   assert.strictEqual(gm.reasoning, "first thought\n\nsecond thought", "and nothing rewrote the reasoning string");
   done.push("layout: think, text, call, think, text, call, answer - all top level, nothing folded");
 
-  // 33b. OPEN GAP, named rather than quietly dropped (todo #replay-round-thinking).  The fork sent each round's
-  // thinking back as reasoning_content - the run before every call, and the run after the last one - but only
-  // while the server's mcp_keep_round_thinking was on. The reason was measured, not cosmetic: the engine decoded
-  // that thinking as tokens of its own, so a replay that leaves it out makes chat_template.jinja render an EMPTY
-  // thinking block for the turn, the exact-prefix reuse breaks at that turn's boundary, and every later request
-  // re-reads from the last checkpoint before it - for a chat's first answer, the whole conversation. Upstream's
-  // assistantMessages() sends reasoning_content only for a turn that has no answer text at all (#1392).
-  //
-  // It is left unported here on purpose: it is not a display change but a wire-shape one, it needs the server's
-  // flag to reach the page, and it has to tokenize identically to serve/server.py's own rebuild of the same
-  // round. That is the owner's call, not a cleanup. What upstream DOES send is pinned below, so this reads as a
-  // named difference and not as coverage that vanished.
-  const tl = run({}, {});
+  // 33b. the thinking the engine decoded goes back with its round (todo #2100), when the server says it keeps it.
+  // Not cosmetic, and it was measured: the engine decoded that thinking as tokens of its own, so a replay that
+  // leaves it out makes chat_template.jinja render an EMPTY thinking block for the turn, the exact-prefix reuse
+  // breaks at that turn's boundary, and every later request re-reads from the last checkpoint before it - for a
+  // chat's first answer, the whole conversation. The page does NOT decide this on its own: GET /mcp answers
+  // keep_round_thinking from the run config (serve/server.py, mcp_answer), and the page's rebuild has to agree
+  // token-for-token with serve/server.py's own rebuild of the same round. Off, the prompt is exactly as small as
+  // it was before.
+  const mcpOn = {fetch: async (u) => (String(u).split("?")[0] === "mcp"
+      ? {ok: true, json: async () => ({servers: [], tools: 0, keep_round_thinking: true})}
+      : {ok: true, json: async () => ({})})};
+  const tl = run(mcpOn, {});
   await wait();
   const th1 = "the thought that led to the call", th2 = "the thought before the answer";
   const tlm = {role: "assistant", text: "beforeafter", time: Date.now(),
@@ -1275,17 +1273,28 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
                tools: [{id: "c1", name: "x", state: "done", at: 6, rat: th1.length, result: "r", round: 0}]};
   assert.strictEqual(JSON.stringify(tl.s.assistantMessages(tlm)), JSON.stringify([
     {role: "assistant", content: "before", tool_calls: [{id: "c1", type: "function",
+        function: {name: "x", arguments: "{}"}}], reasoning_content: th1},
+    {role: "tool", tool_call_id: "c1", content: "r"},
+    {role: "assistant", content: "after", reasoning_content: th2}]),
+    "the round's thinking, AND the run after the last call - the answer's own thinking, or the prefix breaks at "
+    + "the last turn boundary and every later request re-reads from the checkpoint before it");
+  // and the same turn with the server keeping nothing: byte-identical to the small prompt it always sent
+  const tlOff = run({}, {});
+  await wait();
+  assert.strictEqual(JSON.stringify(tlOff.s.assistantMessages(tlm)), JSON.stringify([
+    {role: "assistant", content: "before", tool_calls: [{id: "c1", type: "function",
         function: {name: "x", arguments: "{}"}}]},
     {role: "tool", tool_call_id: "c1", content: "r"},
     {role: "assistant", content: "after"}]),
-    "upstream's replay: the calls and their results in the order the model wrote them, and none of the thinking");
+    "server says off: no thinking goes back, and the page asks rather than deciding");
   // #1392 does survive: a turn that produced thinking and no answer still goes back, with its thinking, so the
   // history keeps alternating and the model sees that it already answered
   const only = {role: "assistant", text: "", reasoning: "thought, then stopped", time: Date.now()};
   assert.strictEqual(JSON.stringify(tl.s.assistantMessages(only)),
                      JSON.stringify([{role: "assistant", content: "", reasoning_content: "thought, then stopped"}]),
                      "a thinking-only turn rides along with its thinking");
-  done.push("replay: the calls and their results go back as the model wrote them (per-round thinking is a named open gap)");
+  done.push("replay: the calls, their results, and - when the server keeps round thinking - each round's thinking "
+            + "go back exactly as the model wrote them");
 
   // 34. a live thinking block keeps up with the reasoning, and a collapsed one previews a single line.
   // The bug this was written for belonged to the fork's part objects: a part kept the slice it was created with,
@@ -1564,6 +1573,17 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
     assert.strictEqual(callOpenIn(ob45, 0), want, `show=${show}: the tool call follows the same control`);
   }
   af.s.endTurn(); pf.s.endTurn(); ns.s.endTurn();
+  // the tripwire: the fold stamps (m.rts) and the per-round blocks are DISPLAY only. What goes back to the
+  // server must be byte for byte what it was, or the engine's prompt prefix breaks at the first tool round and
+  // the chat re-reads everything after it (serve/server.py, #2100)
+  const trip = {role: "assistant", text: "beforeafter", reasoning: "thought", time: Date.now(), rts: [0],
+                tools: [{id: "c1", name: "x", state: "done", at: 6, rat: 7, result: "r", round: 0}]};
+  assert.strictEqual(JSON.stringify(af.s.assistantMessages(trip, true)), JSON.stringify([
+    {role: "assistant", content: "before", tool_calls: [{id: "c1", type: "function",
+        function: {name: "x", arguments: "{}"}}], reasoning_content: "thought"},
+    {role: "tool", tool_call_id: "c1", content: "r"},
+    {role: "assistant", content: "after"}]), "m.rts changes nothing about what goes back to the server");
+  assert.strictEqual(trip.reasoning, "thought", "and nothing rewrote the reasoning string");
   done.push("fold: thinking and tool calls open while they happen and close when they settle; a click still wins");
 
   // 46. the fold driven through send(), not by hand.  Case 45 feeds the page message objects; this one streams,
@@ -1763,12 +1783,9 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
   // 14. "The reader is reading this box, leave it open" (#keep-boxes-open-on-interact): a scroll inside a
   //     thinking block or a tool result pinned it open for the rest of the turn. Upstream re-decides every
   //     frame from the policy, with no per-element memory to hang that on.
-  // 15. Per-round thinking in the REPLAY (reasoning_content back to the server). Measured, not cosmetic:
-  //     leave it out and the template renders an EMPTY thinking block for the turn, the exact-prefix reuse
-  //     breaks at that boundary, and every later request re-reads from the last checkpoint before it - for a
-  //     chat's first answer, the whole conversation. Deliberately untouched: it is a wire-shape change, and
-  //     it has to tokenize identically to serve/server.py's own rebuild of the round. Case 33b pins what
-  //     upstream sends today so the difference is visible rather than inferred.
+  // (15 is ported: the page replays each round's reasoning_content when GET /mcp says the server keeps
+  //     round thinking - case 33b. It stayed on this list until the flag came from the server rather than
+  //     from a page switch of its own, which is what makes the two rebuilds agree.)
   // -----------------------------------------------------------------------------------------------
 
   // 49. the four old switches become one control.  A browser that has "sampling" stored from the old page has

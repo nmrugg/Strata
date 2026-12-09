@@ -1919,23 +1919,41 @@ function apiMessages() {
 }
 // An answer that used MCP tools goes back as the model wrote it: per round the text before the calls, the calls and
 // their results (as the model read them), then the rest - so the next question can build on what the tools found.
-function assistantMessages(m) {
+//
+// PORT (fork, todo #2100): with the server's mcp_keep_round_thinking on, each round's THINKING goes back too, and
+// it must match what serve/server.py put in the prompt for that round. The engine decoded that thinking as tokens
+// of its own: a replay that leaves it out makes the chat template render an EMPTY thinking block for the turn, the
+// exact-prefix reuse breaks at that turn's boundary, and every later request re-reads from the last checkpoint
+// before it - for a chat's first answer, the whole conversation. t.rat is the reasoning length when the call
+// started, which is where the round's thinking ends; the run after the LAST call is the thinking that led to the
+// answer, and the engine decoded that too. Off, the prompt stays exactly as small as it was.
+const keepThinking = () => mcpInfo.keep_round_thinking === true;
+function assistantMessages(m, keep = keepThinking()) {
   const ran = (m.tools || []).filter((t) => t.round != null && t.result != null && t.state !== "skipped");
   // #1392: a turn with no answer text (only reasoning, a stop before the first content token, or an error) still goes
   // back as an assistant turn, so the history keeps alternating and a reasoning model sees that it already answered.
   // The server leaves such a turn out of the prompt itself (serve/frontend.py, #843); reasoning_content rides along.
   if (!ran.length) {
     const msg = {role: "assistant", content: m.text || ""};
-    if (!m.text && m.reasoning) msg.reasoning_content = m.reasoning;
+    if (keep && m.reasoning) msg.reasoning_content = m.reasoning.trim();
+    else if (!m.text && m.reasoning) msg.reasoning_content = m.reasoning;   // #1392: either way
     return [msg];
   }
   const out = [];
-  let pos = 0;
+  let pos = 0, rpos = 0;
+  const reas = m.reasoning || "";
   for (const r of [...new Set(ran.map((t) => t.round))]) {
     const calls = ran.filter((t) => t.round === r);
     const at = Math.min(Math.max(pos, calls[0].at || 0), m.text.length);
-    out.push({role: "assistant", content: m.text.slice(pos, at).trim(),
-              tool_calls: calls.map((t) => ({id: t.id, type: "function", function: {name: t.name, arguments: JSON.stringify(t.arguments || {})}}))});
+    const msg = {role: "assistant", content: m.text.slice(pos, at).trim(),
+                 tool_calls: calls.map((t) => ({id: t.id, type: "function", function: {name: t.name, arguments: JSON.stringify(t.arguments || {})}}))};
+    if (keep) {
+      const rat = Math.min(Math.max(rpos, calls[0].rat || 0), reas.length);
+      const think = reas.slice(rpos, rat).trim();
+      if (think) msg.reasoning_content = think;
+      rpos = rat;
+    }
+    out.push(msg);
     for (const t of calls) {
       // PORT of the branch's own wire shape (trap 11): the picture's bytes live in the conversation, so they go
       // back the way they came - a data: URL, the same shape a user's own picture arrives in. Upstream sent a
@@ -1948,8 +1966,12 @@ function assistantMessages(m) {
     }
     pos = at;
   }
-  const rest = m.text.slice(pos).trim();
-  if (rest) out.push({role: "assistant", content: rest});
+  const rest = m.text.slice(pos).trim(), tail = keep ? reas.slice(rpos).trim() : "";
+  if (rest || tail) {
+    const msg = {role: "assistant", content: rest};
+    if (tail) msg.reasoning_content = tail;
+    out.push(msg);
+  }
   return out;
 }
 

@@ -10426,6 +10426,11 @@ def mcp_answer(svc: Service) -> dict:
     server, including the ones it turns off.  The hub holds only the enabled ones (serve/mcp.py, servers_from),
     so a server switched off would otherwise vanish from the page and could never be switched back on from it."""
     out = svc.mcp.status() if svc.mcp else {"servers": [], "tools": 0, "aliases": []}
+    # PORT (fork, todo #2100 replay): whether an MCP round's thinking goes back into the history. The page
+    # rebuilds a tool turn's prompt for itself, and that rebuild has to agree token-for-token with this
+    # server's own - so the page needs the same answer the server is using, not a switch of its own. (The fork
+    # had a drawer toggle for it; the owner sets the run-config key instead, so the flag travels here.)
+    out["keep_round_thinking"] = bool(getattr(svc, "mcp_keep_round_thinking", False))
     out["configured"], out["entries"], out["configured_aliases"] = {}, {}, {}
     if svc.config_path:
         try:

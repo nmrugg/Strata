@@ -1314,7 +1314,15 @@ class NoServers(unittest.TestCase):
             base = f"http://127.0.0.1:{httpd.server_address[1]}"
             with urllib.request.urlopen(base + "/mcp", timeout=10) as r:
                 self.assertEqual(json.loads(r.read()), {"servers": [], "tools": 0, "aliases": [], "configured": {},
+                                                        "keep_round_thinking": False,
                                                         "entries": {}, "configured_aliases": {}})
+                # the page rebuilds a tool turn's prompt itself (serve/web/app.js, assistantMessages), and that
+                # rebuild has to agree with this server's about whether a round's thinking goes back - so the
+                # answer carries the flag rather than leaving the page to guess or to carry its own switch
+                svc.mcp_keep_round_thinking = True
+                with urllib.request.urlopen(base + "/mcp", timeout=10) as r:
+                    self.assertTrue(json.loads(r.read())["keep_round_thinking"],
+                                    "the run config's mcp_keep_round_thinking reaches the page")
             req = urllib.request.Request(base + "/v1/chat/completions", data=json.dumps(
                 {"model": "m", "messages": [{"role": "user", "content": "x"}], "strata_mcp": True}).encode(),
                 headers={"Content-Type": "application/json"})
