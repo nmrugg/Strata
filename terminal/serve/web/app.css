@@ -503,6 +503,14 @@ a.st-header__brand:hover { color: var(--st-accent-text); text-decoration: none; 
 .sysrow__area { height: auto; min-height: 14em; padding: 10px 14px; line-height: 1.5; resize: vertical; width: 100%; }
 .sysrow__acts { display: flex; align-items: center; gap: 10px; margin-top: 8px; }
 .sys-vars { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+/* A textarea is not a one-line input. The kit's .st-input is 44px tall with no vertical padding, which left
+   the prompt's first line flush against the top border and the rest of the box an empty block underneath -
+   and rows="5" cannot help while a fixed height wins. Same fix the MCP form and the alias box learned
+   (LESSONS.md): let the box size to its content and pad it on both sides. */
+#sys-default { height: auto; min-height: 10em; padding: 10px 14px; line-height: 1.5; resize: vertical;
+               width: 100%; font: 400 var(--st-fs-sm)/1.5 var(--st-font-mono); }
+#sys-default::placeholder { font-family: var(--st-font); }
+#sys-msg { flex: 1; }
 .sys-vars__b { border: 1px solid var(--st-line); background: var(--st-surface-2); border-radius: 999px;
                padding: 3px 9px; font-size: var(--st-fs-sm); color: var(--st-ink-soft); cursor: pointer; }
 .sys-vars__b:hover { color: var(--st-ink); }
@@ -536,7 +544,7 @@ a.st-header__brand:hover { color: var(--st-accent-text); text-decoration: none; 
 .drawer-group__title { margin: 0; font-size: var(--st-fs-base); font-weight: var(--st-fw-bold); color: var(--st-ink); }
 .seg--3 { grid-template-columns: repeat(3, 1fr); }
 .seg--3 button { padding: 0 4px; }
-#lang { width: 100%; }
+#lang { width: 100%; height: 44px; }
 @media (max-width: 640px) {
   .composer-hint { display: none; }
   .st-btn--send { margin-left: auto; }

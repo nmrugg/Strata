@@ -30,7 +30,7 @@
     <button class="st-tab" role="tab" id="tab-btn-experts" aria-controls="view-experts" aria-selected="false" data-tab="experts" hidden>
       <svg class="st-icon st-icon--sm"><use href="#i-experts"/></svg><span>Experts</span></button>
     <button class="st-tab" role="tab" id="tab-btn-about" aria-controls="view-about" aria-selected="false" data-tab="about">
-      <svg class="st-icon st-icon--sm"><use href="#i-info"/></svg><span data-i18n="tab.about">About</span></button>
+      <svg class="st-icon st-icon--sm"><use href="#i-info"/></svg><span data-i18n="tab.about">Info</span></button>
     <button class="st-tab" role="tab" id="tab-btn-settings" aria-controls="view-settings" aria-selected="false" data-tab="settings" data-i18n-label="tab.settings">
       <svg class="st-icon st-icon--sm"><use href="#i-settings"/></svg><span>Settings</span></button>
   </nav>
@@ -222,7 +222,8 @@
     </div>
   </section>
 
-  <!-- ============================ About ============================ -->
+  <!-- ============================ Info ============================
+       Facts only - the model, this machine, how to connect other clients. Every control lives on Settings. -->
   <section class="view view--about" id="view-about" role="tabpanel" aria-labelledby="tab-btn-about" hidden>
     <div class="about">
       <div class="st-card">
@@ -255,7 +256,7 @@
   <!-- ============================ Settings ============================
        Everything that is a control rather than a fact: the model's load/unload, MCP servers and aliases, the
        run config, the system prompt, the prompt inspector, whole conversations, and this browser's own
-       settings. The About page keeps only what actually informs. -->
+       settings. The Info page keeps only what actually informs. -->
   <section class="view view--settings" id="view-settings" role="tabpanel" aria-labelledby="tab-btn-settings" hidden>
     <div class="settings">
       <div class="st-card" id="model-card">
@@ -290,21 +291,24 @@
         <form class="cfg-form" id="cfg-form"></form>
         <div class="cfg-actions"><button class="st-btn st-btn--primary" id="cfg-save" type="button">Save</button>
           <span class="muted small" id="cfg-msg" role="status"></span></div>
-      </div>      <div class="st-card" id="sys-card">
+      </div>
+      <div class="st-card" id="sys-card">
         <div class="req-head"><span class="card-title">System prompt</span></div>
         <textarea class="st-input" id="sys-default" rows="5" aria-label="System prompt for new chats"
           placeholder="Leave empty for no system prompt"></textarea>
         <div class="sys-vars" id="sys-vars"></div>
         <div class="cfg-actions"><button class="st-btn st-btn--primary" id="sys-save" type="button">Save</button>
           <span class="muted small" id="sys-msg" role="status"></span></div>
-      </div>      <div class="st-card" id="insp-card">
+      </div>
+      <div class="st-card" id="insp-card">
         <div class="req-head"><span class="card-title">What the model is sent</span>
           <button class="st-btn st-btn--secondary" id="insp-run" type="button">Measure this chat</button></div>
         <dl class="facts" id="insp-sum"></dl>
         <details class="insp-tools" id="insp-tools" hidden><summary>Each tool</summary>
           <dl class="facts" id="insp-toollist"></dl></details>
         <p class="muted small" id="insp-note" hidden></p>
-      </div>      <div class="st-card" id="chats-card">
+      </div>
+      <div class="st-card" id="chats-card">
         <div class="req-head"><span class="card-title">Conversations</span></div>
         <div class="cfg-actions">
           <button class="st-btn st-btn--secondary" id="chats-export" type="button">Export…</button>
@@ -312,8 +316,9 @@
           <button class="st-btn st-btn--secondary" id="chats-delete" type="button">Delete…</button>
         </div>
         <input type="file" id="chats-import-file" accept=".md,.markdown,.txt,.jsonl,.zip" multiple hidden>
-      </div>      <div class="st-card">
-        <span class="card-title">Settings</span>
+      </div>
+      <div class="st-card">
+        <span class="card-title">This browser</span>
         <div class="st-field">
           <label class="st-label" for="api-key">API key <output>only if the server was started with one</output></label>
           <input class="st-input" id="api-key" type="password" autocomplete="off" placeholder="Not needed">
@@ -321,7 +326,7 @@
         <div class="st-field">
           <label class="st-label" for="lang"><span data-i18n="settings.language">Language</span></label>
           <select class="st-input" id="lang"></select>
-          <span class="muted small" data-i18n="settings.languageNote">Chat, its settings and the buttons above are translated. The Monitor, Images and About views are still in English.</span>
+          <span class="muted small" data-i18n="settings.languageNote">Chat, its settings and the buttons above are translated. The Monitor, Images and Info views are still in English.</span>
         </div>
         <div class="toggle-row"><span>Dark theme</span>
           <button class="st-toggle" id="dark-toggle" role="switch" aria-checked="false" aria-label="Dark theme"></button></div>

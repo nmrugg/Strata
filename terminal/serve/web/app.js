@@ -321,7 +321,7 @@ async function poll() {
     const r = await fetch(pollUrl(), {headers: headers()});
     if (r.status === 401) {
       setPill("error", tr("pill.keyNeeded", "API key needed"));
-      if (!keyWarned) { keyWarned = true; toast("warn", tr("pill.keyNeeded", "API key needed"), tr("toast.keyAbout", "This server needs a key: add it under About > Settings.") + " " + keyFrom(), 12000); }
+      if (!keyWarned) { keyWarned = true; toast("warn", tr("pill.keyNeeded", "API key needed"), tr("toast.keyAbout", "This server needs a key: add it under Settings.") + " " + keyFrom(), 12000); }
     } else if (r.ok) {
       const m = await r.json();
       if (metricsHold && epoch <= metricsHold.after && !metricsAgree(m.live, metricsHold.state)) {
@@ -471,7 +471,7 @@ $("unload-btn").onclick = async () => {
     try { body = await r.json(); } catch (e) { /* the connection dropped */ }
     const status = body.status || "";
     const msg = (body.error && body.error.message) ||
-                (r.status === 401 ? tr("toast.keyAbout2", "API key needed: add it under About > Settings.") + " " + keyFrom() : tr("toast.httpAnswer", "The server answered HTTP {code}.", {code: r.status}));
+                (r.status === 401 ? tr("toast.keyAbout2", "API key needed: add it under Settings.") + " " + keyFrom() : tr("toast.httpAnswer", "The server answered HTTP {code}.", {code: r.status}));
     const failTitle = loadingNow ? tr("model.loadFailed", "Load failed") : tr("model.unloadFailed", "Unload failed");
     if (loadingNow) {
       if (r.ok && status === "loaded") {
@@ -1611,7 +1611,13 @@ function mcpRunsText(entry) {
 }
 let msgModal = null;
 function closeModal() { if (msgModal) { msgModal.remove(); msgModal = null; } }
-document.addEventListener("keydown", (e) => { if (e.key === "Escape") { closePopover(); closeModal(); } });
+// Escape closes whatever transient surface is open. Three of them exist now - the row/edit popover, the
+// confirm modals, and the conversation picker - and a keyboard user should not have to know which one they
+// opened, so all three answer to the same key.
+document.addEventListener("keydown", (e) => {
+  if (e.key !== "Escape") return;
+  closePopover(); closeModal(); closeSettingsModal();
+});
 window.addEventListener("resize", closeModal);
 
 function openMcpForm(name) {

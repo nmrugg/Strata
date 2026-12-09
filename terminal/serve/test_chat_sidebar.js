@@ -372,6 +372,7 @@ function run(hooks, stored, seed, shared) {
     "openEditBox, openDeletePostModal, confirmResend, openEditModeMenu, msgRow, " +
     "chatToJsonl, parseChatsJsonl, parseLlamaJsonl, zipTexts, unzipEntries, crc32, cloneChat, exportChatMd, exportChatsJsonl, chatMarkdown, safeFileName, importChatText, " +
     "openChatPicker, closeSettingsModal, get settingsModal() { return settingsModal; }, chatAttCount, chatSize, " +
+    "openPopover, closePopover, openDeletePostModal, " +
     "get modalEl() { return msgModal; }, get viewerEl() { return viewerEl; }, " +
     "get activeEdit() { return activeEdit; }, get chatMenu() { return activePopover; }, " +
     "toolOpen, onTool, render, apiMessages, assistantMessages, toolImages, TOOL_IMAGE, " +
@@ -4249,6 +4250,38 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
     md.s.setSettings({...md.s.settings, mdtheirs: true, mdmine: false});
     done.push("md-switches: the model's messages formatted and mine verbatim by default, both opt-in, and the renderer escapes first");
 }
+
+
+
+  // 128. Escape closes every transient surface, not just the ones that were there first. The picker
+  // (Export / Delete conversations) uses its own modal variable, so it had quietly stopped answering the key.
+  {
+    const es = run({}, {"strata.chatId": JSON.stringify("ea")},
+      {ea: {id: "ea", title: "one", time: Date.now(), messages: [msg("hi")]}});
+    await wait();
+
+    es.s.openChatPicker({verb: "Export", list: es.s.chats, onRun: () => {}});
+    assert.ok(es.s.settingsModal, "the picker opened");
+    es.fireDoc("keydown", {key: "Escape"});
+    assert.strictEqual(es.s.settingsModal, null, "Escape closes the picker");
+
+    es.s.openChatPicker({verb: "Delete", danger: true, list: es.s.chats, onRun: () => {}});
+    assert.ok(es.s.settingsModal, "and it opens again after closing");
+    es.s.closeSettingsModal();
+    assert.strictEqual(es.s.settingsModal, null, "the button path closes it too");
+
+    es.s.openDeletePostModal({role: "user", text: "a post", time: Date.now()}, 0);
+    assert.ok(es.s.msgModal, "the delete modal opened");
+    es.fireDoc("keydown", {key: "Escape"});
+    assert.strictEqual(es.s.msgModal, null, "Escape closes the confirm modal");
+
+    const row = {getBoundingClientRect: () => ({left: 10, top: 40, bottom: 60})};
+    es.s.openPopover(row, [["x", "One", false]], () => {});
+    assert.ok(es.s.chatMenu, "the popover opened");
+    es.fireDoc("keydown", {key: "Escape"});
+    assert.strictEqual(es.s.chatMenu, null, "Escape closes the popover");
+    done.push("escape: one key closes the picker, the confirm modal and the popover");
+  }
 
 
   console.log(done.map((d) => "ok - " + d).join("\n"));
