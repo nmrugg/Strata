@@ -1560,6 +1560,44 @@ function hydrateToolImages(root) {
 function answerMarkdown(text) {
   return settings.math ? StrataMath.markdown(text, markdown) : markdown(text);
 }
+
+// ------------------------------------------------------------------ thinking, per round
+// PORT (fork, todo #think-per-round) - stage 1, INERT: these derive where each round's thinking starts and
+// ends. Nothing renders from them yet. Upstream already records t.rat (the reasoning position at which a call
+// began), so the boundaries need no new state on the wire.
+//
+// Stage 2 (not yet done) stamps t.tsec per round and m.rts, then splices one thinking block per round into
+// answerHtml and moves the fold policy onto those blocks. thinkStart today is local to generateReply, so the
+// stamping has to be wired there rather than from a module helper.
+function roundCuts(m) {
+  const cuts = [];
+  let lastRat = -1;
+  (m.tools || []).forEach((t, k) => {
+    const rat = t.rat || 0;
+    if (rat > lastRat) { cuts.push({first: k, rat}); lastRat = rat; }   // parallel calls share one boundary
+  });
+  return cuts;
+}
+function thinkRuns(m) {
+  const reas = m.reasoning || "", cuts = roundCuts(m), out = [];
+  let from = 0;
+  cuts.forEach((c) => { out.push({from, to: c.rat}); from = c.rat; });
+  if (reas.length > from) out.push({from, to: reas.length, secs: null});
+  return out.map((r, i) => {
+    // a run's seconds are stamped (in send) on the last call of the round that run led to, which is the tool
+    // whose arrival ended the thinking
+    const last = (i < cuts.length ? (i + 1 < cuts.length ? cuts[i + 1].first : (m.tools || []).length) - 1 : -1);
+    const secs = last >= 0 && m.tools[last].tsec != null ? m.tools[last].tsec : (i === 0 ? m.thinkSecs : null);
+    // cut: a call started at the end of this run, so the thinking that led to it is over even though this is
+    // still the last run (the next round's reasoning has not arrived yet).
+    // tstart: how much answer text existed when this run began, stamped in send() as m.rts (display only - it
+    // touches neither m.text nor m.reasoning, so the replay is untouched).  Text grown past it means the model
+    // stopped thinking and started writing.  A run with no stamp - a chat from before this existed - reports
+    // null and is never folded by this rule.  "Show thinking: Fold when done" uses cut and tstart.
+    return {...r, i, secs, cut: i < cuts.length, tstart: (m.rts || [])[i]};
+  });
+}
+
 function answerHtml(m) {
   if (!m.tools || !m.tools.length) return answerMarkdown(m.text || "");
   let html = "", pos = 0;
