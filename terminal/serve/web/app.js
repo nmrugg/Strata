@@ -1350,6 +1350,14 @@ function onTool(m, x) {
 // PORT (fork): a collapsed thinking block shows one line of what was thought, so you can tell whether it is
 // worth opening without opening it. CSS hides it the moment the block is open.
 const thinkPreview = (t) => t.replace(/\s+/g, " ").trim().slice(0, 200);
+// Is the reader holding a selection inside this element? A live selection means they are trying to read or
+// copy something, and rebuilding the subtree throws that work away. Guarded because the node harness has no
+// selection API at all.
+function readerHasSelection(el) {
+  if (typeof window === "undefined" || !window.getSelection) return false;
+  const sel = window.getSelection();
+  return !!(sel && !sel.isCollapsed && sel.anchorNode && el.contains(sel.anchorNode));
+}
 function turnFailed(m) { return !!m.error; }
 function syncError(el, m) {
   const box = el.querySelector(".msg-error");
@@ -1393,6 +1401,10 @@ function updateAssistant(el, m, streaming) {
     // something when it was not - and on a model that thinks for a while, that read as a stalled answer.
     // The bubble stays empty until there is real text; the thinking block above it is the honest signal.
     bubble.innerHTML = "";
+  } else if (readerHasSelection(bubble)) {
+    // Skip the rebuild while the reader has text selected inside the bubble: assigning innerHTML destroys
+    // the selection, so nothing could be highlighted or copied out of an answer that was still writing.
+    // The next frame after they let go paints it. (PORT from the fork, item copy-while-streaming.)
   } else {
     // PORT (fork, item code-block-scroll): upstream replaces the whole bubble's HTML every frame, which throws
     // away every code block's scroll position - the owner's report from 2026-11-22. A wide block could not be
