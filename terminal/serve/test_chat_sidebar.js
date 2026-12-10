@@ -4428,35 +4428,29 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
                        "one viewer at a time");
     vw.fireDoc("keydown", {key: "Escape"});
 
-    // a reloaded post keeps names (and, for a picture, the small preview this page made) but not the bytes:
-    // the viewer says so instead of showing nothing, or a broken image, or the word "undefined"
+    // an attachment with NOTHING behind it - no bytes in hand, no preview, no pointer into the store - is not
+    // offered at all.  It used to open a viewer that apologised; the owner took that prose out on 2026-12-09
+    // ("work in progress, no backwards compatibility"), and the honest replacement for a sentence explaining
+    // that there is nothing to see is a chip that does not ask to be clicked.
     const old = {id: "vw2", role: "user", text: "again", time: Date.now(),
                  images: [{name: "gone.png"}, {name: "prev.jpg", thumb: "data:image/jpeg;base64,AAAA"}],
                  files: [{name: "gone.txt"}]};
     vw.s.messages.push(old);
     const oldEl = vw.s.msgEl(old, 1); vw.s.el("chat").appendChild(oldEl);
     const owraps = oldEl.children.filter((c) => (c.className || "").includes("msg-images"));
-    owraps[0].children[0].onclick();                                                         // the file with no text
-    assert.ok(vw.s.viewerEl, "a name-only file still opens a viewer");
-    assert.ok(!has(vw.s.viewerEl, "att-viewer__img"), "and it invents no picture");
-    const lostText = pick(vw.s.viewerEl, "att-viewer__text").textContent;
-    assert.ok(/not (be )?kept/i.test(lostText) && !/undefined/.test(lostText),
-              "it says the contents are not in this browser: " + lostText);
-    vw.fireDoc("keydown", {key: "Escape"});
+    const lostFile = owraps[0].children[0];
+    assert.strictEqual(lostFile.onclick, undefined, "a file kept as a name alone is not clickable");
+    assert.ok(!lostFile.style.cursor, "and it does not ask to be clicked");
     const ochips = owraps[1].children.filter((c) => (c.className || "").includes("chip"));
     assert.strictEqual(ochips.length, 1, "the picture with no bytes drew as a chip, the preview drew as an image");
-    ochips[0].onclick();                                                                     // the picture with no bytes
-    assert.ok(vw.s.viewerEl, "a name-only picture opens too");
-    assert.ok(!has(vw.s.viewerEl, "att-viewer__img"), "no image element for a picture the browser no longer holds");
-    assert.ok(/not (be )?kept/i.test(pick(vw.s.viewerEl, "att-viewer__note").textContent), "and the viewer says why");
-    vw.fireDoc("keydown", {key: "Escape"});
+    assert.strictEqual(ochips[0].onclick, undefined, "a picture kept as a name alone is not clickable either");
     const oimgs = owraps[1].children.filter((c) => srcOf(c) !== undefined);
     assert.strictEqual(oimgs.length, 1, "the stored preview is the other child");
     oimgs[0].onclick();                                                                      // the stored preview
-    assert.ok(has(vw.s.viewerEl, "att-viewer__img"), "the preview this page kept does enlarge");
+    assert.ok(has(vw.s.viewerEl, "att-viewer__img"), "a preview the page made still enlarges - there is something to see");
     assert.strictEqual(srcOf(pick(vw.s.viewerEl, "att-viewer__img")), "data:image/jpeg;base64,AAAA",
                        "the preview, not a made-up original");
-    assert.ok(/preview/i.test(pick(vw.s.viewerEl, "att-viewer__note").textContent), "and it is labelled a preview");
+    assert.ok(!has(vw.s.viewerEl, "att-viewer__note"), "and nothing is said about it: the picture speaks for itself");
     vw.fireDoc("keydown", {key: "Escape"});
 
     // a file's text is the model's or the reader's, never markup
@@ -4599,8 +4593,9 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
     await wait();
     assert.ok(p2.s.viewerEl, "a chat whose bytes were cleared still opens a viewer");
     assert.ok(!has(p2.s.viewerEl, "att-viewer__img"), "and it shows no broken image");
-    assert.ok(/not kept in this browser/i.test(pick(p2.s.viewerEl, "att-viewer__note").textContent),
-              "and it says so - the same sentence a refused or imported attachment gets, because from here they are one thing");
+    assert.match(pick(p2.s.viewerEl, "att-viewer__note").textContent, /^not in this browser\.?$/i,
+                 "and it says so, in four words - one sentence for refused, aged out and imported alike " +
+                 "(the owner took the explanatory prose out on 2026-12-09; failing silently was not on offer)");
     p2.fireDoc("keydown", {key: "Escape"});
 
     // a browser that will not take the bytes: the page keeps working, saves the chat, and says once that
@@ -4633,7 +4628,7 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
     q2row.children.filter((c) => (c.className || "").includes("msg-images"))[0].children[0].onclick();
     await wait();
     assert.ok(q2.s.viewerEl && !has(q2.s.viewerEl, "att-viewer__img"), "the next visit has no picture to show");
-    assert.ok(/not kept in this browser/i.test(pick(q2.s.viewerEl, "att-viewer__note").textContent), "and it says so");
+    assert.match(pick(q2.s.viewerEl, "att-viewer__note").textContent, /^not in this browser\.?$/i, "and it says so, briefly");
     done.push("kept-originals: the record keeps a pointer and stays small; the bytes live in a second database " +
               "and the viewer and the new tab resolve the ORIGINAL after a reload; a text file comes back whole; " +
               "the cap drops the least-used blobs and the chat reads on with an honest note; a refused write is " +

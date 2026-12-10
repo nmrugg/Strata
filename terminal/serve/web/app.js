@@ -2278,13 +2278,20 @@ function timeStr(t) { return new Date(t).toLocaleTimeString([], {hour: "2-digit"
 // new functions and one click handler per surface - nothing inside upstream's render path changed.  Retired as
 // harness case 64 while the feature was out; case 130 drives it again.
 //
-// It never invents content.  A picture this page still holds enlarges; the preview history.js cleanMessages
-// keeps enlarges with a note saying it is a preview; an attachment kept as a name alone says so.  And an
-// attachment whose bytes this browser kept (attstore.js, fork todo #store-full-attachments) resolves to those
-// bytes on the click - the record carries a pointer, not the picture, so opening a chat stays cheap and
-// looking at one does not.  A file's text goes in as textContent, never as markup: it is somebody's text, and
-// a viewer is a poor place to run it.
-const viewable = (el, a) => { el.title = tr("att.view", "View"); el.style.cursor = "pointer"; el.onclick = () => openViewer(a); };
+// It never invents content, and it does not narrate itself.  Whatever is there enlarges - the original when
+// this browser kept one (attstore.js, fork todo #store-full-attachments; the record carries a pointer, not the
+// picture, so opening a chat stays cheap and looking at one does not), otherwise the preview history.js keeps.
+// A name with nothing behind it is not clickable.  A file's text goes in as textContent, never as markup: it
+// is somebody's text, and a viewer is a poor place to run it.
+// Only what can be shown is offered.  A picture or file this visit holds, or one whose bytes this browser kept,
+// gets a click; a name on its own - an old record, or a chat imported from elsewhere - stays a name.  The owner
+// took the explanatory notes out on 2026-12-09 (work in progress, no backwards compatibility), and a chip that
+// does not ask to be clicked says the same thing with no prose and no broken image.
+const showable = (a) => a.att != null || a.url != null || a.text != null;
+const viewable = (el, a) => {
+  if (!showable(a)) return;
+  el.title = tr("att.view", "View"); el.style.cursor = "pointer"; el.onclick = () => openViewer(a);
+};
 let viewerEl = null;
 function closeViewer() { if (viewerEl) { viewerEl.remove(); viewerEl = null; } }
 function openViewer(a) {
@@ -2309,27 +2316,18 @@ function openViewer(a) {
   // Array.from, not .slice(): a browser's .children is a live HTMLCollection with no slice (pinned by
   // test_no_array_method_is_called_on_a_live_collection - the harness's plain array would let it ship).
   const clear = () => { for (const c of Array.from(body.children)) c.remove(); };
-  const drawImage = (url, preview) => {
+  const drawImage = (url) => {
     clear();
     const im = document.createElement("img");
     im.className = "att-viewer__img"; im.src = url; im.alt = a.name || "";
     im.title = tr("att.openTab", "Open in a new tab");
     im.onclick = () => openImageTab({url: shown, name: a.name});     // `shown`, not `a`: it may be the original now
     body.appendChild(im);
-    if (preview) body.appendChild(node("p", "att-viewer__note",
-      tr("att.thumb", "This is the small preview this browser kept, not the original picture.")));
   };
   const drawText = (text) => { clear(); body.appendChild(node("pre", "att-viewer__text", text)); };
-  // tr() calls stay literal at the call site: tools/web_i18n.py reads the English text out of the code, and a
-  // helper that takes (key, english) hides it from the reader and from the catalog check.
-  const note = (text) => body.appendChild(node("p", "att-viewer__note", text));
-  if (isImage) {
-    if (shown) drawImage(shown, a.thumbOnly);
-    else if (!a.att) note(tr("att.noImage", "This picture is not kept in this browser, only its name. Attach it again to look at it."));
-  } else {
-    drawText(a.text != null ? a.text : (a.att ? ""
-      : tr("att.noFile", "This file's contents are not kept in this browser, only its name. Attach it again to read it here.")));
-  }
+  const note = (text) => { clear(); body.appendChild(node("p", "att-viewer__note", text)); };
+  if (isImage) { if (shown) drawImage(shown); }
+  else if (a.text != null) drawText(a.text);
   if (!a.att) return;
   // PORT (fork, todo #store-full-attachments): the record keeps a preview and a pointer.  Resolve the pointer
   // rather than wait on it - the panel opens on what is already in hand and the original replaces it when the
@@ -2338,15 +2336,15 @@ function openViewer(a) {
   // from another browser.  It gets a sentence, not a broken image.
   attStore.get(a.att).then((data) => {
     if (viewerEl !== back) return;                                  // the reader closed it while the bytes came
-    // refused at attach time, aged out by the cap, or a chat carried in from another browser: one honest
-    // sentence for all three, because from here they are the same thing.
+    // refused at attach time, aged out by the cap, or a chat carried in from another browser: the same four
+    // words for all three, because from here they are one thing.  Only when there is nothing else to show -
+    // a preview already on screen speaks for itself.
     if (data == null) {
-      if (isImage) { if (!shown) { clear(); note(tr("att.noImage", "This picture is not kept in this browser, only its name. Attach it again to look at it.")); } }
-      else drawText(tr("att.noFile", "This file's contents are not kept in this browser, only its name. Attach it again to read it here."));
+      if (!shown && a.text == null) note(tr("att.gone", "Not in this browser."));
       return;
     }
     shown = data;
-    if (isImage) drawImage(data, false); else drawText(data);
+    if (isImage) drawImage(data); else drawText(data);
   });
 }
 // Open a picture in a new tab.  A data: URL cannot be a top-level navigation - the browser answers "Not allowed
@@ -2391,7 +2389,7 @@ function msgEl(m, i) {
         const shownSrc = im.url || (StrataHistory.validThumb(im.thumb) ? im.thumb : "");   // a stored preview only when it is one this page makes
         // the session keeps the original, a reloaded chat shows the small preview
         if (shownSrc) { const img = document.createElement("img"); img.src = shownSrc; img.alt = im.name || tr("chat.image", "image");
-                        viewable(img, {kind: "image", name: im.name, url: shownSrc, thumbOnly: !im.url, att: im.att}); wrap.appendChild(img); }
+                        viewable(img, {kind: "image", name: im.name, url: shownSrc, att: im.att}); wrap.appendChild(img); }
         else { const c = document.createElement("span"); c.className = "chip"; c.innerHTML = icon("image", "st-icon st-icon--sm"); c.append(im.name || tr("chat.image", "image"));
                viewable(c, {kind: "image", name: im.name, att: im.att}); wrap.appendChild(c); }
       }
