@@ -2615,19 +2615,13 @@ function readerHasSelection(el) {
   const sel = window.getSelection();
   return !!(sel && !sel.isCollapsed && sel.anchorNode && el.contains(sel.anchorNode));
 }
-// The bubble is one innerHTML write per frame, so every element inside it is thrown away and rebuilt.  A click
-// needs its press and its release on the SAME element: a frame in between means the release lands on a node
-// that no longer exists, the browser fires no click, and the reader's click is simply lost - the owner's
-// report on 2026-12-10, "while it's writing, I can't click on things".  Hold the rebuild between mousedown and
-// mouseup, the same way the selection guard holds it: the frame is deferred, never dropped.  This is not the
-// fork's bubble layer coming back - it is one guard on the write that is already happening.
-let pressedBubble = null;
-document.addEventListener("mousedown", (e) => {
-  const b = e.target && e.target.closest ? e.target.closest(".st-bubble") : null;
-  if (b) pressedBubble = b;
-});
-document.addEventListener("mouseup", () => { pressedBubble = null; });
-window.addEventListener("blur", () => { pressedBubble = null; });   // a release the page never saw
+// TRIED AND REVERTED (2026-12-10): holding the rebuild between mousedown and mouseup, so a click that starts
+// while an answer is writing still lands.  It did fix the click - and it froze the page.  The flag can be left
+// set (a press that ends in a drag, or any release the page never sees), and a set flag means that one bubble
+// is never painted again: the stream keeps writing into the message, the row stops updating, and the only way
+// back is a chat switch, which builds a new bubble node.  A paint path must not depend on an event that might
+// not arrive.  The click problem is real and still open; the fix has to be the render path, not a latch.
+// See case 132's replacement note in serve/test_chat_sidebar.js.
 // PORT (fork, todo #chat-row-state-marks): the marks follow the engine's phase, which arrives on the poll.
 // Repainting the list every second would be wasted work - rows are reused, so nothing restarts - so repaint
 // only when something a mark shows has actually changed.
@@ -2975,11 +2969,12 @@ function updateAssistant(el, m, streaming) {
     // something when it was not - and on a model that thinks for a while, that read as a stalled answer.
     // The bubble stays empty until there is real text; the thinking block above it is the honest signal.
     bubble.innerHTML = "";
-  } else if (readerHasSelection(bubble) || pressedBubble === bubble) {
+  } else if (readerHasSelection(bubble)) {
     // Skip the rebuild while the reader has text selected inside the bubble: assigning innerHTML destroys
     // the selection, so nothing could be highlighted or copied out of an answer that was still writing.
     // The next frame after they let go paints it. (PORT from the fork, item copy-while-streaming.)
-    // And skip it while they are mid-click - pressedBubble is that guard, two functions below.
+    // Note the difference from the reverted click latch below: this one re-reads live browser state on every
+    // frame, so it can never get stuck - if the selection is gone, the frame paints.
   } else {
     // PORT (fork, item code-block-scroll): upstream replaces the whole bubble's HTML every frame, which throws
     // away every code block's scroll position - the owner's report from 2026-11-22. A wide block could not be

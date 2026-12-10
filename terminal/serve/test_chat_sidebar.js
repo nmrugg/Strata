@@ -114,6 +114,10 @@ function makeEl() {
       const d = /^data-([\w-]+)$/.exec(k);
       return !!d && (d[1].replace(/-(\w)/g, (_, c) => c.toUpperCase()) in this.dataset);
     },
+    // a real Element.contains(n) is true for the node itself and walks up the parent chain.  The page's
+    // selection guard (readerHasSelection) reaches for it, and with no such method that guard could only ever
+    // be tested by accident - it returned false because the call threw past it.
+    contains(n) { for (let c = n; c; c = c._parent) if (c === this) return true; return false; },
     focus() {}, blur() {}, select() {},
     remove() { if (this._parent) this._parent.children = this._parent.children.filter((c) => c !== this); },
     replaceWith(next) { const p = this._parent; if (p) { p.children = p.children.map((c) => (c === this ? next : c)); next._parent = p; } },
@@ -4635,12 +4639,16 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
               "reported once and loses nothing else");
   }
 
-  // 132. clicking inside a bubble that is still writing (the owner, 2026-12-10: "while it's writing, I can't
-  //      click on things, it's like it's recreating the entire thing on every frame").  It is recreating it -
-  //      upstream's render path writes the bubble as one innerHTML string per frame - and a click needs its
-  //      press and its release on the SAME element.  A frame between them means the release lands on a node
-  //      that does not exist, the browser fires no click, and the reader's click is simply gone.  The frame
-  //      is deferred between mousedown and mouseup, exactly like the selection guard already defers it.
+  // 132. the bubble keeps painting no matter what the pointer is doing.  This case used to pin the opposite:
+  //      a latch that held the rebuild between mousedown and mouseup so a click started during an answer still
+  //      landed (the owner's "while it's writing, I can't click on things").  It fixed the click and froze the
+  //      page - the owner found it on 8099 during a tool round: the stream kept writing into the message while
+  //      the row stopped updating, and only a chat switch, which builds a new bubble node, brought it back.
+  //      A flag set by one event and cleared by ANOTHER event that may never arrive (a press that ends in a
+  //      drag, a release outside the window) is a latch, and a latch on a paint path stops the page.  The
+  //      selection guard is safe by contrast: it re-reads live browser state every frame, and this case now
+  //      pins both halves - the paint that must not stall, and the deferral that is allowed.  The click
+  //      problem is still open; its fix is the render path, not a flag.
   {
     const cg = run({}, {});
     await wait();
@@ -4648,26 +4656,23 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
     cg.s.messages.push(cm);
     const crow = cg.s.msgEl(cm, 0); cg.s.el("chat").appendChild(crow);
     const bubble = crow.querySelector(".st-bubble");
-    const paint = () => { cm.text = cm.text + " and more"; cg.s.updateAssistant(crow, cm, true); return bubble.innerHTML; };
-    const before = bubble.innerHTML;
-    assert.ok(before.includes("the first thing"), "the bubble holds what the model wrote so far");
-    paint();
-    assert.ok(bubble.innerHTML.includes("and more"), "a frame does rebuild it - that is the whole problem");
-    const held = bubble.innerHTML;
     cg.fireDoc("mousedown", {target: {closest: (sel) => (sel === ".st-bubble" ? bubble : null)}});
-    paint();
-    assert.strictEqual(bubble.innerHTML, held, "no rebuild between the press and the release, so the click can land");
-    cg.fireDoc("mouseup", {});
-    paint();
-    assert.ok(bubble.innerHTML !== held && bubble.innerHTML.includes("and more and more"),
-              "the deferred frame paints as soon as the click is over - nothing is lost, only late");
-    // a press somewhere else does not hold the bubble
-    cg.fireDoc("mousedown", {target: {closest: () => null}});
-    const now = bubble.innerHTML;
-    paint();
-    assert.notStrictEqual(bubble.innerHTML, now, "pressing outside a bubble defers nothing");
-    done.push("click-while-writing: the bubble's rebuild is held between mousedown and mouseup, so a click " +
-              "lands on an element that is still there; the frame is deferred, not dropped");
+    // and no release, ever: that is exactly the state that froze the tool round
+    for (let i = 0; i < 3; i++) { cm.text = cm.text + " and more"; cg.s.updateAssistant(crow, cm, true); }
+    assert.ok(bubble.innerHTML.includes("and more and more and more"),
+              "a press with no release cannot stall the paint - every frame re-reads live state");
+    // the guard that IS allowed: a selection inside the bubble defers the frame it is held in, no more
+    cg.win.getSelection = () => ({isCollapsed: false, anchorNode: bubble});
+    const held = bubble.innerHTML;
+    cm.text = cm.text + " held";
+    cg.s.updateAssistant(crow, cm, true);
+    assert.strictEqual(bubble.innerHTML, held, "a selection inside the bubble defers one frame");
+    cg.win.getSelection = () => ({isCollapsed: true});
+    cg.s.updateAssistant(crow, cm, true);
+    assert.ok(bubble.innerHTML.includes("held"), "and the next frame after they let go paints it");
+    done.push("paint-not-latched: a running turn keeps repainting whatever the pointer is doing; the " +
+              "mousedown/mouseup latch that froze a tool round is out, and a selection defers only the " +
+              "frame it is actually held in");
   }
 
 
