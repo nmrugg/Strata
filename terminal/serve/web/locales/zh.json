@@ -1,4 +1,13 @@
 {
+  "att.noFile": "此文件的内容不会保存在此浏览器中，只保留文件名。重新附加后才能在这里阅读。",
+  "att.noImage": "此图片不会保存在此浏览器中，只保留文件名。重新附加后才能查看。",
+  "att.openError": "无法打开图片",
+  "att.openTab": "在新标签页中打开",
+  "att.popupBlocked": "弹出窗口被拦截",
+  "att.popupBlockedText": "允许弹出窗口，才能在新标签页中打开图片。",
+  "att.thumb": "这只是此浏览器保存的预览图，不是原图。",
+  "att.unnamed": "附件",
+  "att.view": "查看",
   "branch.back": "回到原聊天",
   "branch.from": "分支自“{title}”",
   "branch.open": "打开原聊天",

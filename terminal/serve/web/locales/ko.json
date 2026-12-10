@@ -1,4 +1,13 @@
 {
+  "att.noFile": "이 파일의 내용은 이 브라우저에 저장되지 않고 이름만 남습니다. 여기서 보려면 다시 첨부하세요.",
+  "att.noImage": "이 이미지는 이 브라우저에 저장되지 않고 이름만 남습니다. 보려면 다시 첨부하세요.",
+  "att.openError": "이미지를 열 수 없습니다",
+  "att.openTab": "새 탭에서 열기",
+  "att.popupBlocked": "팝업이 차단되었습니다",
+  "att.popupBlockedText": "이미지를 새 탭에서 열려면 팝업을 허용하세요.",
+  "att.thumb": "이 브라우저가 저장한 미리 보기일 뿐 원본 이미지가 아닙니다.",
+  "att.unnamed": "첨부 파일",
+  "att.view": "보기",
   "branch.back": "원래 채팅으로",
   "branch.from": "“{title}”에서 분기됨",
   "branch.open": "원본 열기",

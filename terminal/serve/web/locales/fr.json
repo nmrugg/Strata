@@ -1,4 +1,13 @@
 {
+  "att.noFile": "Le contenu de ce fichier n'est pas conservé dans ce navigateur, seul son nom l'est. Joignez-le de nouveau pour le lire ici.",
+  "att.noImage": "Cette image n'est pas conservée dans ce navigateur, seul son nom l'est. Ajoutez-la de nouveau pour la regarder.",
+  "att.openError": "Impossible d'ouvrir l'image",
+  "att.openTab": "Ouvrir dans un nouvel onglet",
+  "att.popupBlocked": "Fenêtre surgissante bloquée",
+  "att.popupBlockedText": "Autorisez les fenêtres surgissantes pour ouvrir l'image dans un nouvel onglet.",
+  "att.thumb": "Ceci est l'aperçu que ce navigateur a conservé, pas l'image d'origine.",
+  "att.unnamed": "pièce jointe",
+  "att.view": "Voir",
   "branch.back": "Y retourner",
   "branch.from": "Créée à partir de « {title} »",
   "branch.open": "Ouvrir l’originale",

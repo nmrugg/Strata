@@ -61,6 +61,26 @@ main { flex: 1; min-height: 0; display: flex; }
 .st-bubble th, .st-bubble td { border: 1px solid var(--st-line); padding: 6px 10px; text-align: left; }
 .msg-images { display: flex; flex-wrap: wrap; gap: var(--st-s-2); justify-content: flex-end; }
 .msg-images img { max-width: 220px; max-height: 180px; border-radius: var(--st-r-md); border: 1px solid var(--st-line); }
+/* PORT (fork, todo #edit-posts): the attachment viewer - a backdrop with a panel; a picture enlarges, a text
+   file reads in a scrollable box.  Chips and thumbnails that open it get cursor: pointer, set inline where the
+   page builds them (viewable() in app.js); a tool's picture is built inside an innerHTML string, so its cursor
+   has to live here.  z-index sits above the drawer and its scrim (40/39) but BELOW the toast layer
+   (components.css: 50) - the viewer reports "Pop-up blocked" and "Can't open the picture" through a toast, and
+   a warning behind a full-screen backdrop is a warning nobody sees. */
+.att-viewer { position: fixed; inset: 0; z-index: 48; display: flex; align-items: center; justify-content: center;
+              padding: 24px; background: rgba(0,0,0,.55); }
+.att-viewer__panel { max-width: min(92vw, 900px); max-height: 90vh; display: flex; flex-direction: column; gap: 10px;
+                     padding: 14px; background: var(--st-surface); border: 1px solid var(--st-line);
+                     border-radius: var(--st-r-lg); overflow: auto; }
+.att-viewer__head { display: flex; align-items: center; gap: 10px; }
+.att-viewer__name { flex: 1; min-width: 0; font: 600 var(--st-fs-sm) var(--st-font); color: var(--st-ink);
+                    overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.att-viewer__body { display: flex; flex-direction: column; gap: 8px; min-height: 0; }
+.att-viewer__img { max-width: 100%; max-height: 78vh; object-fit: contain; border-radius: var(--st-r-md); cursor: zoom-in; }
+.att-viewer__text { margin: 0; overflow: auto; max-height: 78vh; white-space: pre-wrap; overflow-wrap: anywhere;
+                    font: var(--st-fs-sm)/1.5 var(--st-font-mono); color: var(--st-ink); }
+.att-viewer__note { margin: 0; font: 500 var(--st-fs-sm) var(--st-font); color: var(--st-ink-soft); }
+.tool-image img[data-tool-img] { cursor: zoom-in; }
 .st-msg .st-collapse { width: 100%; }
 .st-collapse__body.thinking { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 420px; overflow-y: auto; }
 .st-msg { min-width: 0; }

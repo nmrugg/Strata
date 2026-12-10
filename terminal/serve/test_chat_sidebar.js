@@ -362,7 +362,7 @@ function run(hooks, stored, seed, shared) {
     // the same store write renameChat does, keeping the test's intent (a rename reaches the record for that
     // chat) without driving the full inline-edit path through a stub DOM.
     "saveChat: (c) => chatStore.put(H.cleanChat(c || chat)), " +
-    "renderSidebar, setBusy, send, poll, addFiles, msgEl, msgActions, updateAssistant, toolHtml, renderChat, turnFailed, syncError, " +
+    "renderSidebar, setBusy, send, poll, addFiles, renderAttachments, msgEl, msgActions, updateAssistant, toolHtml, renderChat, turnFailed, syncError, " +
     "chatStore, adoptRemote, dropLocalChat, " +
     "queuePush, queueTake, queueWaiting, queuedEl, " +
     "openMcpForm, openMcpDelete, mcpRunsText, closeModal, get msgModal() { return msgModal; }, " +
@@ -1882,7 +1882,7 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
   // (3 is ported: the inline box with Save / Submit / Cancel, the mode menu for a tool-call turn, the delete
   //     modal with "delete all below", the copy-what-the-model-saw button, and the discard prompt when you
   //     switch chats with an edit open. Cases 56-62, 68, 123. Removing a post's ATTACHMENTS from the box
-  //     (63) and the attachment viewer (64) ride on the import/export work in gap 4.)
+  //     (63) is still out; the attachment viewer (64) is back, as case 130.)
   // (4 is ported: the row's overflow menu - Rename / Duplicate / Export / Delete, in a popover appended to
   //     <body> because the list scrolls and would clip it - and whole conversations as files: Strata JSONL
   //     with a `strata` sidecar, llama.cpp's session format read back along the current branch with its
@@ -2452,7 +2452,8 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
   done.push("edit-posts option B: editing a thinking turn offers 'Delete the model's thinking' (keep by default; delete by default for 'Edit entire'); user posts have none");
   // 63. RETIRED - see OPEN GAPS below: "editing a user post can remove its attachments" is a page feature not on this branch.
 
-  // 64. RETIRED - see OPEN GAPS below: "clicking an attachment opens a viewer" is a page feature not on this branch.
+  // 64. RESTORED as case 130: "clicking an attachment opens a viewer" is back on the branch, driven by clicks
+  //     on the real row rather than by reading app.js.  (63 - the edit box's own attachment chips - is still out.)
 
   // 65. RETIRED - see OPEN GAPS below: "switching chats while an edit box is open" is a page feature not on this branch.
 
@@ -4304,7 +4305,15 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
     assert.ok(es.s.chatMenu, "the popover opened");
     es.fireDoc("keydown", {key: "Escape"});
     assert.strictEqual(es.s.chatMenu, null, "Escape closes the popover");
-    done.push("escape: one key closes the picker, the confirm modal and the popover");
+
+    // and the attachment viewer, which is a fourth surface with a fourth variable (#edit-posts)
+    const evrow = es.s.msgEl({role: "user", text: "q", time: Date.now(), files: [{name: "n.txt", text: "body"}]}, 0);
+    es.s.el("chat").appendChild(evrow);
+    evrow.children.find((c) => (c.className || "").includes("msg-images")).children[0].onclick();
+    assert.ok(es.s.viewerEl, "the viewer opened");
+    es.fireDoc("keydown", {key: "Escape"});
+    assert.strictEqual(es.s.viewerEl, null, "Escape closes the viewer as well");
+    done.push("escape: one key closes the picker, the confirm modal, the popover and the attachment viewer");
   }
 
 
@@ -4332,6 +4341,141 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
     const rows2 = ed.s.el("chat").children.filter((c) => (c.className || "").includes("st-msg"));
     assert.ok(rows2.length >= 2, "the chat still draws with a post queued");
     done.push("edit-switches: rows build with chatEdit on, and a queued post counts as locked history");
+  }
+
+  // 130. the attachment viewer (fork todo #edit-posts; HANDOFF-PROMPT Appendix C item 2, retired as case 64
+  //      while the feature was off the branch).  Restored rather than rewritten, and driven by clicks: msgEl
+  //      builds these nodes as real elements (only the tool block and the answer body are innerHTML), so the
+  //      stub reaches them without parsing markup.  A picture enlarges in the page; a text file reads in a
+  //      scrollable box; the enlarged picture opens in a tab through a blob: URL, because a data: URL cannot
+  //      be a top-level navigation.  Escape and a backdrop click close it.
+  {
+    // the stub's querySelector walks one level, so a viewer lookup walks the tree instead - and the same
+    // helper reads a real DOM just as well
+    const walk = (n, out = []) => { out.push(n); for (const c of (n.children || [])) walk(c, out); return out; };
+    const has = (n, cls) => walk(n).some((c) => (c.className || "").split(/\s+/).includes(cls));
+    const pick = (n, cls) => walk(n).find((c) => (c.className || "").split(/\s+/).includes(cls));
+    const srcOf = (n) => n.src != null ? n.src : (n.attrs || {}).src;
+
+    const vw = run({}, {});
+    await wait();
+    const vm = {id: "vw1", role: "user", text: "q", time: Date.now(),
+                images: [{name: "pic.png", url: "data:image/png;base64,aGVsbG8="}],
+                files: [{name: "note.txt", text: "the file contents"}]};
+    vw.s.messages.push(vm);
+    const vmEl = vw.s.msgEl(vm, 0); vw.s.el("chat").appendChild(vmEl);
+    const wraps = vmEl.children.filter((c) => (c.className || "").includes("msg-images"));   // files wrap, then images
+    assert.strictEqual(wraps.length, 2, "the post draws its file chip and its picture");
+    wraps[0].children[0].onclick();                                                          // the file chip
+    assert.ok(vw.s.viewerEl, "clicking a text-file chip opens the viewer");
+    assert.strictEqual(pick(vw.s.viewerEl, "att-viewer__name").textContent, "note.txt", "headed by the file's name");
+    assert.strictEqual(pick(vw.s.viewerEl, "att-viewer__text").textContent, "the file contents",
+                       "the viewer shows the text file's contents");
+    assert.strictEqual(vw.opened.length, 0, "and it stays in the page: no tab was opened");
+    vw.fireDoc("keydown", {key: "Escape"});
+    assert.strictEqual(vw.s.viewerEl, null, "Escape closes the viewer");
+
+    wraps[1].children[0].onclick();                                                          // the picture
+    assert.ok(vw.s.viewerEl, "clicking an image opens the in-page viewer, like a text file");
+    assert.strictEqual(pick(vw.s.viewerEl, "att-viewer__name").textContent, "pic.png", "headed by the picture's name");
+    const vimg = pick(vw.s.viewerEl, "att-viewer__img");
+    assert.strictEqual(srcOf(vimg), "data:image/png;base64,aGVsbG8=",
+                       "the viewer shows the enlarged picture itself, not a link to it");
+    vimg.onclick();                                                                          // click the enlargement
+    assert.strictEqual(vw.opened.length, 1, "clicking the enlarged image opens one tab");
+    assert.ok(vw.opened[0].startsWith("blob:"), "through a blob: URL (data: URLs are blocked for top-level navigation)");
+    const panel = vw.s.viewerEl.children[0];
+    vw.s.viewerEl.onclick({target: panel});
+    assert.ok(vw.s.viewerEl, "a click inside the panel is not a click on the backdrop");
+    vw.s.viewerEl.onclick({target: vw.s.viewerEl});
+    assert.strictEqual(vw.s.viewerEl, null, "a click on the backdrop closes it");
+    wraps[1].children[0].onclick();
+    const xbtn = pick(vw.s.viewerEl, "att-viewer__head").children.find((c) => (c.className || "").includes("st-btn"));
+    xbtn.onclick();
+    assert.strictEqual(vw.s.viewerEl, null, "and the × button closes it");
+
+    // two viewers at once would stack backdrops: opening a second replaces the first
+    wraps[1].children[0].onclick(); wraps[0].children[0].onclick();
+    assert.strictEqual(vw.body.children.filter((c) => (c.className || "").split(/\s+/).includes("att-viewer")).length, 1,
+                       "one viewer at a time");
+    vw.fireDoc("keydown", {key: "Escape"});
+
+    // a reloaded post keeps names (and, for a picture, the small preview this page made) but not the bytes:
+    // the viewer says so instead of showing nothing, or a broken image, or the word "undefined"
+    const old = {id: "vw2", role: "user", text: "again", time: Date.now(),
+                 images: [{name: "gone.png"}, {name: "prev.jpg", thumb: "data:image/jpeg;base64,AAAA"}],
+                 files: [{name: "gone.txt"}]};
+    vw.s.messages.push(old);
+    const oldEl = vw.s.msgEl(old, 1); vw.s.el("chat").appendChild(oldEl);
+    const owraps = oldEl.children.filter((c) => (c.className || "").includes("msg-images"));
+    owraps[0].children[0].onclick();                                                         // the file with no text
+    assert.ok(vw.s.viewerEl, "a name-only file still opens a viewer");
+    assert.ok(!has(vw.s.viewerEl, "att-viewer__img"), "and it invents no picture");
+    const lostText = pick(vw.s.viewerEl, "att-viewer__text").textContent;
+    assert.ok(/not (be )?kept/i.test(lostText) && !/undefined/.test(lostText),
+              "it says the contents are not in this browser: " + lostText);
+    vw.fireDoc("keydown", {key: "Escape"});
+    const ochips = owraps[1].children.filter((c) => (c.className || "").includes("chip"));
+    assert.strictEqual(ochips.length, 1, "the picture with no bytes drew as a chip, the preview drew as an image");
+    ochips[0].onclick();                                                                     // the picture with no bytes
+    assert.ok(vw.s.viewerEl, "a name-only picture opens too");
+    assert.ok(!has(vw.s.viewerEl, "att-viewer__img"), "no image element for a picture the browser no longer holds");
+    assert.ok(/not (be )?kept/i.test(pick(vw.s.viewerEl, "att-viewer__note").textContent), "and the viewer says why");
+    vw.fireDoc("keydown", {key: "Escape"});
+    const oimgs = owraps[1].children.filter((c) => srcOf(c) !== undefined);
+    assert.strictEqual(oimgs.length, 1, "the stored preview is the other child");
+    oimgs[0].onclick();                                                                      // the stored preview
+    assert.ok(has(vw.s.viewerEl, "att-viewer__img"), "the preview this page kept does enlarge");
+    assert.strictEqual(srcOf(pick(vw.s.viewerEl, "att-viewer__img")), "data:image/jpeg;base64,AAAA",
+                       "the preview, not a made-up original");
+    assert.ok(/preview/i.test(pick(vw.s.viewerEl, "att-viewer__note").textContent), "and it is labelled a preview");
+    vw.fireDoc("keydown", {key: "Escape"});
+
+    // a file's text is the model's or the reader's, never markup
+    const evil = {id: "vw3", role: "user", text: "x", time: Date.now(),
+                  files: [{name: "e.txt", text: "<img src=x onerror=alert(1)>"}]};
+    vw.s.messages.push(evil);
+    const evilEl = vw.s.msgEl(evil, 2); vw.s.el("chat").appendChild(evilEl);
+    evilEl.children.filter((c) => (c.className || "").includes("msg-images"))[0].children[0].onclick();
+    const evilPre = pick(vw.s.viewerEl, "att-viewer__text");
+    assert.strictEqual(evilPre.textContent, "<img src=x onerror=alert(1)>", "the file's text is shown as text");
+    assert.strictEqual((evilPre.children || []).length, 0, "nothing was parsed out of it");
+    vw.fireDoc("keydown", {key: "Escape"});
+
+    // a picture a tool returned (the fork's item ai-image-visible): the tool block's own markup carries the
+    // hook, and the chat's delegated click handler opens the SAME viewer, headed by the tool's name
+    const th = vw.s.toolImages({images: [{url: "data:image/png;base64,aGk=", name: "shot.png"}]});
+    assert.ok(/<img[^>]*\bdata-tool-img\b/.test(th), "a tool's picture carries the hook the click handler looks for");
+    assert.ok(/data-tool-name="shot\.png"/.test(th), "and its own name, for the viewer's heading");
+    const ti = {closest: (sel) => (sel === "[data-tool-img]" ? ti : null),
+                getAttribute: (k) => (k === "src" ? "data:image/png;base64,aGk="
+                                             : k === "data-tool-name" ? "shot.png" : null)};
+    vw.s.el("chat")._l["click"]({target: ti});
+    assert.ok(vw.s.viewerEl, "clicking a tool's picture opens the same viewer");
+    assert.strictEqual(pick(vw.s.viewerEl, "att-viewer__name").textContent, "shot.png", "headed by the tool's name");
+    assert.strictEqual(srcOf(pick(vw.s.viewerEl, "att-viewer__img")), "data:image/png;base64,aGk=", "the tool's own bytes");
+    vw.fireDoc("keydown", {key: "Escape"});
+    assert.strictEqual(vw.s.viewerEl, null, "Escape closes the viewer from a tool picture too");
+
+    // the composer's own chips: what is about to be sent should be readable before it is sent.  The chip body
+    // opens the viewer; the Remove button inside the chip still just removes.
+    vw.s.attachments.push({kind: "file", name: "in.txt", text: "file body"},
+                          {kind: "image", name: "in.png", url: "data:image/png;base64,AAA"});
+    vw.s.renderAttachments();
+    const chips = vw.s.el("attachments").children;
+    assert.strictEqual(chips.length, 2, "both chips drew");
+    chips[0].onclick({target: {closest: () => null}});
+    assert.ok(vw.s.viewerEl, "a composer chip opens the viewer too");
+    assert.strictEqual(pick(vw.s.viewerEl, "att-viewer__text").textContent, "file body", "and shows the file");
+    vw.fireDoc("keydown", {key: "Escape"});
+    chips[1].onclick({target: {closest: (sel) => (sel === "button" ? {} : null)}});
+    assert.strictEqual(vw.s.viewerEl, null, "the Remove button inside a chip is not a click on the chip: no viewer");
+    const x2 = pick(chips[1], "st-btn");
+    x2.onclick();
+    assert.strictEqual(vw.s.attachments.length, 1, "the Remove button still removes the attachment");
+    done.push("attachment-viewer: a picture enlarges in the page and opens in a tab via a blob: URL; a text file " +
+              "reads in a box; a tool's picture and a composer chip open the same viewer; a name-only attachment " +
+              "says the bytes are not kept; the text is never markup; Escape, the backdrop and × all close it");
   }
 
 

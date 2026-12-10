@@ -1,4 +1,13 @@
 {
+  "att.noFile": "This file's contents are not kept in this browser, only its name. Attach it again to read it here.",
+  "att.noImage": "This picture is not kept in this browser, only its name. Attach it again to look at it.",
+  "att.openError": "Can't open the picture",
+  "att.openTab": "Open in a new tab",
+  "att.popupBlocked": "Pop-up blocked",
+  "att.popupBlockedText": "Allow pop-ups to open the picture in a new tab.",
+  "att.thumb": "This is the small preview this browser kept, not the original picture.",
+  "att.unnamed": "attachment",
+  "att.view": "View",
   "branch.back": "Back to it",
   "branch.from": "Branched from “{title}”",
   "branch.open": "Open the original",

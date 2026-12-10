@@ -1619,12 +1619,13 @@ function mcpRunsText(entry) {
 }
 let msgModal = null;
 function closeModal() { if (msgModal) { msgModal.remove(); msgModal = null; } }
-// Escape closes whatever transient surface is open. Three of them exist now - the row/edit popover, the
-// confirm modals, and the conversation picker - and a keyboard user should not have to know which one they
-// opened, so all three answer to the same key.
+// Escape closes whatever transient surface is open. Four of them exist now - the row/edit popover, the
+// confirm modals, the conversation picker, and the attachment viewer - and a keyboard user should not have to
+// know which one they opened, so all four answer to the same key. (They use four different variables: a
+// handler that closes three of them looks fine until someone opens the fourth. Case 128 drives each.)
 document.addEventListener("keydown", (e) => {
   if (e.key !== "Escape") return;
-  closePopover(); closeModal(); closeSettingsModal();
+  closePopover(); closeModal(); closeSettingsModal(); closeViewer();
 });
 window.addEventListener("resize", closeModal);
 
@@ -2271,6 +2272,71 @@ function rowOf(m, c = chat) {
 }
 function timeStr(t) { return new Date(t).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"}); }
 
+// ------------------------------------------------------------------ the attachment viewer
+// PORT (fork, todo #edit-posts; HANDOFF-PROMPT Appendix C item 2): click a picture to enlarge it, click a text
+// file to read it.  Upstream's frontend shows attachments but never lets you look at one, so this is added as
+// new functions and one click handler per surface - nothing inside upstream's render path changed.  Retired as
+// harness case 64 while the feature was out; case 130 drives it again.
+//
+// It never invents content.  A picture this page still holds enlarges; a preview the page made enlarges with a
+// note saying it is a preview (history.js cleanMessages keeps the thumb, not the bytes); an attachment kept as
+// a name alone says so.  A file's text goes in as textContent, never as markup - it is somebody's text, and a
+// viewer is a poor place to run it.
+const viewable = (el, a) => { el.title = tr("att.view", "View"); el.style.cursor = "pointer"; el.onclick = () => openViewer(a); };
+let viewerEl = null;
+function closeViewer() { if (viewerEl) { viewerEl.remove(); viewerEl = null; } }
+function openViewer(a) {
+  closeViewer();                                            // one at a time: two backdrops would stack
+  const back = node("div", "att-viewer");
+  back.onclick = (e) => { if (e.target === back) closeViewer(); };   // the backdrop only, not the panel
+  const panel = node("div", "att-viewer__panel");
+  const head = node("div", "att-viewer__head");
+  head.appendChild(node("span", "att-viewer__name", a.name || tr("att.unnamed", "attachment")));
+  const x = node("button", "st-btn st-btn--icon", "×");
+  x.type = "button"; x.setAttribute("aria-label", tr("close", "Close")); x.onclick = closeViewer;
+  head.appendChild(x);
+  panel.appendChild(head);
+  const body = node("div", "att-viewer__body");
+  const isImage = a.kind === "image" || (a.kind !== "file" && !!a.url);
+  if (isImage && a.url) {
+    const im = document.createElement("img");
+    im.className = "att-viewer__img"; im.src = a.url; im.alt = a.name || "";
+    im.title = tr("att.openTab", "Open in a new tab");
+    im.onclick = () => openImageTab(a);
+    body.appendChild(im);
+    if (a.thumbOnly) body.appendChild(node("p", "att-viewer__note",
+      tr("att.thumb", "This is the small preview this browser kept, not the original picture.")));
+  } else if (isImage) {
+    body.appendChild(node("p", "att-viewer__note",
+      tr("att.noImage", "This picture is not kept in this browser, only its name. Attach it again to look at it.")));
+  } else {
+    const pre = node("pre", "att-viewer__text");
+    pre.textContent = a.text != null ? a.text
+      : tr("att.noFile", "This file's contents are not kept in this browser, only its name. Attach it again to read it here.");
+    body.appendChild(pre);
+  }
+  panel.appendChild(body);
+  back.appendChild(panel);
+  document.body.appendChild(back);
+  viewerEl = back;
+}
+// Open a picture in a new tab.  A data: URL cannot be a top-level navigation - the browser answers "Not allowed
+// to navigate top frame to data URL" - so the bytes become a blob: URL first.  A blocked pop-up is reported
+// rather than failing silently, because the click looked like it did nothing.
+function openImageTab(a) {
+  if (!a || !a.url) return;
+  try {
+    const comma = a.url.indexOf(",");
+    const mime = ((a.url.slice(0, comma).match(/data:([^;]+)/) || [])[1]) || "image/png";
+    const bin = atob(a.url.slice(comma + 1));
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    if (!window.open(URL.createObjectURL(new Blob([bytes], {type: mime})), "_blank"))
+      toast("warn", tr("att.popupBlocked", "Pop-up blocked"),
+            tr("att.popupBlockedText", "Allow pop-ups to open the picture in a new tab."));
+  } catch (e) { toast("warn", tr("att.openError", "Can't open the picture"), String((e && e.message) || e)); }
+}
+
 function msgEl(m, i) {
   const el = document.createElement("div");
   el.className = `st-msg st-msg--${m.role}`;
@@ -2284,6 +2350,7 @@ function msgEl(m, i) {
         c.className = "chip";
         c.innerHTML = icon("attach", "st-icon st-icon--sm");
         c.append(f.name);
+        viewable(c, {kind: "file", name: f.name, text: f.text});          // PORT (fork #edit-posts): click to read it
         wrap.appendChild(c);
       }
       el.appendChild(wrap);
@@ -2293,8 +2360,11 @@ function msgEl(m, i) {
       wrap.className = "msg-images";
       for (const im of m.images) {
         const shownSrc = im.url || (StrataHistory.validThumb(im.thumb) ? im.thumb : "");   // a stored preview only when it is one this page makes
-        if (shownSrc) { const img = document.createElement("img"); img.src = shownSrc; img.alt = im.name || tr("chat.image", "image"); wrap.appendChild(img); }  // the session keeps the original, a reloaded chat shows the small preview
-        else { const c = document.createElement("span"); c.className = "chip"; c.innerHTML = icon("image", "st-icon st-icon--sm"); c.append(im.name || tr("chat.image", "image")); wrap.appendChild(c); }
+        // the session keeps the original, a reloaded chat shows the small preview
+        if (shownSrc) { const img = document.createElement("img"); img.src = shownSrc; img.alt = im.name || tr("chat.image", "image");
+                        viewable(img, {kind: "image", name: im.name, url: shownSrc, thumbOnly: !im.url}); wrap.appendChild(img); }
+        else { const c = document.createElement("span"); c.className = "chip"; c.innerHTML = icon("image", "st-icon st-icon--sm"); c.append(im.name || tr("chat.image", "image"));
+               viewable(c, {kind: "image", name: im.name}); wrap.appendChild(c); }
       }
       el.appendChild(wrap);
     }
@@ -2325,6 +2395,7 @@ function msgEl(m, i) {
   if (actions) el.appendChild(actions);
   return el;
 }
+
 // One MCP tool call in the answer: a compact block (name, state, a one-line preview) that opens to the arguments and
 // the result as the model read it.  Its body is built only while open: a result can be 20,000 characters.
 const TOOL_STATE = {writing: ["st-badge--reading", () => tr("tool.writing", "Writing")], running: ["st-badge--generating", () => tr("tool.running", "Running")],
@@ -2379,8 +2450,13 @@ function toolHtml(t, k, m, streaming) {
 // not rendered.
 const TOOL_IMAGE = /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/]+=*$/;
 function toolImages(t) {
+  // data-tool-img is the hook the chat's click handler looks for: the block's body is one innerHTML string, so
+  // the picture cannot carry a handler of its own.  The name rides along because that is what the reader wants
+  // in the viewer's heading - the tool's, not "image".
   return (t.images || []).filter((im) => TOOL_IMAGE.test(im.url || "")).map((im) =>
-    `<figure class="tool-image"><img src="${esc(im.url)}" alt="Tool image" loading="lazy">` +
+    `<figure class="tool-image"><img src="${esc(im.url)}" alt="Tool image" title="${esc(tr("att.view", "View"))}" ` +
+    `loading="lazy" data-tool-img ` +
+    `data-tool-name="${esc(im.name || "tool-image.png")}">` +
     `<figcaption><a class="st-btn" href="${esc(im.url)}" download="${esc(im.name || "tool-image.png")}">Download image</a></figcaption></figure>`).join("");
 }
 // the answer's text with the tool blocks where the model called them
@@ -3038,6 +3114,9 @@ $("chat").addEventListener("click", (e) => {
     fillPreview(fr, run);
     return;
   }
+  const ti = e.target.closest("[data-tool-img]");   // a picture a tool returned: the same viewer as an attachment
+  if (ti) { openViewer({kind: "image", name: ti.getAttribute("data-tool-name") || tr("att.unnamed", "attachment"),
+                        url: ti.getAttribute("src")}); return; }
   if (e.target.closest("[data-sys-edit]")) { editSysRow(); return; }   // the chat's own system prompt
   if (queuedClick(e)) return;
   const me = e.target.closest("[data-msg-edit]");
@@ -3656,6 +3735,10 @@ function renderAttachments() {
     c.className = "chip";
     c.innerHTML = icon(a.kind === "file" ? "attach" : "image", "st-icon st-icon--sm");
     c.append(a.name);
+    c.title = tr("att.view", "View"); c.style.cursor = "pointer";
+    // the chip body opens the viewer - what is about to be sent should be readable before it is.  The Remove
+    // button lives inside the chip, so a click that reaches here from that button is not a click on the chip.
+    c.onclick = (e) => { if (e && e.target && e.target.closest && e.target.closest("button")) return; openViewer(a); };
     const x = document.createElement("button");
     x.type = "button"; x.className = "st-btn st-btn--icon"; x.setAttribute("aria-label", tr("file.remove", "Remove"));
     x.innerHTML = icon("trash");

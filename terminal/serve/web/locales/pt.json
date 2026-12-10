@@ -1,4 +1,13 @@
 {
+  "att.noFile": "O conteúdo deste arquivo não fica neste navegador, apenas o nome. Anexe-o de novo para lê-lo aqui.",
+  "att.noImage": "Esta imagem não fica neste navegador, apenas o nome. Anexe-a de novo para vê-la.",
+  "att.openError": "Não foi possível abrir a imagem",
+  "att.openTab": "Abrir numa nova aba",
+  "att.popupBlocked": "Janela pop-up bloqueada",
+  "att.popupBlockedText": "Permita pop-ups para abrir a imagem numa nova aba.",
+  "att.thumb": "Esta é a miniatura que este navegador guardou, não a imagem original.",
+  "att.unnamed": "anexo",
+  "att.view": "Ver",
   "branch.back": "Voltar a ele",
   "branch.from": "Ramificado de “{title}”",
   "branch.open": "Abrir o original",
