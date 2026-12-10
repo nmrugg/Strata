@@ -680,7 +680,15 @@ console.log(JSON.stringify(bad));
         into the page by the server now, so no frame fetches anything.
         """
         self.assertIn("const next = answerHtml(m);", self.body("updateAssistant"))   # one build per paint
-        self.assertIn("bubble.innerHTML = next;", self.body("updateAssistant"))
+        # ...but the WRITE is now incremental (owner, 2026-12-10: "it seems to be recreating every div on
+        # every update... There's no reason to redraw old bubbles"): an identical bubble is not written at
+        # all, and a grown one keeps its leading blocks and replaces only the tail.  The full write is the
+        # fallback, inside writeBubble, not inline here.
+        self.assertIn("paintBubble(bubble, next);", self.body("updateAssistant"))
+        self.assertNotIn("bubble.innerHTML = next;", self.body("updateAssistant"))
+        self.assertIn("function paintBubble(bubble, next)", self.js)
+        self.assertIn("function topBlocks(html)", self.js)
+        self.assertIn("if (next === prev) return true;", self.js)     # unchanged markup writes nothing
         # and the selection guard is GONE (owner, 2026-12-10): it held the rebuild while the reader had text
         # selected, which looked exactly like the answer freezing - three reports, all of them this guard.
         # A lost selection is a small annoyance; a page that stops updating is a broken tool.

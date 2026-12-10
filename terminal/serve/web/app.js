@@ -2798,6 +2798,51 @@ function growOpenFence(bubble, html) {
   if (pre && follow) pre.scrollTop = pre.scrollHeight;
   return true;
 }
+// The bubble is rebuilt as a string every frame that carries anything new.  It used to be written whole every
+// time, which re-created every finished thinking block, every settled tool block and all of their icons dozens
+// of times a second - the owner, 2026-12-10: "it seems to be recreating every div on every update... There's
+// no reason to redraw old bubbles."  So: write nothing when the markup is identical, and when only the tail
+// changed, keep the leading blocks and replace just the tail.  Anything the splitter is not sure about falls
+// back to the full write - which is precisely what the page did before, so the worst case is unchanged.
+// The splitter is safe on OUR markup because esc() turns every '>' and '"' inside text and attributes into
+// entities, so a tag close is never hiding inside a value.
+const VOID_TAGS = {img: 1, br: 1, hr: 1, input: 1, source: 1, wbr: 1, area: 1, col: 1, embed: 1, track: 1, param: 1};
+function topBlocks(html) {
+  const out = []; let depth = 0, start = 0, i = 0;
+  while (i < html.length) {
+    const lt = html.indexOf("<", i);
+    if (lt < 0) break;
+    const gt = html.indexOf(">", lt);
+    if (gt < 0) return [];                       // unbalanced: do not guess, let the caller rebuild
+    const tag = html.slice(lt + 1, gt);
+    if (tag.charAt(0) === "/") depth--;
+    else if (!tag.endsWith("/")) {
+      const name = /^[a-zA-Z][\w-]*/.exec(tag);
+      if (name && !VOID_TAGS[name[0].toLowerCase()]) depth++;
+    }
+    if (depth < 0) return [];                    // a close with no open: not ours
+    if (depth === 0) { out.push(html.slice(start, gt + 1)); start = gt + 1; }
+    i = gt + 1;
+  }
+  if (start < html.length) out.push(html.slice(start));
+  return out;
+}
+function writeBubble(bubble, html) { bubble.innerHTML = html; bubble._blocks = topBlocks(html); bubble._html = html; }
+function paintBubble(bubble, next) {
+  const prev = bubble._html || "";
+  if (next === prev) return true;                                  // nothing changed: write nothing
+  const blocks = topBlocks(next);
+  if (!blocks.length || blocks.some((b) => b.charAt(0) !== "<")) { writeBubble(bubble, next); return false; }
+  const old = bubble._blocks || [];
+  let k = 0;
+  while (k < old.length && k < blocks.length && old[k] === blocks[k]) k++;
+  if (k === 0) { writeBubble(bubble, next); return false; }         // nothing in common with what is on screen
+  for (let n = old.length - k; n > 0 && bubble.lastElementChild; n--) bubble.lastElementChild.remove();
+  bubble.insertAdjacentHTML("beforeend", blocks.slice(k).join(""));
+  bubble._blocks = blocks; bubble._html = next;
+  return true;                                                     // the settled blocks were left alone
+}
+
 function turnFailed(m) { return !!m.error; }
 // The reader scrolled inside this box, so the box is theirs for the rest of the turn: record it on the
 // message, keyed the same way a click records it (m._thinkOpen by round, t.open by call). Both are stripped
@@ -3113,7 +3158,7 @@ function updateAssistant(el, m, streaming) {
     // label and a bare caret before the first token arrived, so the page looked like it was producing
     // something when it was not - and on a model that thinks for a while, that read as a stalled answer.
     // The bubble stays empty until there is real text; the thinking block above it is the honest signal.
-    bubble.innerHTML = "";
+    writeBubble(bubble, "");
   } else {
     // There used to be a guard here that skipped the rebuild while the reader had text selected in the
     // bubble, so a selection would not be destroyed by the frame (the fork's copy-while-streaming).  The
@@ -3130,6 +3175,8 @@ function updateAssistant(el, m, streaming) {
     // end, horizontal is always preserved - nobody wants the line ending dragged past them. Tool argument
     // boxes stream too, so they get the same treatment as code blocks - and so does each round's thinking
     // body (#thinking-follow), which now lives in the bubble and would otherwise jump on every token.
+    // (the scroll capture below only matters when the bubble is actually rewritten - reusing the settled
+    // blocks leaves their scroll positions exactly where the reader left them, which is the point)
     // ONE selector list, used on both sides: the two arrays are matched by index, so capturing three kinds of
     // box and restoring only .st-code pre would (a) never restore a tool box or a thinking body at all, and
     // (b) hand a code block the scroll offset of whichever box happened to come first. That is what this said
@@ -3147,16 +3194,19 @@ function updateAssistant(el, m, streaming) {
     // read the geometry and apply the reader's pins first, then build the markup: the pins have to be in it
     const next = answerHtml(m);
     if (growOpenFence(bubble, next)) {
-      bubble._html = next;
+      bubble._html = next;                          // an open fence is appended to, never rebuilt
     } else {
-      bubble.innerHTML = next;
-      bubble._html = next;
+      paintBubble(bubble, next);                    // identical: no write at all; grown: only the tail
       if (settings.math) StrataMath.hydrate(bubble);
-      const now = [...bubble.querySelectorAll(SCROLL_BOXES)];
-      for (let i = 0; i < was.length && i < now.length; i++) {
-        now[i].scrollTop = was[i].follow ? now[i].scrollHeight : was[i].top;
-        now[i].scrollLeft = was[i].left;
-      }
+    }
+    // The capture/restore pass runs whichever way the write went.  Reusing the settled blocks leaves their
+    // scroll exactly where the reader left it, so for those the pass is a no-op - but a REPLACED tail block is
+    // a new element whose scroll starts at zero, and a reader who was at the bottom of it has to be taken back
+    // there.  (Found by case 30, which is exactly that follow rule.)
+    const now = [...bubble.querySelectorAll(SCROLL_BOXES)];
+    for (let i = 0; i < was.length && i < now.length; i++) {
+      now[i].scrollTop = was[i].follow ? now[i].scrollHeight : was[i].top;
+      now[i].scrollLeft = was[i].left;
     }
   }
   // The bubble is only worth showing when there is something in it. Upstream's thinking lives in its own

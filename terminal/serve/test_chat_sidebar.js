@@ -4981,6 +4981,54 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
               "dropping every later frame into the void - which is what a finished tool round looked like frozen");
   }
 
+  // 142. do not re-make the parts of a turn that have not changed.  With the selection guard gone the bubble is
+  //      rewritten on every frame that carries anything new - which re-creates every finished thinking block,
+  //      every settled tool block and all of their icons, dozens of times a second.  The owner, 2026-12-10:
+  //      "it seems to be recreating every div on every update... There's no reason to redraw old bubbles."
+  //      So: write nothing when the markup is identical, and when only the tail has changed, keep the leading
+  //      blocks and replace just the tail.  Anything the splitter is not sure about falls back to the full
+  //      write - which is exactly what the page did before.
+  //      The stub cannot parse innerHTML into children, so this measures the two counters the stub DOES keep:
+  //      _sets (whole-subtree replaces) and _ins (tail inserts).  That is the thing being asked for.
+  {
+    const ib = run({}, {});
+    await wait();
+    const im = {role: "assistant", text: "first paragraph", reasoning: "a settled thought", time: Date.now(),
+                tools: [], rts: [0]};
+    ib.s.messages.push(im);
+    const irow = ib.s.msgEl(im, 0); ib.s.el("chat").appendChild(irow);
+    const ibub = irow.querySelector(".st-bubble");
+    ib.s.updateAssistant(irow, im, false);
+    const sets0 = ibub._sets || 0, ins0 = ibub._ins || 0;
+    assert.strictEqual(sets0, 1, "the first paint writes the bubble once");
+    ib.s.updateAssistant(irow, im, false);
+    assert.strictEqual(ibub._sets, sets0, "an unchanged bubble is not written at all");
+    assert.strictEqual(ibub._ins || 0, ins0, "and nothing is appended to it either");
+    im.text += " and then it kept writing";
+    ib.s.updateAssistant(irow, im, false);
+    assert.ok(ibub.innerHTML.includes("kept writing"), "the new text is on screen");
+    assert.strictEqual(ibub._sets, sets0, "a grown tail does not re-write the whole bubble");
+    assert.ok((ibub._ins || 0) > ins0, "it appends the new block instead");
+    const sets1 = ibub._sets, ins1 = ibub._ins;
+    for (let i = 0; i < 12; i++) { im.text += " word" + i; ib.s.updateAssistant(irow, im, true); }
+    assert.strictEqual(ibub._sets, sets1, "twelve frames of new text: still no whole-bubble rebuild");
+    assert.ok((ibub._ins || 0) - ins1 >= 10, "and each frame appended its own tail: " + ((ibub._ins || 0) - ins1));
+    assert.ok(ibub.innerHTML.includes("word11"), "with the last of them on screen");
+    // a structural change (a call appears) may rebuild the whole bubble - it just has to still be right
+    im.tools = [{id: "t1", name: "fs / read", tool: "read", server: "fs", at: im.text.length,
+                 rat: im.reasoning.length,        // the whole thought came before the call
+                 state: "done", result: "the result", arguments: {}, ok: true}];
+    ib.s.updateAssistant(irow, im, false);
+    assert.ok(ibub.innerHTML.includes("fs / read") && ibub.innerHTML.includes("the result"),
+              "a structural change still renders the call, rebuild or no rebuild");
+    // and the settled blocks are not re-made: the splitter finds them identical, so they are never re-inserted
+    const blocks = ibub._blocks || [];
+    assert.ok(blocks.length >= 2, "the bubble tracks its own top-level blocks: " + blocks.length);
+    assert.ok(blocks[0].includes("a settled thought"), "the first block is the thinking, unchanged since frame one");
+    done.push("incremental-bubble: an unchanged bubble is never written, a grown one appends its tail instead of " +
+              "re-making every block, and twelve frames of new text cost zero whole rebuilds");
+  }
+
 
   console.log(done.map((d) => "ok - " + d).join("\n"));
   // The scoreboard for the port: how many page functions the tests still reach for that the page does not
