@@ -188,81 +188,107 @@ class TestBroadcastChannel {
 }
 const closeChannels = () => Object.keys(channels).forEach((k) => delete channels[k]);
 
-function makeIdb(hooks, seed) {
-  const data = Object.assign({}, seed);          // the records, keyed by id
-  const stores = {};                             // the store is only there if the upgrade handler made it
-  const calls = {upgradeneeded: 0, createObjectStore: 0};
-  let current = null;                            // the transaction a request belongs to
-  const store = {
-    transaction: null,
-    put(value) {
-      const req = {result: null, error: null, transaction: current, onsuccess: null, onerror: null};
-      queueMicrotask(() => {
-        if (hooks.quota) { req.error = {name: "QuotaExceededError"}; req.onerror && req.onerror(); return; }
-        if (hooks.abort) return;                       // the transaction aborts, the request says nothing
-        // as on the read side: a real put structured-clones, so the record does not alias the page's object
-        data[value.id] = JSON.parse(JSON.stringify(value)); req.result = value; req.onsuccess && req.onsuccess();
-      });
-      return req;
-    },
-    get(key) {
-      const req = {result: null, error: null, transaction: current, onsuccess: null, onerror: null};
-      queueMicrotask(() => {
-        // a read returns a fresh copy, never the stored object - same structured-clone rule as getAll
-        req.result = key in data ? JSON.parse(JSON.stringify(data[key])) : undefined;
-        req.onsuccess && req.onsuccess();
-      });
-      return req;
-    },
-    delete(key) {
-      const req = {result: null, error: null, transaction: current, onsuccess: null, onerror: null};
-      queueMicrotask(() => {
-        if (hooks.quota) { req.error = {name: "QuotaExceededError"}; req.onerror && req.onerror(); return; }
-        if (hooks.abort) return;                       // the transaction aborts, the request says nothing
-        delete data[key]; req.result = true; req.onsuccess && req.onsuccess();
-      });
-      return req;
-    },
-    getAll() {
-      const req = {result: null, error: null, transaction: current, onsuccess: null, onerror: null};
-      queueMicrotask(() => {
-        if (hooks.abort) return;                       // the transaction aborts, the request says nothing
-        // a real IndexedDB read structured-clones: the record and the object the page gets back are separate.
-        // Handing out the live objects made case 5 pass for the wrong reason - writing chats[0].title wrote the
-        // record by aliasing - so an app that stops mutating the object it read looked like a regression.
-        req.result = Object.values(data).map((v) => JSON.parse(JSON.stringify(v)));
-        req.onsuccess && req.onsuccess();
-      });
-      return req;
-    },
+// One page, two databases: "strata" holds the chat records, "strata-att" holds the original bytes of the
+// attachments a chat points at (fork todo #store-full-attachments).  The fake routes open() by name, so a test
+// that hands one object to two runs shares BOTH - which is what a reload does, and the only way to ask "does
+// the reader still get the picture it attached?"  Each database's stores exist only once the page's upgrade
+// handler has made them, and every read returns a structured-clone copy rather than the stored object.
+function makeDb(name, storesDef, hooks, seed) {
+  const data = {};                                // store name -> {key: value}
+  for (const st of Object.keys(storesDef)) data[st] = {};
+  const first = Object.keys(storesDef)[0];
+  if (seed) Object.assign(data[first], seed);     // the chat store is the one a test seeds
+  const made = {};                                // the stores the upgrade handler created
+  const local = {upgradeneeded: 0, createObjectStore: 0};
+  // a write the browser refuses (store full) or a transaction that aborts: the request says nothing and the
+  // transaction fires abort, not error - the shape that used to escape a page's error handling entirely
+  // hooks.quota predates the second database, so it means "the CHAT store is full" unless a test names
+  // another one with hooks.quotaDb - otherwise every quota case would also fire the attachment store's
+  // warning and assert against the wrong toast count.
+  const full = () => !!hooks.quota && (hooks.quotaDb || "strata") === name;
+  const refused = (req) => {
+    if (full()) { req.error = {name: "QuotaExceededError"}; return true; }
+    if (hooks.abort && (!hooks.abortDb || hooks.abortDb === name)) return true;
+    return false;
   };
-  const transaction = () => {
+  const request = (t, work) => {
+    const req = {result: null, error: null, transaction: t, onsuccess: null, onerror: null};
+    queueMicrotask(() => {
+      if (work(req)) req.onsuccess && req.onsuccess();
+      else if (req.error) req.onerror && req.onerror();
+    });
+    return req;
+  };
+  const storeFor = (st, t) => {
+    if (!(st in made)) throw new Error(name + ": no object store \"" + st + "\"");
+    return {
+      transaction: t,
+      put(value) {
+        return request(t, (req) => {
+          if (refused(req)) return false;
+          // as on the read side: a real put structured-clones, so the record does not alias the page's object
+          data[st][value[storesDef[st]]] = JSON.parse(JSON.stringify(value));
+          req.result = value;
+          return true;
+        });
+      },
+      get(key) {
+        return request(t, (req) => {
+          req.result = key in data[st] ? JSON.parse(JSON.stringify(data[st][key])) : undefined;
+          return true;
+        });
+      },
+      delete(key) {
+        return request(t, (req) => { if (refused(req)) return false; delete data[st][key]; req.result = true; return true; });
+      },
+      getAll() {
+        return request(t, (req) => {
+          // a full store refuses writes, not reads: only an aborted transaction takes the read down
+          if (hooks.abort && (!hooks.abortDb || hooks.abortDb === name)) return false;
+          // a real IndexedDB read structured-clones: the record and the object the page gets back are separate.
+          // Handing out the live objects made case 5 pass for the wrong reason - writing chats[0].title wrote the
+          // record by aliasing - so an app that stops mutating the object it read looked like a regression.
+          req.result = Object.values(data[st]).map((v) => JSON.parse(JSON.stringify(v)));
+          return true;
+        });
+      },
+    };
+  };
+  const transaction = (st, mode) => {
     // a browser whose connection has been closed (another tab deleted the database, the page was evicted) throws
     // from transaction() itself rather than reporting through the request - the shape that let one failed save
     // escape startTurn and leave its turn in `turns` forever (todo #error-not-replace-chat)
-    if (hooks.deadDb) throw new Error("The database connection is closed");
-    const t = {error: null, oncomplete: null, onerror: null, onabort: null, objectStore: () => store};
-    current = t;
-    store.transaction = t;
+    if (hooks.deadDb && (!hooks.deadDbName || hooks.deadDbName === name)) throw new Error("The database connection is closed");
+    const t = {error: null, oncomplete: null, onerror: null, onabort: null, objectStore: (s2) => storeFor(s2, t)};
     queueMicrotask(() => {
-      if (hooks.quota || hooks.abort) { t.error = {name: hooks.quota ? "QuotaExceededError" : hooks.abort}; t.onabort && t.onabort(); }
+      const cut = hooks.abort && (!hooks.abortDb || hooks.abortDb === name);
+      if (full() || cut) { t.error = {name: full() ? "QuotaExceededError" : hooks.abort}; t.onabort && t.onabort(); }
       else if (t.oncomplete) t.oncomplete();
     });
     return t;
   };
-  // a version change is what creates the store, so a database already at version 1 may not have it
-  const db = {objectStoreNames: {contains: (n) => n in stores}, createObjectStore: (n) => { calls.createObjectStore++; stores[n] = store; },
-             transaction};
-  return {open: () => {
+  const db = {objectStoreNames: {contains: (n) => n in made},
+              createObjectStore: (n) => { local.createObjectStore++; made[n] = true; return {}; },
+              transaction};
+  const opener = {open: () => {
     if (hooks.throws) throw new Error("private mode");
     const r = {result: db, error: null, onupgradeneeded: null, onsuccess: null, onerror: null, onblocked: null};
     queueMicrotask(() => {
       if (hooks.blocked) { r.onblocked && r.onblocked(); return; }
-      if (hooks.newDatabase !== false) { calls.upgradeneeded++; r.onupgradeneeded && r.onupgradeneeded(); }
+      if (hooks.newDatabase !== false) { local.upgradeneeded++; r.onupgradeneeded && r.onupgradeneeded(); }
       r.result = db; r.onsuccess && r.onsuccess();
     });
     return r;
-  }, records: data, calls};
+  }};
+  return Object.assign(opener, {data, made, calls: local, records: data[first]});
+}
+
+function makeIdb(hooks, seed) {
+  const dbs = {strata: makeDb("strata", {chats: "id"}, hooks, seed),
+               "strata-att": makeDb("strata-att", {attmeta: "key", attdata: "key"}, hooks, null)};
+  const idb = {open: (name) => (dbs[name] || dbs.strata).open(name)};
+  const chats = dbs.strata;
+  return Object.assign(idb, {records: chats.records, calls: chats.calls, dbs});
 }
 
 // ---------------------------------------------------------------- run app.js as the page would
@@ -299,7 +325,7 @@ function run(hooks, stored, seed, shared) {
                // kind of page this is (a LAN address over http is not one)
                isSecureContext: hooks.secure !== false,
                open: (u) => { opened.push(u); return {}; }};
-  const confirms = [], confirmAnswer = {yes: true}, copied = [], raf = [], timers = [], fetches = [], opened = [];
+  const confirms = [], confirmAnswer = {yes: true}, copied = [], raf = [], timers = [], fetches = [], opened = [], blobs = [];
   const registers = [];                                 // navigator.serviceWorker.register calls
   const answer = async () => ({ok: true, json: async () => ({}), text: async () => ""});
   // requestAnimationFrame is queued, not swallowed: a stream that never paints cannot be tested at all, and
@@ -323,7 +349,9 @@ function run(hooks, stored, seed, shared) {
                              hooks.noWorker ? {} : {serviceWorker: {register: (p, o) => { registers.push([p, o]);
                                return hooks.workerFails ? Promise.reject(new Error("404"))
                                                         : Promise.resolve({scope: "./"}); }}}),
-    URL: {createObjectURL: () => "blob:stub", revokeObjectURL: () => {}},   // the image open-in-tab path builds a blob: URL
+    // the image open-in-tab path builds a blob: URL, and "did the original bytes get in or the 480 px preview?"
+    // is exactly the question case 131 asks - so the blobs are kept, and a test can weigh them
+    URL: {createObjectURL: (b) => { blobs.push(b); return "blob:" + blobs.length; }, revokeObjectURL: () => {}},
     // FileReader, so the attach paths can be driven at all: readAs* fills `result` from the file the stub was
     // given and fires onload on a later tick, which is the order the page depends on.
     FileReader: class {
@@ -348,7 +376,7 @@ function run(hooks, stored, seed, shared) {
   // scripts in the same order into one scope. They share no top-level name (checked), so they coexist, and
   // the API block below still reaches every function regardless of which file it came from.
   const SCRIPT_ORDER = ["i18n.js", "preview.js", "math.js", "math-adapter.js", "history.js", "chatstore.js",
-                        "ime.js", "experts.js", "chats-ui.js", "app.js"];
+                        "attstore.js", "ime.js", "experts.js", "chats-ui.js", "app.js"];
   let source = SCRIPT_ORDER.map((f) => fs.readFileSync(path.join(__dirname, "web", f), "utf8")).join("\n") +
     "\nglobalThis.__api = {get chats() { return chats; }, get chat() { return chat; }, " +
     // The page's own answer to "is the browser keeping this list?" - upstream moved the IndexedDB connection
@@ -363,7 +391,7 @@ function run(hooks, stored, seed, shared) {
     // chat) without driving the full inline-edit path through a stub DOM.
     "saveChat: (c) => chatStore.put(H.cleanChat(c || chat)), " +
     "renderSidebar, setBusy, send, poll, addFiles, renderAttachments, msgEl, msgActions, updateAssistant, toolHtml, renderChat, turnFailed, syncError, " +
-    "chatStore, adoptRemote, dropLocalChat, " +
+    "chatStore, get attStore() { return attStore; }, adoptRemote, dropLocalChat, " +
     "queuePush, queueTake, queueWaiting, queuedEl, " +
     "openMcpForm, openMcpDelete, mcpRunsText, closeModal, get msgModal() { return msgModal; }, " +
     "resolveSys, sysRowHtml, editSysRow, renderSysCard, newChat, " +
@@ -455,7 +483,7 @@ function run(hooks, stored, seed, shared) {
   for (const k of PLATFORM) if (typeof globalThis[k] !== "undefined") platform[k] = globalThis[k];
   const ctx = vm.createContext(Object.assign({console}, platform, env));
   vm.runInContext(source, ctx, {filename: "strata-page.js"});
-  const api = {s: ctx.__api, stored, records: idb.records, calls: idb.calls, win, confirms, confirmAnswer, copied,
+  const api = {s: ctx.__api, stored, records: idb.records, calls: idb.calls, dbs: idb.dbs, blobs, win, confirms, confirmAnswer, copied,
                fetches, timers, registers, body: document.body, opened, fireDoc: (t, ev) => (document._l[t] || []).forEach((f) => f(ev)), flush: () => { while (raf.length) raf.shift()(); }};
   return api;
 }
@@ -4476,6 +4504,140 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
     done.push("attachment-viewer: a picture enlarges in the page and opens in a tab via a blob: URL; a text file " +
               "reads in a box; a tool's picture and a composer chip open the same viewer; a name-only attachment " +
               "says the bytes are not kept; the text is never markup; Escape, the backdrop and × all close it");
+  }
+
+  // 131. the kept originals (fork todo #store-full-attachments; the owner chose option C on 2026-12-09).  Two
+  //      rules have to hold at once: the chat RECORD stays small - upstream's #5998 review keeps only a 480 px
+  //      preview there, and a chat of several megabytes must not become a record of several megabytes - and the
+  //      picture the reader attached is still there when they come back.  So the bytes go in a second database
+  //      under a content key, the record carries the key, and the viewer resolves it.  The row itself still
+  //      draws the cheap thing: opening a 400-message chat must not pull 400 MB through the store.
+  {
+    const walk = (n, out = []) => { out.push(n); for (const c of (n.children || [])) walk(c, out); return out; };
+    const pick = (n, cls) => walk(n).find((c) => (c.className || "").split(/\s+/).includes(cls));
+    const has = (n, cls) => walk(n).some((c) => (c.className || "").split(/\s+/).includes(cls));
+    const health = {fetch: async (u) => (u === "health"
+      ? {ok: true, json: async () => ({status: "ok", model: "m", max_context: 4096, images: true, loaded: true})}
+      : {ok: true, json: async () => ({}), text: async () => ""})};
+    const BIG = "data:image/png;base64," + "A".repeat(8000);          // far more than a 480 px preview would be
+    const RAW = atob(BIG.split(",")[1]);
+
+    const db = makeIdb({}, {});
+    const p1 = run(health, {}, {}, db);
+    await wait();
+    assert.ok(p1.s.attStore.usable, "the attachment store is open with the page, not on first use");
+    p1.s.addFiles([{name: "photo.png", type: "image/png", size: 6000, url: BIG},
+                   {name: "notes.txt", type: "text/plain", size: 30, text: "the original text of the file"}]);
+    await wait();
+    assert.strictEqual(p1.s.attachments.length, 2, "both attachments came through addFiles");
+    const [aImg, aFile] = p1.s.attachments;
+    assert.ok(aImg.att, "the picture got a pointer to the kept bytes");
+    assert.ok(aFile.att, "and so did the text file");
+    const attData = db.dbs["strata-att"].data.attdata;
+    assert.strictEqual(Object.keys(attData).length, 2, "two blobs in the attachment database");
+    assert.strictEqual(attData[aImg.att].data, BIG, "the bytes kept are the ORIGINAL, not a preview");
+    assert.strictEqual(attData[aFile.att].data, "the original text of the file", "text files are kept whole");
+
+    // the record: the pointer, and nothing heavy
+    p1.s.messages.push({role: "user", text: "look", time: Date.now(), images: [aImg], files: [aFile]});
+    p1.s.saveChat();
+    await wait();
+    const rec = Object.values(p1.records)[0];
+    assert.ok(rec && rec.id, "the chat is a record");
+    assert.ok(!rec.messages[0].images[0].url, "the record carries no data URL - it stays small");
+    assert.ok(!("text" in rec.messages[0].files[0]), "and no file contents either");
+    assert.strictEqual(rec.messages[0].images[0].att, aImg.att, "but it carries the pointer");
+    assert.strictEqual(rec.messages[0].files[0].att, aFile.att, "for the file too");
+
+    // a reload over the same two databases
+    const p2 = run(health, {"strata.history": "true", "strata.chatId": JSON.stringify(rec.id)}, {[rec.id]: rec}, db);
+    await wait();
+    const row2 = p2.s.el("chat").children[0];
+    assert.ok(row2, "the reloaded chat drew its post");
+    assert.ok(!walk(row2).some((c) => c.src !== undefined), "the row itself pulls no megabytes - it shows the cheap chip");
+    const wraps2 = row2.children.filter((c) => (c.className || "").includes("msg-images"));   // files, then images
+    wraps2[1].children[0].onclick();                                                          // the picture chip
+    assert.ok(p2.s.viewerEl, "clicking it opens the viewer");
+    await wait();                                                                             // the bytes come from the store
+    const v2 = pick(p2.s.viewerEl, "att-viewer__img");
+    assert.strictEqual(v2.src, BIG, "the viewer resolved the ORIGINAL bytes");
+    assert.ok(!has(p2.s.viewerEl, "att-viewer__note"), "and says nothing about a preview: this IS the original");
+    v2.onclick();
+    await wait();
+    assert.strictEqual(p2.blobs.length, 1, "open-in-tab built one blob");
+    assert.strictEqual(p2.blobs[0].size, RAW.length, "the tab gets the original bytes, not the preview");
+    assert.strictEqual(p2.blobs[0].type, "image/png", "with the picture's own type");
+    p2.fireDoc("keydown", {key: "Escape"});
+    wraps2[0].children[0].onclick();                                                          // the file chip
+    await wait();
+    assert.strictEqual(pick(p2.s.viewerEl, "att-viewer__text").textContent, "the original text of the file",
+                       "a text file's contents come back after a reload too");
+    p2.fireDoc("keydown", {key: "Escape"});
+
+    // the cap, on its own terms: a store built with a small one evicts the least-used blob when the next
+    // arrival does not fit.  Nothing in this block calls trim() - that is the point.
+    {
+      const Att = require(path.join(__dirname, "web", "attstore.js"));
+      const db4 = makeIdb({}, {});
+      const small = Att.createAttachments({indexedDB: db4, cap: 100});
+      await small.start();
+      const k1 = small.keep("x".repeat(60), {name: "first.png"});
+      await wait();
+      const k2 = small.keep("y".repeat(60), {name: "second.png"});
+      await wait();
+      const kept = Object.keys(db4.dbs["strata-att"].data.attdata);
+      assert.ok(kept.includes(k2), "the newest attachment is kept");
+      assert.ok(!kept.includes(k1), "and the one that no longer fits was evicted without being asked");
+      assert.strictEqual(await small.get(k1), null, "its pointer resolves to nothing, which is what the viewer reads");
+    }
+
+    // and the chat still reads after the cap has been applied to it: a note, not a broken image
+    p2.s.attStore.trim(1);
+    await wait();
+    assert.strictEqual(Object.keys(db.dbs["strata-att"].data.attdata).length, 0, "trim emptied the store");
+    wraps2[1].children[0].onclick();
+    await wait();
+    assert.ok(p2.s.viewerEl, "a chat whose bytes were cleared still opens a viewer");
+    assert.ok(!has(p2.s.viewerEl, "att-viewer__img"), "and it shows no broken image");
+    assert.ok(/not kept in this browser/i.test(pick(p2.s.viewerEl, "att-viewer__note").textContent),
+              "and it says so - the same sentence a refused or imported attachment gets, because from here they are one thing");
+    p2.fireDoc("keydown", {key: "Escape"});
+
+    // a browser that will not take the bytes: the page keeps working, saves the chat, and says once that
+    // originals will not be kept - it does not lose the turn or the picture for this visit
+    const db3 = makeIdb({quota: true, quotaDb: "strata-att"}, {});
+    const q = run({quota: true, quotaDb: "strata-att", fetch: health.fetch}, {}, {}, db3);
+    await wait();
+    q.s.addFiles([{name: "p.png", type: "image/png", size: 12, url: "data:image/png;base64,QQ=="}]);
+    await wait();
+    assert.strictEqual(warns(q.s).length, 1, "the page says once that the originals are not being kept");
+    q.s.messages.push({role: "user", text: "x", time: Date.now(), images: q.s.attachments, files: []});
+    q.s.saveChat();
+    await wait();
+    assert.strictEqual(Object.keys(q.records).length, 1, "the chat still saved");
+    assert.strictEqual(Object.keys(db3.dbs["strata-att"].data.attdata).length, 0, "and no bytes were stored");
+    q.s.renderChat();                             // saveChat writes; it does not redraw the chat
+    const qrow = q.s.el("chat").children.find((c) => (c.className || "").includes("st-msg--user"));
+    const qimgs = qrow.children.filter((c) => (c.className || "").includes("msg-images"));
+    assert.strictEqual(qimgs.length, 1, "one wrap: this post has a picture and no files");
+    qimgs[0].children[0].onclick();
+    await wait();
+    assert.ok(q.s.viewerEl && has(q.s.viewerEl, "att-viewer__img"),
+              "this visit still holds the bytes in memory, so the reader sees the picture they just attached");
+    q.fireDoc("keydown", {key: "Escape"});
+    const recq = Object.values(q.records)[0];
+    const q2 = run({quota: true, quotaDb: "strata-att", fetch: health.fetch},
+                   {"strata.history": "true", "strata.chatId": JSON.stringify(recq.id)}, {[recq.id]: recq}, db3);
+    await wait();
+    const q2row = q2.s.el("chat").children.find((c) => (c.className || "").includes("st-msg--user"));
+    q2row.children.filter((c) => (c.className || "").includes("msg-images"))[0].children[0].onclick();
+    await wait();
+    assert.ok(q2.s.viewerEl && !has(q2.s.viewerEl, "att-viewer__img"), "the next visit has no picture to show");
+    assert.ok(/not kept in this browser/i.test(pick(q2.s.viewerEl, "att-viewer__note").textContent), "and it says so");
+    done.push("kept-originals: the record keeps a pointer and stays small; the bytes live in a second database " +
+              "and the viewer and the new tab resolve the ORIGINAL after a reload; a text file comes back whole; " +
+              "the cap drops the least-used blobs and the chat reads on with an honest note; a refused write is " +
+              "reported once and loses nothing else");
   }
 
 

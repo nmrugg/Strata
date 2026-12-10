@@ -896,22 +896,31 @@ console.log(JSON.stringify(bad));
         blank = self.body("startChat", self.ui)
         self.assertIn("const blank = chats.find((c) => !c.messages.length);", blank)  # at most one blank row
 
-    def test_attachment_bytes_are_kept_in_the_record(self):
-        """CHANGED TO UPSTREAM'S CONTRACT (policy 1). The fork kept a post's image data URLs and file text in
-        the IndexedDB record, so a reloaded post could still show and open its attachments. Upstream's
-        cleanMessages (serve/web/history.js, #5998 review) keeps the name plus a JPEG preview this page made,
-        capped at THUMB_MAX_CHARS, because a chat of original-size pictures runs into the same browser storage
-        quota that test_a_write_the_browser_refuses_still_shows_the_change warns about. The loss is visible
-        rather than silent: msgEl shows the preview for a reloaded post, and StrataHistory.lostAttachments and
-        draftOf count and name the attachments that can no longer be sent again.
+    def test_the_record_keeps_a_preview_and_a_pointer_not_the_bytes(self):
+        """CHANGED TO UPSTREAM'S CONTRACT (policy 1), then widened by the owner on 2026-12-09.
 
-        The rule is pinned where it lives - serve/test_web_history.js (makeThumb, validThumb, lostAttachments,
-        and msgEl's shownSrc line) and serve/test_web_history.py
-        (test_pictures_and_files_are_kept_as_names_only). What is asserted here is only the shape of the record.
+        The fork kept a post's image data URLs and file text in the IndexedDB record. Upstream's cleanMessages
+        (serve/web/history.js, #5998 review) keeps the name plus a JPEG preview this page made, capped at
+        THUMB_MAX_CHARS, because a record is rewritten whole at every milestone of a stream and a chat of
+        original-size pictures runs into the same browser storage quota that
+        test_a_write_the_browser_refuses_still_shows_the_change warns about. That rule still holds: this test
+        is the proof that no data URL and no file text reaches the record.
+
+        What was added is a POINTER - `att`, a content key into the second database serve/web/attstore.js
+        keeps (fork todo #store-full-attachments) - so the record stays small AND the original comes back when
+        the reader clicks. A few characters per attachment, not megabytes. The behaviour is driven end to end
+        in serve/test_chat_sidebar.js case 131 (attach, save, reload over the same two databases, resolve the
+        original, the cap, a refused write); this pin only holds the shape, which is what it was for.
+
+        The rest of the rule is pinned where it lives - serve/test_web_history.js (makeThumb, validThumb,
+        lostAttachments, and msgEl's shownSrc line) and serve/test_web_history.py
+        (test_pictures_and_files_are_kept_as_names_only).
         """
         clean = self.block("const cleanMessages", "\n  // The preview of a picture", self.history)
         self.assertIn("validThumb(i.thumb) ? {name: i.name, thumb: i.thumb} : {name: i.name}", clean)
-        self.assertIn("files: (m.files || []).map((f) => ({name: f.name}))", clean)
+        self.assertIn("files: (m.files || []).map((f) => ({name: f.name, ...(f.att ? {att: f.att} : {})}))", clean)
+        self.assertIn("...(i.att ? {att: i.att} : {})", clean)  # the pointer survives the cleaner
+        self.assertNotIn("images: (m.images || []).map((i) => ({...i", clean)   # which is another way to say: no bytes
         self.assertNotIn("keepBytes", self.js)                  # the parameter that chose between the two is gone
 
 

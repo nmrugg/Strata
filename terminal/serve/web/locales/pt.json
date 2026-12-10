@@ -1,4 +1,6 @@
 {
+  "att.keepText": "Este navegador não guarda as imagens e arquivos completos; as conversas ficam com as miniaturas.",
+  "att.keepTitle": "Originais não guardados",
   "att.noFile": "O conteúdo deste arquivo não fica neste navegador, apenas o nome. Anexe-o de novo para lê-lo aqui.",
   "att.noImage": "Esta imagem não fica neste navegador, apenas o nome. Anexe-a de novo para vê-la.",
   "att.openError": "Não foi possível abrir a imagem",

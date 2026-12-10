@@ -2278,10 +2278,12 @@ function timeStr(t) { return new Date(t).toLocaleTimeString([], {hour: "2-digit"
 // new functions and one click handler per surface - nothing inside upstream's render path changed.  Retired as
 // harness case 64 while the feature was out; case 130 drives it again.
 //
-// It never invents content.  A picture this page still holds enlarges; a preview the page made enlarges with a
-// note saying it is a preview (history.js cleanMessages keeps the thumb, not the bytes); an attachment kept as
-// a name alone says so.  A file's text goes in as textContent, never as markup - it is somebody's text, and a
-// viewer is a poor place to run it.
+// It never invents content.  A picture this page still holds enlarges; the preview history.js cleanMessages
+// keeps enlarges with a note saying it is a preview; an attachment kept as a name alone says so.  And an
+// attachment whose bytes this browser kept (attstore.js, fork todo #store-full-attachments) resolves to those
+// bytes on the click - the record carries a pointer, not the picture, so opening a chat stays cheap and
+// looking at one does not.  A file's text goes in as textContent, never as markup: it is somebody's text, and
+// a viewer is a poor place to run it.
 const viewable = (el, a) => { el.title = tr("att.view", "View"); el.style.cursor = "pointer"; el.onclick = () => openViewer(a); };
 let viewerEl = null;
 function closeViewer() { if (viewerEl) { viewerEl.remove(); viewerEl = null; } }
@@ -2297,28 +2299,55 @@ function openViewer(a) {
   head.appendChild(x);
   panel.appendChild(head);
   const body = node("div", "att-viewer__body");
-  const isImage = a.kind === "image" || (a.kind !== "file" && !!a.url);
-  if (isImage && a.url) {
-    const im = document.createElement("img");
-    im.className = "att-viewer__img"; im.src = a.url; im.alt = a.name || "";
-    im.title = tr("att.openTab", "Open in a new tab");
-    im.onclick = () => openImageTab(a);
-    body.appendChild(im);
-    if (a.thumbOnly) body.appendChild(node("p", "att-viewer__note",
-      tr("att.thumb", "This is the small preview this browser kept, not the original picture.")));
-  } else if (isImage) {
-    body.appendChild(node("p", "att-viewer__note",
-      tr("att.noImage", "This picture is not kept in this browser, only its name. Attach it again to look at it.")));
-  } else {
-    const pre = node("pre", "att-viewer__text");
-    pre.textContent = a.text != null ? a.text
-      : tr("att.noFile", "This file's contents are not kept in this browser, only its name. Attach it again to read it here.");
-    body.appendChild(pre);
-  }
   panel.appendChild(body);
   back.appendChild(panel);
   document.body.appendChild(back);
   viewerEl = back;
+
+  const isImage = a.kind === "image" || (a.kind !== "file" && !!a.url);
+  let shown = a.url || null;      // what the panel holds right now: the original, a preview, or nothing yet
+  // Array.from, not .slice(): a browser's .children is a live HTMLCollection with no slice (pinned by
+  // test_no_array_method_is_called_on_a_live_collection - the harness's plain array would let it ship).
+  const clear = () => { for (const c of Array.from(body.children)) c.remove(); };
+  const drawImage = (url, preview) => {
+    clear();
+    const im = document.createElement("img");
+    im.className = "att-viewer__img"; im.src = url; im.alt = a.name || "";
+    im.title = tr("att.openTab", "Open in a new tab");
+    im.onclick = () => openImageTab({url: shown, name: a.name});     // `shown`, not `a`: it may be the original now
+    body.appendChild(im);
+    if (preview) body.appendChild(node("p", "att-viewer__note",
+      tr("att.thumb", "This is the small preview this browser kept, not the original picture.")));
+  };
+  const drawText = (text) => { clear(); body.appendChild(node("pre", "att-viewer__text", text)); };
+  // tr() calls stay literal at the call site: tools/web_i18n.py reads the English text out of the code, and a
+  // helper that takes (key, english) hides it from the reader and from the catalog check.
+  const note = (text) => body.appendChild(node("p", "att-viewer__note", text));
+  if (isImage) {
+    if (shown) drawImage(shown, a.thumbOnly);
+    else if (!a.att) note(tr("att.noImage", "This picture is not kept in this browser, only its name. Attach it again to look at it."));
+  } else {
+    drawText(a.text != null ? a.text : (a.att ? ""
+      : tr("att.noFile", "This file's contents are not kept in this browser, only its name. Attach it again to read it here.")));
+  }
+  if (!a.att) return;
+  // PORT (fork, todo #store-full-attachments): the record keeps a preview and a pointer.  Resolve the pointer
+  // rather than wait on it - the panel opens on what is already in hand and the original replaces it when the
+  // store answers, which is a few milliseconds for a picture and a blink for a huge one.  A pointer with
+  // nothing behind it is a normal state: refused at attach time, or aged out by the cap, or a chat carried in
+  // from another browser.  It gets a sentence, not a broken image.
+  attStore.get(a.att).then((data) => {
+    if (viewerEl !== back) return;                                  // the reader closed it while the bytes came
+    // refused at attach time, aged out by the cap, or a chat carried in from another browser: one honest
+    // sentence for all three, because from here they are the same thing.
+    if (data == null) {
+      if (isImage) { if (!shown) { clear(); note(tr("att.noImage", "This picture is not kept in this browser, only its name. Attach it again to look at it.")); } }
+      else drawText(tr("att.noFile", "This file's contents are not kept in this browser, only its name. Attach it again to read it here."));
+      return;
+    }
+    shown = data;
+    if (isImage) drawImage(data, false); else drawText(data);
+  });
 }
 // Open a picture in a new tab.  A data: URL cannot be a top-level navigation - the browser answers "Not allowed
 // to navigate top frame to data URL" - so the bytes become a blob: URL first.  A blocked pop-up is reported
@@ -2350,7 +2379,7 @@ function msgEl(m, i) {
         c.className = "chip";
         c.innerHTML = icon("attach", "st-icon st-icon--sm");
         c.append(f.name);
-        viewable(c, {kind: "file", name: f.name, text: f.text});          // PORT (fork #edit-posts): click to read it
+        viewable(c, {kind: "file", name: f.name, text: f.text, att: f.att});   // PORT (fork #edit-posts): click to read it
         wrap.appendChild(c);
       }
       el.appendChild(wrap);
@@ -2362,9 +2391,9 @@ function msgEl(m, i) {
         const shownSrc = im.url || (StrataHistory.validThumb(im.thumb) ? im.thumb : "");   // a stored preview only when it is one this page makes
         // the session keeps the original, a reloaded chat shows the small preview
         if (shownSrc) { const img = document.createElement("img"); img.src = shownSrc; img.alt = im.name || tr("chat.image", "image");
-                        viewable(img, {kind: "image", name: im.name, url: shownSrc, thumbOnly: !im.url}); wrap.appendChild(img); }
+                        viewable(img, {kind: "image", name: im.name, url: shownSrc, thumbOnly: !im.url, att: im.att}); wrap.appendChild(img); }
         else { const c = document.createElement("span"); c.className = "chip"; c.innerHTML = icon("image", "st-icon st-icon--sm"); c.append(im.name || tr("chat.image", "image"));
-               viewable(c, {kind: "image", name: im.name}); wrap.appendChild(c); }
+               viewable(c, {kind: "image", name: im.name, att: im.att}); wrap.appendChild(c); }
       }
       el.appendChild(wrap);
     }
@@ -3696,6 +3725,11 @@ function addFiles(files) {
         const url = r.result;
         // the original goes in at once; the preview is added to the same entry when it is ready (a message sent before that keeps none)
         const entry = {kind: "image", name: f.name || tr("file.pasted", "pasted image"), url};
+        // PORT (fork, todo #store-full-attachments): the bytes go to the attachment database once, and the
+        // message keeps only the pointer - so the record stays small and the original is still there to look
+        // at. keep() is synchronous (the key) and its write is not, which is why the viewer resolves rather
+        // than assumes.
+        entry.att = attStore.keep(url, {name: entry.name, mime: (url.match(/^data:([^;]+)/) || [])[1] || f.type});
         attachments.push(entry);
         renderAttachments();
         StrataHistory.makeThumb(url, thumbDeps).then((thumb) => { if (thumb) entry.thumb = thumb; });
@@ -3710,7 +3744,9 @@ function addFiles(files) {
     r.onload = () => {
       const text = String(r.result);
       if (text.includes("\u0000")) { toast("warn", tr("file.notText", "Not a text file"), tr("file.binaryText", "{name} looks like a binary file.", {name: f.name})); return; }
-      attachments.push({kind: "file", name: f.name, text});
+      const entry = {kind: "file", name: f.name, text};
+      entry.att = attStore.keep(text, {name: f.name, mime: "text/plain"});      // todo #store-full-attachments
+      attachments.push(entry);
       renderAttachments();
     };
     r.readAsText(f);

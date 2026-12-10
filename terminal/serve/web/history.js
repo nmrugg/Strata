@@ -28,8 +28,13 @@
   // (#5998 review) only a preview this page makes is kept: a JPEG data URL of at most THUMB_MAX_CHARS, so a stored chat stays small
   const THUMB_SIDE = 480, THUMB_QUALITY = 0.72, THUMB_MAX_CHARS = 200000, THUMB_WAIT_MS = 5000;
   const validThumb = (t) => typeof t === "string" && t.length <= THUMB_MAX_CHARS && /^data:image\/jpeg;base64,[A-Za-z0-9+/]+=*$/.test(t);
-  const cleanMessages = (list) => list.map((m) => ({...m, images: (m.images || []).map((i) => (validThumb(i.thumb) ? {name: i.name, thumb: i.thumb} : {name: i.name})),
-                                                    files: (m.files || []).map((f) => ({name: f.name})),
+  // PORT (fork, todo #store-full-attachments): `att` is a pointer into the attachment database
+  // (serve/web/attstore.js) - a few characters, which is what lets the record stay small AND the original
+  // picture come back.  This is a DELIBERATE divergence from upstream's cleaner: re-merging history.js
+  // resurrects the drop and attachments quietly go back to previews, exactly like the mcp.py tool-media
+  // divergence (HANDOFF trap 11).  Harness case 131 is the tripwire.
+  const cleanMessages = (list) => list.map((m) => ({...m, images: (m.images || []).map((i) => ({...(validThumb(i.thumb) ? {name: i.name, thumb: i.thumb} : {name: i.name}), ...(i.att ? {att: i.att} : {})})),
+                                                    files: (m.files || []).map((f) => ({name: f.name, ...(f.att ? {att: f.att} : {})})),
                                                     // PORT (fork, todo #tool-open-not-persisted): whether a tool
                                                     // block is open is a reading choice for this turn, not part of
                                                     // the conversation - keep it out of the record on the way out.

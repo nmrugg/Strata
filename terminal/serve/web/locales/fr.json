@@ -1,4 +1,6 @@
 {
+  "att.keepText": "Ce navigateur ne peut pas conserver les images et fichiers complets ; les conversations gardent leurs aperçus réduits.",
+  "att.keepTitle": "Originaux non conservés",
   "att.noFile": "Le contenu de ce fichier n'est pas conservé dans ce navigateur, seul son nom l'est. Joignez-le de nouveau pour le lire ici.",
   "att.noImage": "Cette image n'est pas conservée dans ce navigateur, seul son nom l'est. Ajoutez-la de nouveau pour la regarder.",
   "att.openError": "Impossible d'ouvrir l'image",

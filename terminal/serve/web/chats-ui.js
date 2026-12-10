@@ -144,6 +144,19 @@ const chatStore = StrataChatStore.createChatStore({
     else if (m.kind === "chat") adoptRemote(m.id, m.restored === true);
   },
 });
+// PORT (fork, todo #store-full-attachments): the ORIGINAL bytes of what you attach, kept out of the chat record
+// so the record stays small (upstream's #5998 rule) and the picture still comes back.  A second database on
+// purpose - see serve/web/attstore.js for why not a store inside "strata".  The record carries the pointer.
+const attStore = StrataAttachments.createAttachments({
+  onProblem() {
+    // A browser that will not hold the chat list will not hold this either, and it has already been told so
+    // once (case 6 counts the warnings). Say it only when it is news: the chats are being kept, the originals
+    // are not.
+    if (!chatStore.usable) return;
+    toast("warn", tr("att.keepTitle", "Originals not kept"),
+          tr("att.keepText", "This browser will not hold the full pictures and files you attach; chats keep their small previews instead."), 6000);
+  },
+});
 
 // Take another tab's version of a chat, unless this tab is the one working on it: a live turn means local is
 // ahead, because the other tab cannot see the stream and overwriting here would lose the answer being written.
@@ -241,6 +254,8 @@ function newChat() {
 // store is empty.
 async function openChats(fromScreen) {
   await chatStore.start();
+  attStore.start();     // the kept originals: a second database, and nothing waits for it (attstore.js keeps
+                        // its one start promise, so an attach that lands first still gets its bytes written)
   chats = (await chatStore.all()).map(dropToolOpenChat);   // a record is a chat: clean its messages, not itself
   // PORT (fork): posts that came back from the record are HELD. Restoring a queue and firing it on the
   // reader's behalf, minutes later, in a tab they just opened, is not what they asked for; the row shows a

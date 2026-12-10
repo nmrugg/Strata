@@ -1,4 +1,6 @@
 {
+  "att.keepText": "Dieser Browser kann die vollständigen Bilder und Dateien nicht speichern; Chats behalten stattdessen ihre kleinen Vorschauen.",
+  "att.keepTitle": "Originale nicht gespeichert",
   "att.noFile": "Der Inhalt dieser Datei wird in diesem Browser nicht gespeichert, nur ihr Name. Hänge sie erneut an, um sie hier zu lesen.",
   "att.noImage": "Dieses Bild wird in diesem Browser nicht gespeichert, nur sein Name. Füge es erneut hinzu, um es anzusehen.",
   "att.openError": "Das Bild kann nicht geöffnet werden",
