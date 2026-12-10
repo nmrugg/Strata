@@ -395,7 +395,7 @@ function run(hooks, stored, seed, shared) {
     // chat) without driving the full inline-edit path through a stub DOM.
     "saveChat: (c) => chatStore.put(H.cleanChat(c || chat)), " +
     "renderSidebar, setBusy, send, poll, addFiles, renderAttachments, msgEl, msgActions, updateAssistant, toolHtml, renderChat, turnFailed, syncError, " +
-    "chatStore, get attStore() { return attStore; }, adoptRemote, dropLocalChat, " +
+    "chatStore, get attStore() { return attStore; }, pinOpen, adoptRemote, dropLocalChat, " +
     "queuePush, queueTake, queueWaiting, queuedEl, " +
     "openMcpForm, openMcpDelete, mcpRunsText, closeModal, get msgModal() { return msgModal; }, " +
     "resolveSys, sysRowHtml, editSysRow, renderSysCard, newChat, " +
@@ -4722,6 +4722,39 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
               "the summary line is still plain text, not markup");
     done.push("thinking-markdown: a settled thinking run renders as markdown and follows the message's md " +
               "switch; the live run stays plain, and the collapsed preview stays one line");
+  }
+
+  // 135. a box the reader closed stays closed.  The scroll pin (#keep-boxes-open-on-interact) records "this box
+  //      is being READ, do not fold it under the reader" - and it used to do that by WRITING t.open = true on
+  //      every paint, which overwrites an explicit click.  The owner hit it as "I can open/close a tool bubble
+  //      while it's working, but once it's finished I cannot": while a turn streams the follow rule keeps the
+  //      box at its end (no pin), and once the answer is done the box is no longer at its end, so every close
+  //      is undone by the very repaint the click caused.  Reproduced in a real DOM (jsdom, a result box 4000
+  //      tall showing 300 at the top: click to close, t.open goes straight back to true).  The stub cannot
+  //      stage that geometry inside a rebuilt bubble - it does not parse the bubble's innerHTML - so this pins
+  //      the rule at the function that decides it.
+  {
+    const pn = run({}, {});
+    await wait();
+    const detFor = (attr, val) => { const d = {attrs: {[attr]: val}};
+      d.hasAttribute = (k) => k in d.attrs; d.getAttribute = (k) => d.attrs[k]; return d; };
+    const boxIn = (det) => ({closest: (sel) => (sel === "details" ? det : null)});
+    // a tool block the reader explicitly closed: the pin must not reopen it
+    const pm = {role: "assistant", text: "done", reasoning: "a thought", time: Date.now(),
+                tools: [{id: "p1", name: "fs_read", tool: "fs_read", state: "done", open: false}], _thinkOpen: {0: false}};
+    pn.s.pinOpen(pm, boxIn(detFor("data-tool", "0")));
+    pn.s.pinOpen(pm, boxIn(detFor("data-think", "0")));
+    assert.strictEqual(pm.tools[0].open, false, "a closed tool block stays closed - the pin is not a vote");
+    assert.strictEqual(pm._thinkOpen[0], false, "and so does a closed thinking block");
+    // the pin still does its actual job when nobody has chosen
+    const pm2 = {role: "assistant", text: "done", reasoning: "a thought", time: Date.now(),
+                 tools: [{id: "q1", name: "fs_read", tool: "fs_read", state: "done"}]};
+    pn.s.pinOpen(pm2, boxIn(detFor("data-tool", "0")));
+    pn.s.pinOpen(pm2, boxIn(detFor("data-think", "0")));
+    assert.strictEqual(pm2.tools[0].open, true, "untouched, the pin keeps a box being read open for the turn");
+    assert.strictEqual((pm2._thinkOpen || {})[0], true, "for the thinking block too");
+    done.push("close-wins-over-pin: the scroll pin records a box being read, it no longer overwrites a block " +
+              "the reader closed - which is what made finished tool and thinking blocks un-closable");
   }
 
 

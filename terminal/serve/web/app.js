@@ -2688,10 +2688,20 @@ function turnFailed(m) { return !!m.error; }
 function pinOpen(m, box) {
   const det = box.closest ? box.closest("details") : null;
   if (!det || !det.hasAttribute) return;
-  if (det.hasAttribute("data-think")) (m._thinkOpen = m._thinkOpen || {})[+det.getAttribute("data-think")] = true;
-  else if (det.hasAttribute("data-tool")) {
+  // Pin only while NOBODY has chosen.  This used to write `= true` on every paint, which overwrote the
+  // reader's own click: closing a finished tool block re-opened it, because the click's repaint ran the pin
+  // over the box that was still open and not at its end (the owner, 2026-12-10: "I can open/close a tool
+  // bubble while it's working, but once it's finished, I cannot").  While a turn streams the follow rule keeps
+  // the box at its end, so the pin never fired and the click looked fine; once the answer is done it fires on
+  // every paint.  A scroll is evidence someone is READING a block, never evidence they want it OPEN against
+  // their own click - so the explicit choice outranks it.
+  if (det.hasAttribute("data-think")) {
+    const i = +det.getAttribute("data-think");
+    const open = (m._thinkOpen = m._thinkOpen || {});
+    if (open[i] === undefined) open[i] = true;
+  } else if (det.hasAttribute("data-tool")) {
     const t = (m.tools || [])[+det.getAttribute("data-tool")];
-    if (t) t.open = true;
+    if (t && t.open === undefined) t.open = true;
   }
 }
 function syncError(el, m) {
