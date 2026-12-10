@@ -870,6 +870,33 @@ function openEditBox(el, m, mode) {
     think.appendChild(cb); think.appendChild(document.createTextNode(` ${tr("post.dropThinking", "Delete the model's thinking")}`));
     think._cb = cb;
   }
+  // PORT (fork, todo #edit-posts, case 63): a user post's attachments are part of what is being edited.  The
+  // fork could only list them as names, because its records kept names; here the bytes are in the attachment
+  // store, so a post read back from the record gets its picture and its file contents resolved and put back -
+  // an edited post can still be re-asked with what it had.
+  let edits = null, attachBox = null, attachBtn = null, fileIn = null;
+  if (m.role === "user") {
+    edits = [...(m.images || []).map((im) => ({kind: "image", name: im.name, url: im.url, thumb: im.thumb, att: im.att})),
+             ...(m.files || []).map((fl) => ({kind: "file", name: fl.name, text: fl.text, att: fl.att}))];
+    attachBox = node("div", "attachments");
+    fileIn = document.createElement("input");
+    fileIn.type = "file"; fileIn.multiple = true; fileIn.hidden = true;
+    fileIn.onchange = () => { addFiles(fileIn.files, edits, attachBox); fileIn.value = ""; };
+    attachBtn = node("button", "st-btn st-btn--icon msg-edit__attach", ""); attachBtn.type = "button";
+    attachBtn.title = tr("edit.attach", "Attach a file");
+    attachBtn.setAttribute("aria-label", tr("edit.attach", "Attach a file"));
+    attachBtn.innerHTML = icon("attach");
+    attachBtn.onclick = () => { if (fileIn.click) fileIn.click(); };
+    renderAttachments(edits, attachBox);
+    edits.forEach((a) => {
+      if (a.att == null || (a.url != null && a.kind !== "file") || a.text != null) return;
+      attStore.get(a.att).then((data) => {
+        if (data == null || !edits.includes(a)) return;      // cleared, or the box was closed meanwhile
+        if (a.kind === "file") a.text = data; else a.url = data;
+        renderAttachments(edits, attachBox);
+      });
+    });
+  }
   const bar = node("div", "msg-edit__bar");
   const save = node("button", "st-btn st-btn--secondary", tr("save", "Save")); save.type = "button";
   const cancel = node("button", "st-btn st-btn--secondary", tr("cancel", "Cancel")); cancel.type = "button";
@@ -886,8 +913,17 @@ function openEditBox(el, m, mode) {
   const apply = () => {
     const t = ta.value.trim();
     if (mode === "final") { if (!t && !head.trim()) return false; m.text = head + t; }
-    else { if (!t) return false; m.text = t; if (mode === "entire") m.tools = []; }
+    else {
+      if (!t && !(edits && edits.length)) return false;      // an attachment-only post is still a post (the fork's rule)
+      m.text = t; if (mode === "entire") m.tools = [];
+    }
     if (think && think._cb.checked) { m.reasoning = ""; m.thinkSecs = null; }
+    if (edits) {   // the post's attachments come back from the edited list; `att` rides along, so the kept
+                   // bytes stay reachable and a reloaded post does not lose its picture to an edit
+      const keep = (a, fields) => { const o = {name: a.name}; for (const f of fields) if (a[f] != null) o[f] = a[f]; return o; };
+      m.images = edits.filter((a) => a.kind === "image").map((a) => keep(a, ["url", "thumb", "att"]));
+      m.files = edits.filter((a) => a.kind === "file").map((a) => keep(a, ["text", "att"]));
+    }
     return true;
   };
   save.onclick = () => { if (!apply()) return; close(); saveChat(); };
@@ -905,6 +941,10 @@ function openEditBox(el, m, mode) {
   }
   bar.appendChild(cancel);
   form.appendChild(ta);
+  if (attachBox) {
+    form.appendChild(attachBox); form.appendChild(attachBtn);
+    if (fileIn) form.appendChild(fileIn);          // a detached input may not open a picker in every browser
+  }
   if (think) form.appendChild(think);
   form.appendChild(bar);
   el.appendChild(form);
@@ -3751,7 +3791,10 @@ function isTextFile(f) {
 // history.js (StrataHistory.makeThumb, #5998 review): it never rejects and nothing waits for it, so a picture the browser cannot draw keeps its original.
 const thumbDeps = {makeImage: () => new Image(), makeCanvas: () => document.createElement("canvas")};
 
-function addFiles(files) {
+// The one gate for attachments (case 130's paste path goes through it too).  The composer's list by default;
+// the edit box passes its own list and container, so "attach another file" works inside an edit as well.
+function addFiles(files, list = attachments, box = null) {
+  const paint = () => renderAttachments(list, box || $("attachments"));
   for (const f of files) {
     if (f.type.startsWith("image/")) {
       if (!health.images) { toast("warn", tr("file.picturesOff", "Pictures are off"), tr("file.picturesOffText", "This model can't read pictures. You can still attach text files.")); continue; }
@@ -3766,8 +3809,8 @@ function addFiles(files) {
         // at. keep() is synchronous (the key) and its write is not, which is why the viewer resolves rather
         // than assumes.
         entry.att = attStore.keep(url, {name: entry.name, mime: (url.match(/^data:([^;]+)/) || [])[1] || f.type});
-        attachments.push(entry);
-        renderAttachments();
+        list.push(entry);
+        paint();
         StrataHistory.makeThumb(url, thumbDeps).then((thumb) => { if (thumb) entry.thumb = thumb; });
       };
       r.readAsDataURL(f);
@@ -3782,8 +3825,8 @@ function addFiles(files) {
       if (text.includes("\u0000")) { toast("warn", tr("file.notText", "Not a text file"), tr("file.binaryText", "{name} looks like a binary file.", {name: f.name})); return; }
       const entry = {kind: "file", name: f.name, text};
       entry.att = attStore.keep(text, {name: f.name, mime: "text/plain"});      // todo #store-full-attachments
-      attachments.push(entry);
-      renderAttachments();
+      list.push(entry);
+      paint();
     };
     r.readAsText(f);
   }
@@ -3798,11 +3841,12 @@ function userText(m) {
   const files = (m.files || []).filter((f) => f.text != null);
   return [m.text, ...files.map(fileBlock)].filter((s) => s).join("\n\n");
 }
-function renderAttachments() {
-  const box = $("attachments");
-  box.hidden = !attachments.length;
+// The composer's list by default; the edit box (todo #edit-posts, case 63) passes its own list and container
+// so a post's attachments can be removed or added without touching what is waiting to be sent.
+function renderAttachments(list = attachments, box = $("attachments")) {
+  box.hidden = !list.length;
   box.innerHTML = "";
-  attachments.forEach((a, i) => {
+  list.forEach((a, i) => {
     const c = document.createElement("span");
     c.className = "chip";
     c.innerHTML = icon(a.kind === "file" ? "attach" : "image", "st-icon st-icon--sm");
@@ -3814,7 +3858,7 @@ function renderAttachments() {
     const x = document.createElement("button");
     x.type = "button"; x.className = "st-btn st-btn--icon"; x.setAttribute("aria-label", tr("file.remove", "Remove"));
     x.innerHTML = icon("trash");
-    x.onclick = () => { attachments.splice(i, 1); renderAttachments(); };
+    x.onclick = () => { list.splice(i, 1); renderAttachments(list, box); };
     c.appendChild(x);
     box.appendChild(c);
   });

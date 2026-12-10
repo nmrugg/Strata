@@ -1921,8 +1921,8 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
   //     count surviving Stop and accumulating across MCP rounds. Upstream's meta row says "Stopped".
   // (3 is ported: the inline box with Save / Submit / Cancel, the mode menu for a tool-call turn, the delete
   //     modal with "delete all below", the copy-what-the-model-saw button, and the discard prompt when you
-  //     switch chats with an edit open. Cases 56-62, 68, 123. Removing a post's ATTACHMENTS from the box
-  //     (63) is still out; the attachment viewer (64) is back, as case 130.)
+  //     switch chats with an edit open. Cases 56-62, 68, 123. Removing a post's ATTACHMENTS from the box (63)
+  //     is in as case 136, and the attachment viewer (64) as case 130 - both 2026-12-10.)
   // (4 is ported: the row's overflow menu - Rename / Duplicate / Export / Delete, in a popover appended to
   //     <body> because the list scrolls and would clip it - and whole conversations as files: Strata JSONL
   //     with a `strata` sidecar, llama.cpp's session format read back along the current branch with its
@@ -2490,7 +2490,8 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
   clickEd(umEl);
   assert.ok(!boxIn(umEl).children.some((c) => (c.className || "").includes("msg-edit__think")), "a user post has no thinking toggle");
   done.push("edit-posts option B: editing a thinking turn offers 'Delete the model's thinking' (keep by default; delete by default for 'Edit entire'); user posts have none");
-  // 63. RETIRED - see OPEN GAPS below: "editing a user post can remove its attachments" is a page feature not on this branch.
+  // 63. RESTORED as case 136 (2026-12-10, the owner asked for it "like the fork"): the edit box lists a post's
+  //     attachments as removable chips with an Attach button and Save writes the list back.
 
   // 64. RESTORED as case 130: "clicking an attachment opens a viewer" is back on the branch, driven by clicks
   //     on the real row rather than by reading app.js.  (63 - the edit box's own attachment chips - is still out.)
@@ -4755,6 +4756,71 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
     assert.strictEqual((pm2._thinkOpen || {})[0], true, "for the thinking block too");
     done.push("close-wins-over-pin: the scroll pin records a box being read, it no longer overwrites a block " +
               "the reader closed - which is what made finished tool and thinking blocks un-closable");
+  }
+
+  // 136. editing a post's attachments (the fork's case 63, which was still out when the owner asked for it
+  //      "like the fork" on 2026-12-10): the edit box lists the post's pictures and files as removable chips
+  //      with an Attach button, and Save writes the list back to the post.  The fork could only show a
+  //      reloaded post's attachments as names - it said so, and told the reader to attach them again.  With
+  //      the kept originals (case 131) the bytes come back out of the store, so an edited post can still be
+  //      re-asked with its picture.  That half is new; the chips and the write-back are the fork's.
+  {
+    const ed = run({}, {});
+    await wait();
+    const em = {id: "ed1", role: "user", text: "look at these", time: Date.now(),
+                images: [{name: "pic.png", url: "data:image/png;base64,AAA", att: "k1"}],
+                files: [{name: "note.txt", text: "the file", att: "k2"}]};
+    ed.s.messages.push(em);
+    const erow = ed.s.msgEl(em, 0); ed.s.el("chat").appendChild(erow);
+    const editAt = (row) => { const o = {closest: (s) => (s === "[data-msg-edit]" ? o : (s === ".st-msg" ? row : null))}; return o; };
+    ed.s.el("chat")._l["click"]({target: editAt(erow)});
+    const ebox = erow.children.find((c) => (c.className || "").includes("msg-edit"));
+    assert.ok(ebox, "the edit box opened");
+    const abox = ebox.children.find((c) => (c.className || "").includes("attachments"));
+    assert.ok(abox, "the box carries an attachment list");
+    assert.strictEqual(abox.children.length, 2, "both attachments are listed as chips");
+    assert.ok(ebox.children.some((c) => (c.className || "").includes("msg-edit__attach")), "with an Attach button");
+    abox.children[0].children.find((c) => (c.className || "").includes("st-btn")).onclick();   // remove the picture
+    assert.strictEqual(abox.children.length, 1, "removing a chip drops it");
+    ebox.querySelector(".msg-edit__bar").children[0].onclick();                                // Save
+    assert.strictEqual(em.images.length, 0, "Save wrote the removal back to the post");
+    assert.strictEqual(em.files.length, 1, "the file survives");
+    assert.strictEqual(em.files[0].name, "note.txt", "the surviving attachment is note.txt");
+    assert.strictEqual(em.files[0].att, "k2", "and its pointer into the kept bytes survives the edit");
+
+    // the half the fork could not do: a post read back from the record has names and pointers only, and the
+    // edit box resolves the bytes from the attachment store
+    const dbh = makeIdb({}, {});
+    const h1 = run({fetch: async (u) => (u === "health"
+      ? {ok: true, json: async () => ({status: "ok", model: "m", max_context: 4096, images: true, loaded: true})}
+      : {ok: true, json: async () => ({}), text: async () => ""})}, {}, {}, dbh);
+    await wait();
+    h1.s.addFiles([{name: "p.png", type: "image/png", size: 24, url: "data:image/png;base64,BBB"}]);
+    await wait();
+    const hm = {role: "user", text: "x", time: Date.now(), images: [{name: "p.png", att: h1.s.attachments[0].att}], files: []};
+    h1.s.messages.push(hm);
+    h1.s.saveChat();
+    await wait();
+    const hrec = Object.values(h1.records)[0];
+    const h2 = run({fetch: async (u) => (u === "health"
+      ? {ok: true, json: async () => ({status: "ok", model: "m", max_context: 4096, images: true, loaded: true})}
+      : {ok: true, json: async () => ({}), text: async () => ""})},
+      {"strata.history": "true", "strata.chatId": JSON.stringify(hrec.id)}, {[hrec.id]: hrec}, dbh);
+    await wait();
+    const hrow = h2.s.el("chat").children.find((c) => (c.className || "").includes("st-msg--user"));
+    h2.s.el("chat")._l["click"]({target: editAt(hrow)});
+    const hbox = hrow.children.find((c) => (c.className || "").includes("msg-edit"));
+    assert.ok(hbox.children.some((c) => (c.className || "").includes("attachments")), "the reloaded post still lists its picture");
+    await wait();                                                     // the store answers
+    hbox.querySelector(".msg-edit__bar").children[0].onclick();       // Save
+    // the page's own message - the record came back as a fresh copy, so hm itself is not what h2 edited
+    const hm2 = h2.s.messages.find((x) => x.role === "user");
+    assert.strictEqual(hm2.images[0].url, "data:image/png;base64,BBB",
+                       "and the edit box brought the ORIGINAL bytes back, so re-asking still sends the picture");
+    assert.ok(hm2.images[0].att, "and the pointer is still there for the next reload");
+    done.push("edit-attachments: the edit box lists a post's attachments as removable chips with an Attach " +
+              "button and Save writes the list back (the fork's case 63); a reloaded post's bytes are resolved " +
+              "from the kept originals, which the fork could not do");
   }
 
 

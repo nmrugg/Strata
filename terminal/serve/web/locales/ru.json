@@ -116,6 +116,7 @@
   "drawer.thinking": "Рассуждение",
   "drawer.title": "Настройки чата",
   "drawer.untilDone": "До конца",
+  "edit.attach": "Прикрепить файл",
   "export.nothing": "Пока нечего сохранять",
   "file.big": "Файл слишком большой",
   "file.bigText": "{name} больше 512 КБ.",

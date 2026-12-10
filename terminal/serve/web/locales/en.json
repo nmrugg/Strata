@@ -123,6 +123,7 @@
   "drawer.thinking": "Thinking",
   "drawer.title": "Chat settings",
   "drawer.untilDone": "Until done",
+  "edit.attach": "Attach a file",
   "export.nothing": "Nothing to save yet",
   "file.big": "File too large",
   "file.bigText": "{name} is over 512 KB.",

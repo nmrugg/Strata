@@ -501,6 +501,10 @@ a.st-header__brand:hover { color: var(--st-accent-text); text-decoration: none; 
 .msg-edit { width: 100%; display: flex; flex-direction: column; gap: var(--st-s-2); }
 .msg-edit__ta { width: 100%; min-height: 8em; resize: vertical; font: inherit; }
 .msg-edit__bar { display: flex; gap: var(--st-s-2); align-items: center; }
+/* the post's own attachments, editable (case 63): the same chips the composer uses, plus the paperclip that
+   adds another without leaving the box */
+.msg-edit .attachments { padding: 0; }
+.msg-edit__attach { height: 30px; width: 34px; align-self: flex-start; }
 .msg-edit__think { display: flex; align-items: center; gap: 6px; font: 500 var(--st-fs-sm) var(--st-font);
                    color: var(--st-ink); cursor: pointer; }
 .st-msg.editing > .st-bubble { display: none; }

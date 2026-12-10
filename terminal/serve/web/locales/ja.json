@@ -110,6 +110,7 @@
   "drawer.thinking": "思考",
   "drawer.title": "チャット設定",
   "drawer.untilDone": "最後まで",
+  "edit.attach": "ファイルを添付",
   "export.nothing": "保存するものがまだありません",
   "file.big": "ファイルが大きすぎます",
   "file.bigText": "{name} は 512 KB を超えています。",
