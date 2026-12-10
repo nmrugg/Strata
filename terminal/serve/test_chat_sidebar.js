@@ -4870,6 +4870,64 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
               "with its tool calls - all three built by the same turnMarkdown the export uses");
   }
 
+  // 139. a picture the model was shown stays in the conversation.  The record keeps a name and a pointer
+  //      (cleanMessages, upstream's #5998 rule) and the bytes live in strata-att (case 131) - so anything that
+  //      is about to be SENT has to follow that pointer.  It did not: apiMessages() kept images.filter(i =>
+  //      i.url) and userText() kept files.filter(f => f.text != null), and neither field exists on a message
+  //      read back from a record.  The chat still draws the preview, so nothing looks wrong while the model
+  //      quietly loses the thing it was looking at.  Found by the owner on 2026-12-10; the record shape is
+  //      correct, the send path was the bug.
+  {
+    const bodies = [];
+    const dbh = makeIdb({}, {});
+    const hf = async (u, opt) => {
+      if (u === "health") return {ok: true, json: async () => ({status: "ok", model: "m", family: "qwen4", max_context: 4096, images: true, loaded: true})};
+      if (String(u).startsWith("v1/chat/completions")) {
+        bodies.push(JSON.parse(opt.body));
+        return {ok: true, body: {getReader: () => ({read: async () => ({done: true, value: undefined})})}};
+      }
+      return {ok: true, json: async () => ({}), text: async () => ""};
+    };
+    const s1 = run({fetch: hf}, {}, {}, dbh);
+    await wait();
+    s1.s.addFiles([{name: "chart.png", type: "image/png", size: 24, url: "data:image/png;base64,SEE"},
+                   {name: "q.txt", type: "text/plain", size: 14, text: "revenue 4.1M, margin 12%"}]);
+    await wait();
+    s1.s.el("input").value = "what does this chart say?";
+    await s1.s.send();
+    await wait();
+    let sent = JSON.stringify(bodies[0].messages);
+    assert.ok(sent.includes("image_url") && sent.includes("SEE"), "at send time the picture is in the request");
+    assert.ok(sent.includes("revenue 4.1M"), "and so are the attached file's contents");
+
+    // reload: the record holds names and pointers only, and a follow-up is asked
+    const rec = Object.values(s1.records)[0];
+    assert.ok(!JSON.stringify(rec.messages[0].images).includes("SEE"), "the record itself carries no bytes");
+    const s2 = run({fetch: hf}, {"strata.history": "true", "strata.chatId": JSON.stringify(rec.id)}, {[rec.id]: rec}, dbh);
+    await wait();
+    s2.s.el("input").value = "now put it in a table";
+    await s2.s.send();
+    await wait();
+    sent = JSON.stringify(bodies[1].messages);
+    assert.ok(sent.includes("image_url") && sent.includes("SEE"),
+              "after a reload the model is still shown the picture it was shown before - the pointer is followed");
+    assert.ok(sent.includes("revenue 4.1M"), "and still given the file it was given");
+
+    // a pointer with nothing behind it (refused, evicted, imported) sends the text alone rather than failing
+    const orphan = run({fetch: hf}, {}, {}, makeIdb({}, {}));
+    await wait();
+    orphan.s.messages.push({role: "user", text: "the chart", time: Date.now(),
+                            images: [{name: "gone.png", att: "nope"}], files: [{name: "gone.txt", att: "nope2"}]});
+    orphan.s.el("input").value = "and now?";
+    await orphan.s.send();
+    await wait();
+    const osent = JSON.stringify(bodies[bodies.length - 1].messages);
+    assert.ok(osent.includes("the chart") && !osent.includes("image_url"),
+              "a missing blob sends the words, not a broken part and not a thrown turn");
+    done.push("send-follows-the-pointer: after a reload the model is still given the picture and the attached " +
+              "file it was given before; a pointer with nothing behind it sends the text alone");
+  }
+
 
   console.log(done.map((d) => "ok - " + d).join("\n"));
   // The scoreboard for the port: how many page functions the tests still reach for that the page does not

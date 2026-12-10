@@ -753,9 +753,13 @@ function exportChatMd(c) {
   downloadBlob(new Blob([chatMarkdown(c)], {type: "text/markdown"}),
     `${safeFileName(H.chatTitle(c, untitled()))}-${new Date().toISOString().slice(0, 16).replace(/[:T]/g, "-")}.md`);
 }
-function exportChatsJsonl(list, zip) {
+async function exportChatsJsonl(list, zip) {
   const chatsToWrite = list.length ? list : [];
   if (!chatsToWrite.length) { toast("info", tr("export.nothing", "Nothing to save yet")); return; }
+  // the JSONL line is OpenAI's shape, and an image part is only real if the bytes are in it: follow the
+  // pointers first, or an exported conversation comes back with its attachments gone (chatToJsonl, like
+  // apiMessages, keeps images that have a url)
+  for (const c of chatsToWrite) await hydrateAttachments(c.messages || []);
   if (!zip) {
     downloadBlob(new Blob([chatsToWrite.map(chatToJsonl).join("\n") + "\n"], {type: "application/x-jsonl"}),
       "strata-conversations.jsonl");
@@ -2910,6 +2914,7 @@ window.addEventListener("resize", closePopover);
 // page's ~4-chars/token estimate is fine for a gauge and should never be quoted back as a cost. Nothing
 // runs: no engine turn, no tool.
 async function runInspector() {
+  if (pendingAttachments(messages)) await hydrateAttachments(messages);   // measure what would really be sent
   const body = {model: health.model, messages: apiMessages(), stream: false,
                 reasoning_effort: thinkingForFamily(settings.thinking),
                 strata_mcp: settings.mcp !== false && mcpInfo.tools > 0};
@@ -3341,6 +3346,32 @@ $("chat").addEventListener("toggle", (e) => {
   m._thinkOpen[+d.getAttribute("data-think")] = d.open;
 }, true);
 
+// A message read back from a record carries a name and a pointer, not the bytes (cleanMessages, upstream's
+// #5998 rule; the bytes live in strata-att, todo #store-full-attachments).  Anything about to be SENT has to
+// follow that pointer, or the model quietly loses a picture it was shown a moment ago - and nothing looks
+// wrong, because the chat still draws the preview.  This was the bug the owner found on 2026-12-10: the
+// storage shape is right, the send path just never read it.
+// Hydrated onto the in-memory message, once, before the request is built, so apiMessages() can stay
+// synchronous; attStore.get keeps the bytes warm for the visit, so a later send costs nothing.  A pointer
+// with nothing behind it (refused at attach time, aged out by the cap, imported from another browser) is left
+// as it is: the words still go, no broken part, no thrown turn.
+const pendingAttachments = (list) => (list || []).some((m) =>
+  (m.images || []).some((i) => i.att != null && i.url == null) ||
+  (m.files || []).some((f) => f.att != null && f.text == null));
+
+// The await is only worth paying when something is actually missing: an unconditional one defers the start
+// of every turn by a tick, which the poll-on-send case (serve/test_chat_sidebar.js) is exactly about.
+async function hydrateAttachments(list = messages) {
+  const need = [];
+  for (const m of list) {
+    for (const im of (m.images || [])) if (im.att != null && im.url == null)
+      need.push(attStore.get(im.att).then((d) => { if (d != null) im.url = d; }));
+    for (const f of (m.files || [])) if (f.att != null && f.text == null)
+      need.push(attStore.get(f.att).then((d) => { if (d != null) f.text = d; }));
+  }
+  if (need.length) await Promise.all(need);
+}
+
 function apiMessages() {
   const out = [];
   // The chat's own system prompt, frozen when it started. The template merges a leading system message into
@@ -3546,6 +3577,8 @@ function finishFromThinking(m) {
 const TURN_QUIET_S = 60;
 
 async function generateReply(opts = {}) {
+  // the record holds pointers; the model needs the bytes (see hydrateAttachments)
+  if (pendingAttachments(messages)) await hydrateAttachments(messages);
   const finishing = !!opts.into;
   const m = opts.into || {role: "assistant", text: "", reasoning: "", time: Date.now()};
   if (finishing) { delete m.stopped; delete m.meta; m.fromThinking = true; }
