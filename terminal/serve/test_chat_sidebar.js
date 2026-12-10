@@ -402,7 +402,7 @@ function run(hooks, stored, seed, shared) {
     "runInspector, renderInspect, " +
     "answerMarkdown, markdown, " +
     "openEditBox, openDeletePostModal, confirmResend, openEditModeMenu, msgRow, " +
-    "chatToJsonl, parseChatsJsonl, parseLlamaJsonl, zipTexts, unzipEntries, crc32, cloneChat, exportChatMd, exportChatsJsonl, chatMarkdown, safeFileName, importChatText, " +
+    "chatToJsonl, parseChatsJsonl, parseLlamaJsonl, zipTexts, unzipEntries, crc32, cloneChat, exportChatMd, exportChatsJsonl, chatMarkdown, turnMarkdown, toolMarkdown, safeFileName, importChatText, " +
     "openChatPicker, closeSettingsModal, get settingsModal() { return settingsModal; }, chatAttCount, chatSize, " +
     "openPopover, closePopover, openDeletePostModal, " +
     "get modalEl() { return msgModal; }, get viewerEl() { return viewerEl; }, " +
@@ -4818,7 +4818,55 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
     assert.strictEqual(hm2.images[0].url, "data:image/png;base64,BBB",
                        "and the edit box brought the ORIGINAL bytes back, so re-asking still sends the picture");
     assert.ok(hm2.images[0].att, "and the pointer is still there for the next reload");
-    done.push("edit-attachments: the edit box lists a post's attachments as removable chips with an Attach " +
+  // 138. the copy button's three levels, and one builder for the clipboard and the file.  The fork had it
+  //      (plain = the answer, Shift = with the thinking, Ctrl/Cmd+Shift = the tool calls too) and it was
+  //      dropped at the merge; the owner asked for it back on 2026-12-10.  The point was never the keystrokes:
+  //      it is that a copied turn and a saved turn are built by the SAME function, in the order the screen
+  //      draws them - thought, what it said, the call it led to, the next thought - so the two cannot drift.
+  {
+    const cp = run({}, {});
+    await wait();
+    const cm2 = {role: "assistant", time: Date.now(),
+                 text: "before the callafter the call",
+                 reasoning: "first thoughtsecond thought",
+                 rts: [0, 15],
+                 tools: [{id: "t1", name: "fs / read", tool: "read", server: "fs", at: 15, rat: 13, tsec: 4.2,
+                          arguments: {path: "/x"}, result: "the result", ok: true, state: "done"}]};
+    cp.s.messages.push(cm2);
+    const md2 = (lv) => cp.s.turnMarkdown(cm2, lv);
+    assert.strictEqual(md2(0).trim(), "before the call\n\nafter the call", "level 0 is the answer alone, in order");
+    assert.ok(/Thought for 4.2 s/.test(md2(1)), "level 1 carries the round's thinking, with its duration");
+    assert.ok(!/<summary>Tool /.test(md2(1)), "and no tool calls");
+    assert.ok(/<summary>Tool fs \/ read<\/summary>/.test(md2(2)), "level 2 adds the call, labelled as the card labels it");
+    const order = ["first thought", "before the call", "<summary>Tool fs / read", "second thought", "after the call"]
+      .map((s) => md2(2).indexOf(s));
+    assert.ok(order.every((n) => n >= 0) && order.every((n, i) => i === 0 || n > order[i - 1]),
+              "in the order the screen draws it: thought, what it said, its call, next thought, the answer");
+    // the saved file is the SAME builder, in the same order - which is the whole point of sharing it
+    const file = cp.s.chatMarkdown({messages: [cm2]});
+    const ford = ["first thought", "before the call", "<summary>Tool fs / read", "second thought", "after the call"]
+      .map((s) => file.indexOf(s));
+    assert.ok(ford.every((n) => n >= 0) && ford.every((n, i) => i === 0 || n > ford[i - 1]),
+              "the export carries the same turn in the same order, not a second version of it");
+    // and the keystrokes reach it through the real click handler
+    const row2 = cp.s.msgEl(cm2, 0); cp.s.el("chat").appendChild(row2);
+    // the real button always holds an <svg><use>, and copyText ticks that icon - so the stand-in gives one
+    const copyAt = (row) => { const o = {closest: (s) => (s === "[data-msg-copy]" ? o : (s === ".st-msg" ? row : null)),
+                                         querySelector: () => ({setAttribute() {}, textContent: ""})}; return o; };
+    cp.s.el("chat")._l["click"]({target: copyAt(row2)});
+    cp.s.el("chat")._l["click"]({target: copyAt(row2), shiftKey: true});
+    cp.s.el("chat")._l["click"]({target: copyAt(row2), shiftKey: true, ctrlKey: true});
+    await wait();
+    assert.strictEqual(cp.copied.length, 3, "three copies");
+    assert.ok(!cp.copied[0].includes("first thought"), "plain: the answer");
+    assert.ok(cp.copied[1].includes("first thought") && !cp.copied[1].includes("the result"), "Shift: with the thinking");
+    assert.ok(cp.copied[2].includes("the result"), "Ctrl/Cmd+Shift: with the tool calls too");
+    done.push("copy-levels: plain / Shift / Ctrl+Shift copy the answer, the turn with its thinking, and the turn " +
+              "with its tool calls - all three built by the same turnMarkdown the export uses");
+  }
+
+
+  done.push("edit-attachments: the edit box lists a post's attachments as removable chips with an Attach " +
               "button and Save writes the list back (the fork's case 63); a reloaded post's bytes are resolved " +
               "from the kept originals, which the fork could not do");
   }

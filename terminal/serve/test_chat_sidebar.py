@@ -198,11 +198,14 @@ class ChatSidebar(unittest.TestCase):
 
 
     def test_the_copy_sizes_and_the_file_name(self):
-        """DROPPED FEATURES, RETIRED (owner's decision). The fork had one copy button in three sizes (plain =
-        the answer, Shift = with the thinking, Ctrl/Cmd+Shift = with the tool calls too), one builder shared by
-        the clipboard and the saved file so the two could not drift, and a saved file named for the conversation
-        rather than only for the day. Upstream's page has one copy button per answer (data-msg-copy, the
-        answer's own text) and an export that writes strata-chat-<day>.md. Both were on the dropped list.
+        """PARTLY RESTORED (2026-12-10). The fork had one copy button in three sizes (plain = the answer,
+        Shift = with the thinking, Ctrl/Cmd+Shift = with the tool calls too), one builder shared by the
+        clipboard and the saved file so the two could not drift, and a saved file named for the conversation
+        rather than only for the day. All three were on the dropped list at the merge; the owner asked for the
+        copy sizes back, and they are in - see test_the_saved_markdown_follows_the_screen and case 138 of
+        serve/test_chat_sidebar.js. The conversation-named file came with the import/export work (exportChatMd
+        uses safeFileName(chatTitle(c))); the composer's own Export button still writes the day-only
+        strata-chat-<day>.md, which is what the assertions below pin.
 
         Not silently: the export's SHAPE is load-bearing for the import half, which is covered - history.js
         parseChatMarkdown reads the "## You" / "## <model>" headings back into chats, and
@@ -220,13 +223,22 @@ class ChatSidebar(unittest.TestCase):
 
 
     def test_the_saved_markdown_follows_the_screen(self):
-        """RETIRED with the fork's export (see test_the_copy_sizes_and_the_file_name): the export walked the
-        same parts the bubble drew, so a saved multi-round turn kept which thought led to which call. That
-        needed the fork's bubble layer, which is not ported; upstream's export writes three piles per turn.
-        Where the ordering invariant lives now: answerHtml() interleaves thinking, text and calls, pinned by
-        ThinkingPerRound in this file and by cases 33/34 of serve/test_chat_sidebar.js.
+        """RESTORED 2026-12-10 - and the reasoning that retired it was wrong.
+
+        This was dropped because a saved multi-round turn could only keep "which thought led to which call" by
+        walking the fork's bubble parts, and the bubble layer is not ported. It turns out the ordering does not
+        need the layer: answerHtml interleaves thinking, text and calls from thinkRuns / roundCuts / t.at, and
+        turnMarkdown now walks those SAME primitives, so the screen, the clipboard and the file agree without
+        any part objects. The owner asked for the fork's three copy levels back; one shared builder is what
+        stops them drifting into two versions of a turn.
+
+        Coverage: serve/test_chat_sidebar.js case 138 asserts the order (thought, what it said, its call, next
+        thought, the answer) at all three copy levels and for chatMarkdown, and fails if the interleave or the
+        levels are removed. ThinkingPerRound still pins the on-screen ordering.
         """
-        self.assertNotIn("function turnMarkdown", self.js)
+        self.assertIn("function turnMarkdown(m, level = 2)", self.js)
+        self.assertIn("function toolMarkdown(t)", self.js)
+        self.assertIn("${turnMarkdown(m, 2)}", self.js)       # the export calls the shared builder
         self.assertIn("function answerHtml(m)", self.js)
 
     def test_a_turn_keeps_its_own_conversation_while_you_read_another(self):

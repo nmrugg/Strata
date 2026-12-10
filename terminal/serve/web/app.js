@@ -703,12 +703,50 @@ function downloadBlob(blob, name) {
 }
 // one conversation as Markdown - the same builder and file name the composer's export button uses, so the
 // screen, the button and the row menu cannot drift into three different files
+// One turn as markdown, in the order the screen draws it: the thought that led to a call, what the model said
+// before it, the call, the next thought, the answer.  PORT of the fork's turnMarkdown / toolMarkdown - retired
+// at the merge, restored 2026-12-10 at the owner's request - but built on this branch's round primitives
+// (thinkRuns / roundCuts / t.at) instead of the fork's part objects, because those ARE the ordering answerHtml
+// uses.  The clipboard and the saved file call this one function, so a copy and an export cannot drift into two
+// different versions of the same turn.
+function toolMarkdown(t) {
+  return `<details><summary>Tool ${t.server ? `${t.server} / ` : ""}${t.tool || t.name}${t.ok ? "" : " (error)"}</summary>\n\n` +
+    `\`\`\`json\n${JSON.stringify(t.arguments || {}, null, 2)}\n\`\`\`\n\n\`\`\`\n${t.result || ""}\n\`\`\`\n\n</details>\n\n`;
+}
+function turnMarkdown(m, level = 2) {
+  const out = [];
+  const run = (r) => {
+    if (!r || level < 1) return;
+    const t = (m.reasoning || "").slice(r.from, r.to).trim();
+    if (!t) return;
+    const at = r.secs != null ? tr("think.for", "Thought for {s} s", {s: fmt(r.secs, 1)}) : tr("think.done", "Thoughts");
+    out.push(`<details><summary>${at}</summary>\n\n${t}\n\n</details>\n\n`);
+  };
+  const tools = m.tools || [];
+  let tail = m.text || "";
+  if (!tools.length) run(thinkRuns(m)[0]);
+  else {
+    const runs = thinkRuns(m), cutFirst = new Map(roundCuts(m).map((c, i) => [c.first, i]));
+    let pos = 0, ri = 0;
+    const flushTo = (upto) => { while (ri <= upto && ri < runs.length) run(runs[ri++]); };
+    tools.forEach((t, k) => {
+      if (cutFirst.has(k)) flushTo(cutFirst.get(k));
+      const at = Math.min(Math.max(t.at || 0, pos), (m.text || "").length);
+      if (at > pos) out.push(`${(m.text || "").slice(pos, at).trim()}\n\n`);
+      pos = at;
+      if (level >= 2 && t.result != null) out.push(toolMarkdown(t));   // a call that never ran is not in the record
+    });
+    flushTo(runs.length);
+    tail = (m.text || "").slice(pos);
+  }
+  if (tail.trim()) out.push(`${tail.trim()}\n\n`);
+  if (m.error && level >= 1) out.push(`> ${m.error}\n\n`);      // an error is part of the turn, not a footnote
+  return out.join("");
+}
+// the saved file: the same builder as the clipboard, so the two cannot disagree about what a turn was
 function chatMarkdown(c) {
-  const tools = (m) => (m.tools || []).filter((t) => t.result != null).map((t) =>
-    `<details><summary>Tool ${t.server ? `${t.server} / ` : ""}${t.tool || t.name}${t.ok ? "" : " (error)"}</summary>\n\n` +
-    `\`\`\`json\n${JSON.stringify(t.arguments || {}, null, 2)}\n\`\`\`\n\n\`\`\`\n${t.result}\n\`\`\`\n\n</details>\n\n`).join("");
   return c.messages.map((m) => m.role === "user" ? `## You\n\n${m.text}\n`
-    : `## ${health.model}\n\n${m.reasoning ? `<details><summary>Thinking</summary>\n\n${m.reasoning}\n\n</details>\n\n` : ""}${tools(m)}${m.text || m.error || ""}\n`).join("\n");
+    : `## ${health.model}\n\n${turnMarkdown(m, 2)}`).join("\n");
 }
 function exportChatMd(c) {
   if (!(c.messages || []).length) { toast("info", tr("export.nothing", "Nothing to save yet")); return; }
@@ -3263,7 +3301,13 @@ $("chat").addEventListener("click", (e) => {
         ? tr("post.copiedMinePics", "Copied your message; its {p} cannot go in text",
              {p: nimg > 1 ? tr("post.picsWord", "{n} pictures", {n: nimg}) : tr("post.picWord", "picture")})
         : tr("post.copiedMine", "Copied your message"), "", 1800);
-    } else copyText(m.text || "", mc);
+    } else {
+      // the fork's three levels on one button (retired at the merge, restored 2026-12-10): plain = the answer,
+      // Shift = with the thinking, Ctrl/Cmd+Shift = with the tool calls as well.  Same builder as the saved
+      // file, so what you paste elsewhere and what you keep on disk are the same turn.
+      const level = (e.ctrlKey || e.metaKey) && e.shiftKey ? 2 : (e.shiftKey ? 1 : 0);
+      copyText(level ? turnMarkdown(m, level) : (m.text || ""), mc);
+    }
     return;
   }
   const mf = e.target.closest("[data-msg-finish]");
