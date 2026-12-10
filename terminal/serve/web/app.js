@@ -2714,6 +2714,47 @@ function readerHasSelection(el) {
   const sel = window.getSelection();
   return !!(sel && !sel.isCollapsed && sel.anchorNode && el.contains(sel.anchorNode));
 }
+// A deferred repaint must always have a wake-up.  updateAssistant skips a frame on purpose - the reader has
+// text selected inside the bubble, or the row it paints into has been replaced under the turn - and until now
+// the only thing that ever scheduled another frame was the next chunk.  When the skip lands on a turn's LAST
+// chunk, no further chunk ever arrives: the answer is finished, the row is stale, and nothing repaints it
+// until the reader switches chats.  A tool round is exactly that shape - a long gap in the chunk stream, with
+// the interesting change (the result) at the end of it.  The owner's report on 2026-12-10 named it: "it's
+// freezing on tool calls, something is not triggering it to continue updating properly (it's trying to
+// minimize updates to prevent bad ui behavior)".  That second half is right; what was missing is the retry.
+const DEFER_RETRY_MS = 400, DEFER_TRIES = 20;   // bounded: a selection held for minutes must not spin the timer
+// Keyed by MESSAGE, not by turn: the deferral that matters most is the one on a turn's last chunk, and by then
+// the turn is gone from `turns`.  (Found the hard way - a first version that hung the retry off the turn object
+// passed every case except the one it was written for.)
+const deferredPaints = new Map();               // message -> {chat, tries, timer}
+function deferPaint(msg, chat) {
+  let d = deferredPaints.get(msg);
+  if (!d) { d = {chat, tries: 0, timer: 0}; deferredPaints.set(msg, d); }
+  if (!d.timer) d.timer = setTimeout(() => { d.timer = 0; flushDeferredPaints(); }, DEFER_RETRY_MS);
+}
+function clearDeferredPaint(msg) {
+  const d = deferredPaints.get(msg);
+  if (d && d.timer) clearTimeout(d.timer);
+  deferredPaints.delete(msg);
+}
+function flushDeferredPaints() {
+  for (const [msg, d] of [...deferredPaints]) {
+    const el = rowOf(msg, d.chat);
+    if (!el) {
+      // the row this message owns is gone (a renderChat replaced it): rebuild and try again, rather than
+      // dropping frames into the void the way `if (el)` used to
+      if (d.chat && d.chat.id === chatId && ++d.tries < DEFER_TRIES) { renderChat(); deferPaint(msg, d.chat); }
+      else clearDeferredPaint(msg);
+      continue;
+    }
+    if (updateAssistant(el, msg, !!(busy && busy.msg === msg))) clearDeferredPaint(msg);
+    else if (++d.tries < DEFER_TRIES) deferPaint(msg, d.chat);
+    else clearDeferredPaint(msg);                          // give up rather than retry forever; a chat switch repaints
+  }
+}
+// the two events that end a deferral, plus the bounded timer above
+document.addEventListener("selectionchange", () => flushDeferredPaints());
+document.addEventListener("visibilitychange", () => { if (!document.hidden) flushDeferredPaints(); });
 // TRIED AND REVERTED (2026-12-10): holding the rebuild between mousedown and mouseup, so a click that starts
 // while an answer is writing still lands.  It did fix the click - and it froze the page.  The flag can be left
 // set (a press that ends in a drag, or any release the page never sees), and a set flag means that one bubble
@@ -3063,6 +3104,7 @@ function noteLive() {
   else { m._gen += g; m._roundGen = g; }                                       // new round: generated reset
 }
 function updateAssistant(el, m, streaming) {
+  let painted = true;                       // false if a guard skipped the rebuild: the caller must retry
   const bubble = el.querySelector(".st-bubble");
   // the row is marked while its turn streams, so a rebuild cannot hide the reader's selection or the live
   // figures; and (once the fork's inline editing is back) its Edit button is hidden by CSS while streaming.
@@ -3082,9 +3124,10 @@ function updateAssistant(el, m, streaming) {
   } else if (readerHasSelection(bubble)) {
     // Skip the rebuild while the reader has text selected inside the bubble: assigning innerHTML destroys
     // the selection, so nothing could be highlighted or copied out of an answer that was still writing.
-    // The next frame after they let go paints it. (PORT from the fork, item copy-while-streaming.)
-    // Note the difference from the reverted click latch below: this one re-reads live browser state on every
-    // frame, so it can never get stuck - if the selection is gone, the frame paints.
+    // (PORT from the fork, item copy-while-streaming.)  Unlike the reverted click latch, this one re-reads
+    // live browser state every frame and can never get stuck - but it does have to be RE-ARMED, which is what
+    // deferTurn/flushDeferredTurns below are for: "the next frame paints it" was only true while chunks came.
+    painted = false;
   } else {
     // PORT (fork, item code-block-scroll): upstream replaces the whole bubble's HTML every frame, which throws
     // away every code block's scroll position - the owner's report from 2026-11-22. A wide block could not be
@@ -3146,6 +3189,7 @@ function updateAssistant(el, m, streaming) {
   el.querySelector("[data-msg-copy]").hidden = streaming || !m.text;
   const finish = el.querySelector("[data-msg-finish]");
   if (finish) finish.hidden = streaming || !canFinishFromThinking(m);
+  return painted;
 }
 // A message waiting behind its chat's turn, drawn in the chat where the reader would expect it - with Cancel
 // (the text goes back to the box) and, for a post that came back from the record, Send.
@@ -3646,7 +3690,15 @@ async function generateReply(opts = {}) {
   // answer ends, so a server that goes away mid-turn leaves a chat that can be resumed instead of one that
   // never asked. One write per milestone (the first token, each tool result), not one per chunk.
   const milestone = (force) => { if (force || !m._milestone) { m._milestone = true; saveChat(turn.chat, false); } };
-  const paint = () => { frame = 0; const el = rowOf(m, turn.chat); if (el) { updateAssistant(el, m, true); scrollDown(); } };
+  // Every frame has to account for the ones that were skipped: a deferral with no retry is how a finished
+  // answer ends up with a stale row (see flushDeferredTurns)
+  const paint = () => {
+    frame = 0;
+    const el = rowOf(m, turn.chat);
+    if (!el) { deferPaint(m, turn.chat); return; }
+    if (updateAssistant(el, m, true)) clearDeferredPaint(m); else deferPaint(m, turn.chat);
+    scrollDown();
+  };
   try {
     const r = await fetch("v1/chat/completions", {method: "POST", headers: headers(true), body: JSON.stringify(body),
                                                    signal: controller.signal});
@@ -3763,7 +3815,9 @@ async function generateReply(opts = {}) {
   paintLive();
   if (frame) cancelAnimationFrame(frame);
   const fin = rowOf(m, turn.chat);
-  if (fin) updateAssistant(fin, m, false);
+  // the turn's last chance at a frame: if this one is deferred it MUST be re-armed, because nothing else is
+  // ever going to schedule it
+  if (fin) { if (!updateAssistant(fin, m, false)) deferPaint(m, turn.chat); } else deferPaint(m, turn.chat);
   // PORT (fork, todo #chat-state-marker): a reply that landed in a conversation you are NOT looking at is
   // worth a mark, and it rides on the record so a reload still knows. Set before setBusy(), which is what
   // redraws the list.

@@ -4928,6 +4928,60 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
               "file it was given before; a pointer with nothing behind it sends the text alone");
   }
 
+  // 141. a deferred repaint must always have a wake-up.  The owner, 2026-12-10: "it's freezing on tool calls,
+  //      something is not triggering it to continue updating properly (it's trying to minimize updates to
+  //      prevent bad ui behavior)" - and that guess is exactly right.  updateAssistant skips a rebuild on
+  //      purpose while the reader has text selected in the bubble, and rowOf does nothing when the row has been
+  //      replaced under the turn.  But the ONLY thing that schedules the next paint is the next chunk.  When the
+  //      skip lands on a turn's last chunk - and a tool round is a long gap in the chunk stream - no further
+  //      chunk ever arrives: the answer is finished, the row is stale, and nothing repaints it until the reader
+  //      switches chats.  Waiting minutes does nothing, because nothing is waiting to happen.
+  {
+    closeChannels();          // stale channels from earlier cases can make this page adopt a record mid-turn
+    const q = [];
+    let step = null;
+    const read = () => new Promise((res) => { step = () => res(q.length ? {done: false, value: new TextEncoder().encode(q.shift())}
+                                                                      : {done: true, value: undefined}); });
+    const df = run({fetch: async (u) => {
+      if (u === "health") return {ok: true, json: async () => ({status: "ok", model: "m", max_context: 4096, images: false, loaded: true})};
+      if (String(u).startsWith("v1/chat/completions")) return {ok: true, body: {getReader: () => ({read})}};
+      return {ok: true, json: async () => ({}), text: async () => ""};
+    }}, {});
+    await wait(); await wait();                   // the boot's store read must land first: a turn started before it
+                                                  // is bound to chatId "" and its row can never be found
+    df.s.el("input").value = "go";
+    const f = (o) => "data: " + JSON.stringify(o) + "\n\n";
+    q.push(f({choices: [{delta: {content: "the finished answer, all of it"}}]}));
+    const turn1 = df.s.send();
+    await wait();
+    step();                                       // the first content chunk arrives
+    await wait();
+    const drow = df.s.el("chat").children.find((c) => (c.className || "").includes("st-msg--assistant"));
+    const dbub = drow.querySelector(".st-bubble");
+    df.flush();
+    assert.ok(dbub.innerHTML.includes("the finished answer"), "with no selection, the frame paints: " + dbub.innerHTML.slice(0, 80));
+    // the reader selects text in the bubble; more text arrives; then the stream ends.  No chunk will ever arrive again.
+    df.win.getSelection = () => ({isCollapsed: false, anchorNode: dbub});
+    q.push(f({choices: [{delta: {content: " and the tail that arrived after"}}]}));
+    await wait();
+    step();                                       // the tail arrives...
+    await wait();
+    step();                                       // ...and the stream ends.  Note: no flush() here - the only
+    await turn1;                                  // paint left is the turn's own final one, which is deferred
+    assert.ok(!dbub.innerHTML.includes("the tail that arrived after"),
+              "the deferral is real - the new text is in the message and not on the screen");
+    assert.ok((df.s.messages.find((m) => m.role === "assistant").text || "").includes("the tail that arrived after"),
+              "the answer itself is complete: only the row is stale");
+    // the wake-up: the reader lets go of the selection
+    df.win.getSelection = () => ({isCollapsed: true});
+    df.fireDoc("selectionchange", {});
+    await wait();
+    assert.ok(dbub.innerHTML.includes("the tail that arrived after"),
+              "letting go of the selection repaints it - no reload, no chat switch");
+    done.push("defer-wakeup: a skipped frame (selection held, or the row replaced) is retried on selectionchange, " +
+              "on the tab coming back, and on a bounded timer - a turn can no longer end with its row stale");
+  }
+
 
   console.log(done.map((d) => "ok - " + d).join("\n"));
   // The scoreboard for the port: how many page functions the tests still reach for that the page does not

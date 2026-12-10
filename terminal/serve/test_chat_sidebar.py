@@ -246,9 +246,15 @@ class ChatSidebar(unittest.TestCase):
         # is that send() captured one element and renderChat() destroys them all (LESSONS.md, render-path trap 1).
         # The turn now belongs to a chat, and the row is looked up each frame.
         self.assertIn("function rowOf(m, c = chat)", self.js)
-        # PORTED TO UPSTREAM: the fork's startTurn is generateReply there, and its paint is an arrow that
-        # resolves the row each frame.
-        self.assertIn("const el = rowOf(m, turn.chat); if (el)", self.body("generateReply"))
+        # PORTED TO UPSTREAM: the fork's startTurn is generateReply there, and its paint resolves the row each
+        # frame.  It no longer says `if (el)` and drops the frame silently: a paint that finds no row, or that
+        # skips its rebuild because the reader has text selected, is re-armed (deferPaint /
+        # flushDeferredPaints) - a deferred frame with no wake-up is how a finished answer kept a stale row
+        # while the tool round looked hung (case 141, 2026-12-10).
+        self.assertIn("const el = rowOf(m, turn.chat);", self.body("generateReply"))
+        self.assertIn("deferPaint(m, turn.chat);", self.body("generateReply"))
+        self.assertIn("function flushDeferredPaints()", self.js)
+        self.assertIn('document.addEventListener("selectionchange"', self.js)
         # the turn records which conversation it belongs to - and with the queue it can belong to one that is
         # not on screen at all
         self.assertIn("chatId, chat};", self.js)
