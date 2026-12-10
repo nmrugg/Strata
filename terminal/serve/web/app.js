@@ -2615,6 +2615,19 @@ function readerHasSelection(el) {
   const sel = window.getSelection();
   return !!(sel && !sel.isCollapsed && sel.anchorNode && el.contains(sel.anchorNode));
 }
+// The bubble is one innerHTML write per frame, so every element inside it is thrown away and rebuilt.  A click
+// needs its press and its release on the SAME element: a frame in between means the release lands on a node
+// that no longer exists, the browser fires no click, and the reader's click is simply lost - the owner's
+// report on 2026-12-10, "while it's writing, I can't click on things".  Hold the rebuild between mousedown and
+// mouseup, the same way the selection guard holds it: the frame is deferred, never dropped.  This is not the
+// fork's bubble layer coming back - it is one guard on the write that is already happening.
+let pressedBubble = null;
+document.addEventListener("mousedown", (e) => {
+  const b = e.target && e.target.closest ? e.target.closest(".st-bubble") : null;
+  if (b) pressedBubble = b;
+});
+document.addEventListener("mouseup", () => { pressedBubble = null; });
+window.addEventListener("blur", () => { pressedBubble = null; });   // a release the page never saw
 // PORT (fork, todo #chat-row-state-marks): the marks follow the engine's phase, which arrives on the poll.
 // Repainting the list every second would be wasted work - rows are reused, so nothing restarts - so repaint
 // only when something a mark shows has actually changed.
@@ -2962,10 +2975,11 @@ function updateAssistant(el, m, streaming) {
     // something when it was not - and on a model that thinks for a while, that read as a stalled answer.
     // The bubble stays empty until there is real text; the thinking block above it is the honest signal.
     bubble.innerHTML = "";
-  } else if (readerHasSelection(bubble)) {
+  } else if (readerHasSelection(bubble) || pressedBubble === bubble) {
     // Skip the rebuild while the reader has text selected inside the bubble: assigning innerHTML destroys
     // the selection, so nothing could be highlighted or copied out of an answer that was still writing.
     // The next frame after they let go paints it. (PORT from the fork, item copy-while-streaming.)
+    // And skip it while they are mid-click - pressedBubble is that guard, two functions below.
   } else {
     // PORT (fork, item code-block-scroll): upstream replaces the whole bubble's HTML every frame, which throws
     // away every code block's scroll position - the owner's report from 2026-11-22. A wide block could not be
@@ -3671,7 +3685,9 @@ $("new-btn").onclick = () => {
 $("chats-export").onclick = () => openChatPicker({
   verb: tr("picker.export", "Export"), list: chats,
   toggles: [{id: "jsonl", label: tr("picker.asJsonl", "JSONL (OpenAI messages, with the Strata sidecar)"), def: true},
-            {id: "zip", label: tr("picker.asZip", "Zip (one file per conversation)"), def: false}],
+            // zipped by default (the owner, 2026-12-10): one file per conversation is what a folder of chats
+            // looks like on disk, and unpacking one .jsonl by hand to read it is work nobody wants.
+            {id: "zip", label: tr("picker.asZip", "Zip (one file per conversation)"), def: true}],
   onRun: (sel, tog) => {
     if (!sel.length) { toast("info", tr("export.nothing", "Nothing to save yet")); return; }
     if (tog.get("jsonl")) exportChatsJsonl(sel, tog.get("zip"));

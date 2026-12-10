@@ -4635,6 +4635,41 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
               "reported once and loses nothing else");
   }
 
+  // 132. clicking inside a bubble that is still writing (the owner, 2026-12-10: "while it's writing, I can't
+  //      click on things, it's like it's recreating the entire thing on every frame").  It is recreating it -
+  //      upstream's render path writes the bubble as one innerHTML string per frame - and a click needs its
+  //      press and its release on the SAME element.  A frame between them means the release lands on a node
+  //      that does not exist, the browser fires no click, and the reader's click is simply gone.  The frame
+  //      is deferred between mousedown and mouseup, exactly like the selection guard already defers it.
+  {
+    const cg = run({}, {});
+    await wait();
+    const cm = {role: "assistant", text: "the first thing", reasoning: "", time: Date.now()};
+    cg.s.messages.push(cm);
+    const crow = cg.s.msgEl(cm, 0); cg.s.el("chat").appendChild(crow);
+    const bubble = crow.querySelector(".st-bubble");
+    const paint = () => { cm.text = cm.text + " and more"; cg.s.updateAssistant(crow, cm, true); return bubble.innerHTML; };
+    const before = bubble.innerHTML;
+    assert.ok(before.includes("the first thing"), "the bubble holds what the model wrote so far");
+    paint();
+    assert.ok(bubble.innerHTML.includes("and more"), "a frame does rebuild it - that is the whole problem");
+    const held = bubble.innerHTML;
+    cg.fireDoc("mousedown", {target: {closest: (sel) => (sel === ".st-bubble" ? bubble : null)}});
+    paint();
+    assert.strictEqual(bubble.innerHTML, held, "no rebuild between the press and the release, so the click can land");
+    cg.fireDoc("mouseup", {});
+    paint();
+    assert.ok(bubble.innerHTML !== held && bubble.innerHTML.includes("and more and more"),
+              "the deferred frame paints as soon as the click is over - nothing is lost, only late");
+    // a press somewhere else does not hold the bubble
+    cg.fireDoc("mousedown", {target: {closest: () => null}});
+    const now = bubble.innerHTML;
+    paint();
+    assert.notStrictEqual(bubble.innerHTML, now, "pressing outside a bubble defers nothing");
+    done.push("click-while-writing: the bubble's rebuild is held between mousedown and mouseup, so a click " +
+              "lands on an element that is still there; the frame is deferred, not dropped");
+  }
+
 
   console.log(done.map((d) => "ok - " + d).join("\n"));
   // The scoreboard for the port: how many page functions the tests still reach for that the page does not
