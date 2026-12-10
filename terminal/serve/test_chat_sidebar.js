@@ -4818,6 +4818,11 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
     assert.strictEqual(hm2.images[0].url, "data:image/png;base64,BBB",
                        "and the edit box brought the ORIGINAL bytes back, so re-asking still sends the picture");
     assert.ok(hm2.images[0].att, "and the pointer is still there for the next reload");
+    done.push("edit-attachments: the edit box lists a post's attachments as removable chips with an Attach " +
+              "button and Save writes the list back (the fork's case 63); a reloaded post's bytes are resolved " +
+              "from the kept originals, which the fork could not do");
+  }
+
   // 138. the copy button's three levels, and one builder for the clipboard and the file.  The fork had it
   //      (plain = the answer, Shift = with the thinking, Ctrl/Cmd+Shift = the tool calls too) and it was
   //      dropped at the merge; the owner asked for it back on 2026-12-10.  The point was never the keystrokes:
@@ -4863,12 +4868,6 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
     assert.ok(cp.copied[2].includes("the result"), "Ctrl/Cmd+Shift: with the tool calls too");
     done.push("copy-levels: plain / Shift / Ctrl+Shift copy the answer, the turn with its thinking, and the turn " +
               "with its tool calls - all three built by the same turnMarkdown the export uses");
-  }
-
-
-  done.push("edit-attachments: the edit box lists a post's attachments as removable chips with an Attach " +
-              "button and Save writes the list back (the fork's case 63); a reloaded post's bytes are resolved " +
-              "from the kept originals, which the fork could not do");
   }
 
 
