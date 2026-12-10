@@ -2536,6 +2536,23 @@ function thinkRuns(m) {
 // A thinking block for one round, in the answer's own markup so it sits where the reasoning happened instead
 // of in one lump above the work. Open state is read from the message, not the element: the bubble is rebuilt
 // every frame, and a reader who opened a block by hand must not have that choice thrown away by the next token.
+// The thinking body follows the same markdown setting as the answer, and the fork's rule about when: markdown
+// once the run has settled, plain while it is still being written - re-markdownifying a half-written fence on
+// every frame jitters and costs (the fork's renderThinkBody: "markdown once settled; plain while it streams").
+// The collapsed preview line stays one escaped line either way.
+// A WeakMap, not a field on the message: cleanMessages spreads the message into the record, and a cache of
+// rendered HTML must never ride along.  A settled run's text cannot change, so keying it by offsets is safe.
+const thinkCache = new WeakMap();
+function thinkBody(m, r, liveRun) {
+  const text = (m.reasoning || "").slice(r.from, r.to);
+  const md = msgMd(m) && !liveRun;
+  const byMsg = thinkCache.get(m) || (thinkCache.set(m, {}), thinkCache.get(m));
+  const key = r.from + ":" + r.to + (md ? "|md" : "|plain");
+  if (!byMsg[key]) byMsg[key] = `<div class="st-collapse__body thinking${md ? " thinking--md" : ""}">` +
+    (md ? answerMarkdown(m, text) : `<p class="md-plain">${esc(text)}</p>`) + `</div>`;
+  return byMsg[key];
+}
+
 function thinkHtml(m, r) {
   if (!r || r.to <= r.from) return "";
   const text = (m.reasoning || "").slice(r.from, r.to);
@@ -2551,7 +2568,7 @@ function thinkHtml(m, r) {
     `${icon("thinking", "st-icon st-icon--sm")}<span class="think-title">${esc(title)}</span>` +
     `<span class="think-preview muted">${esc(thinkPreview(text))}</span>` +
     `${icon("chevron", "st-icon st-icon--sm st-chev")}</summary>` +
-    `<div class="st-collapse__body thinking">${esc(text)}</div></details>`;
+    thinkBody(m, r, liveRun) + "</details>";
 }
 
 function answerHtml(m) {

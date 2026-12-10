@@ -967,7 +967,7 @@ class ThinkingPerRound(unittest.TestCase):
         if not shutil.which("node"):
             self.skipTest("node is not installed")
         fns = []
-        for name in ("roundCuts", "thinkRuns", "thinkHtml", "answerHtml"):
+        for name in ("roundCuts", "thinkRuns", "thinkBody", "thinkHtml", "answerHtml"):
             m = re.search(rf"^function {name}\(.*?\n}}", self.app, re.S | re.M)
             self.assertTrue(m, f"{name} is not in app.js")
             fns.append(m.group(0))
@@ -980,7 +980,13 @@ class ThinkingPerRound(unittest.TestCase):
               f"let settings = {{show: {json.dumps(show)}}}; let busy = null;\n"
               "function toolHtml(t, k) { return `[[CALL ${k}]]`; }\n"
               "function toolImages(t) { return \"\"; }\n"
-              "function answerMarkdown(t) { return t ? `[${t}]` : \"\"; }\n"
+              # thinkBody's own collaborators: the message's markdown switch, the per-message render cache
+              # (a WeakMap in the page, so it can never ride into a saved record), and the answer's markdown
+              # path - stubbed here as escape-then-wrap, which is the rule that keeps a typed tag out of the
+              # thought, and what test_the_thinking_text_is_escaped is really about.
+              "const msgMd = (m) => m.md !== false;\n"
+              "const thinkCache = new WeakMap();\n"
+              "function answerMarkdown(m, t) { return t ? `[${esc(t)}]` : \"\"; }\n"
               + "\n".join(fns) + "\n"
               + f"process.stdout.write(answerHtml({json.dumps(message)}));\n")
         with tempfile.TemporaryDirectory() as tmp:

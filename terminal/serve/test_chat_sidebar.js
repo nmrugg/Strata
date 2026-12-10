@@ -857,7 +857,9 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
   th.s.setSettings({show: "always"});
   done1 = thinkMsg({role: "assistant", text: "the answer", reasoning: "why it answered", time: Date.now()});
   assert.ok(thinkIsOpen(done1), "always: it is open, answer already written");
-  assert.ok(bubbleHtml(done1).includes('<div class="st-collapse__body thinking">why it answered</div>'),
+  // the body's exact markup is now markdown (case 133), so this pins the behaviour the shape stood for: the
+  // reasoning text is in the body, whichever way it was rendered
+  assert.ok(/<div class="st-collapse__body thinking[^"]*">[\s\S]*?why it answered/.test(bubbleHtml(done1)),
             "and its text is filled in");
   const live = {role: "assistant", text: "", reasoning: "still going", time: Date.now(), rts: [0]};
   const liveEl = th.s.msgEl(live, 0);
@@ -1298,11 +1300,14 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
                          "think, what it said, its call, think, what it said, its call, answer - nothing folded");
   assert.ok(ghtml().includes('<span class="think-preview muted">first thought</span>'),
             "a closed round is still readable on its one-line preview");
-  assert.ok(ghtml().includes('<div class="st-collapse__body thinking">first thought</div>'),
-            "each block carries its own slice of the reasoning");
-  assert.ok(ghtml().includes("second thought</div>"), "the second block carries the second slice, not the whole");
-  assert.ok(!ghtml().includes('<div class="st-collapse__body thinking">first thought\n\nsecond thought</div>'),
-            "and neither block is handed the entire reasoning string");
+  // the bodies are markdown now (case 133), so these pins read what each block HOLDS rather than the exact
+  // markup around it - which is the invariant they were always standing in for
+  const thinkBodies = [...ghtml().matchAll(/<div class="st-collapse__body thinking[^"]*">([\s\S]*?)<\/div>/g)].map((x) => x[1]);
+  assert.ok(thinkBodies.length >= 2, "each round gets its own thinking body, not one shared block");
+  assert.ok(/first thought/.test(thinkBodies[0]) && !/second thought/.test(thinkBodies[0]),
+            "the first block carries its own slice of the reasoning");
+  assert.ok(/second thought/.test(thinkBodies[1]) && !/first thought/.test(thinkBodies[1]),
+            "the second carries the second slice - neither is handed the entire reasoning string");
   // a run's seconds are stamped on the call whose arrival ended it, and the title says so on the next paint
   gm.tools[0].tsec = 4.2;
   gr.s.updateAssistant(gel, gm, false);
@@ -1380,8 +1385,11 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
   for (const w of [" two", " three", " four"]) { lm.reasoning += w; lv.s.updateAssistant(lel, lm, true); }
   assert.ok((lbul.innerHTML || "").includes('<details class="st-collapse think" data-think="0" open>'),
             "the live block is open while it streams");
-  assert.ok((lbul.innerHTML || "").includes('<div class="st-collapse__body thinking">one two three four</div>'),
+  const liveBody = /<div class="st-collapse__body thinking([^"]*)">([\s\S]*?)<\/div>/.exec(lbul.innerHTML || "");
+  assert.ok(liveBody && liveBody[2].includes("one two three four"),
             "and it keeps up with the reasoning instead of freezing at its first chunk");
+  assert.ok(liveBody && !liveBody[1].includes("--md") && /class="md-plain"/.test(liveBody[2]),
+            "and the live run is the plain rendering - markdown waits until the run settles (case 133)");
   assert.ok((lbul.innerHTML || "").includes('<span class="think-preview muted">one two three four</span>'),
             "and so does its preview");
   lv.s.endTurn();
@@ -2617,8 +2625,8 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
   await acc.s.poll();                 // NEW round: generated reset to 3 -> accumulate, not reset
   assert.strictEqual(acc.s.busy.msg._gen, 18, "a new round accumulates (15 + 3), it does not drop to 3 or 0");
   done.push("edit-posts: the live token count accumulates across MCP rounds (does not reset when a new round starts)");
-  // 72. RETIRED - see the OPEN GAPS block at the top of this run: this case pins
-  // "thinking renders as markdown once settled", a page feature that is not on this branch.
+  // 72. RESTORED as case 133: "thinking renders as markdown once settled" is back on the branch (the owner
+  //     noticed it missing on 2026-12-10).
 
   // 73. RETIRED - the fork put a copy button on a user post too; upstream copies only the answer
   // (data-msg-copy), and the "copy what the model saw, files included" case is gap 3 below.
@@ -4673,6 +4681,47 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
     done.push("paint-not-latched: a running turn keeps repainting whatever the pointer is doing; the " +
               "mousedown/mouseup latch that froze a tool round is out, and a selection defers only the " +
               "frame it is actually held in");
+  }
+
+  // 133. thinking renders as markdown once its run has settled.  The fork had it (renderThinkBody: "markdown
+  //      once settled; plain while it streams") and it was retired as case 72 when the feature came off the
+  //      branch; the owner noticed it missing on 2026-12-10.  Plain while the run is live, because
+  //      re-markdownifying a half-written fence every frame jitters and costs; and it follows the message's own
+  //      markdown switch, so the md button and the drawer move the thought and the answer together.
+  {
+    const th = run({}, {});
+    await wait();
+    const tm = {role: "assistant", text: "the answer", reasoning: "**bold** thought\n- one\n- two", time: Date.now()};
+    th.s.messages.push(tm);
+    const trow = th.s.msgEl(tm, 0); th.s.el("chat").appendChild(trow);
+    const bh = () => trow.querySelector(".st-bubble").innerHTML;
+    // read the BODY, not the bubble: the collapsed preview line carries the raw text whatever the body does, so
+    // an assertion aimed at the whole bubble passes for the wrong reason (measured - it did)
+    const body = () => { const x = /<div class="st-collapse__body thinking[^"]*">([\s\S]*?)<\/div>/.exec(bh()); return x ? x[1] : ""; };
+    th.s.updateAssistant(trow, tm, false);
+    assert.ok(/<strong>bold<\/strong>/.test(body()), "a settled thinking run goes through markdown: " + body());
+    assert.ok(/<li>one<\/li>/.test(body()), "including its list");
+    // the live run stays plain
+    const tturn = th.s.runTurnFor(tm);
+    th.s.updateAssistant(trow, tm, true);
+    assert.ok(body().includes("**bold** thought") && !/<strong>/.test(body()),
+              "while the run is live it stays plain text - no re-markdownifying a half-written block");
+    th.s.endTurn();
+    // and the message's own switch moves it, the same one the answer uses
+    tm.md = false;
+    th.s.updateAssistant(trow, tm, false);
+    assert.ok(body().includes("**bold** thought") && !/<strong>/.test(body()),
+              "md off for this message: the thought is plain too");
+    tm.md = true;
+    th.s.updateAssistant(trow, tm, false);
+    assert.ok(/<strong>bold<\/strong>/.test(body()), "md on: markdown again");
+    // the collapsed preview line stays one escaped line whatever the body does
+    tm.md = true; tm.reasoning = "**bold** thought\n- one\n- two";
+    th.s.updateAssistant(trow, tm, false);
+    assert.ok(/class="think-preview muted">\*\*bold\*\* thought - one - two</.test(bh()),
+              "the summary line is still plain text, not markup");
+    done.push("thinking-markdown: a settled thinking run renders as markdown and follows the message's md " +
+              "switch; the live run stays plain, and the collapsed preview stays one line");
   }
 
 

@@ -83,6 +83,10 @@ main { flex: 1; min-height: 0; display: flex; }
 .tool-image img[data-tool-img] { cursor: zoom-in; }
 .st-msg .st-collapse { width: 100%; }
 .st-collapse__body.thinking { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 420px; overflow-y: auto; }
+/* once a thinking run has settled it goes through the same markdown as the answer, and markdown writes block
+   elements - pre-wrap would turn the generator's own newlines into blank lines (2026-12-10; the plain case
+   keeps the rule above) */
+.st-collapse__body.thinking--md { white-space: normal; }
 .st-msg { min-width: 0; }
 .st-msg__meta .st-btn--icon { width: 28px; height: 28px; }
 .st-msg__meta .st-btn--icon .st-icon { width: 16px; height: 16px; }
