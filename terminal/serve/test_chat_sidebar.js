@@ -115,8 +115,9 @@ function makeEl() {
       return !!d && (d[1].replace(/-(\w)/g, (_, c) => c.toUpperCase()) in this.dataset);
     },
     // a real Element.contains(n) is true for the node itself and walks up the parent chain.  The page's
-    // selection guard (readerHasSelection) reaches for it, and with no such method that guard could only ever
-    // be tested by accident - it returned false because the call threw past it.
+    // page reaches for it when it wants to know whether a node is inside another (the old selection guard
+    // did, before the owner took that deferral out); with no such method, anything using it could only
+    // ever be tested by accident.
     contains(n) { for (let c = n; c; c = c._parent) if (c === this) return true; return false; },
     focus() {}, blur() {}, select() {},
     remove() { if (this._parent) this._parent.children = this._parent.children.filter((c) => c !== this); },
@@ -995,7 +996,8 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
   // as one innerHTML string per frame (serve/web/app.js, updateAssistant), and the owner chose upstream's
   // render path over the fork's ~280-line bubble layer.  The invariant is not dropped: what that layer was for
   // is each fixed against the simpler path, and covered where it is fixed -
-  //   the reader's selection survives a rebuild (readerHasSelection, and the case that drives it);
+  //   the reader's selection no longer blocks a rebuild at all (the owner took that guard out on
+  //     2026-12-10 - holding a selection made the answer look frozen);
   //   a code block, a tool argument box and a thinking body keep their scroll across the rebuild (the capture
   //     and restore in updateAssistant; pinned in serve/test_chat_sidebar.py, test_a_code_block_has_its_own_scroll_box
   //     and test_the_thinking_block_follows_only_if_you_were_at_its_bottom);
@@ -4670,18 +4672,16 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
     for (let i = 0; i < 3; i++) { cm.text = cm.text + " and more"; cg.s.updateAssistant(crow, cm, true); }
     assert.ok(bubble.innerHTML.includes("and more and more and more"),
               "a press with no release cannot stall the paint - every frame re-reads live state");
-    // the guard that IS allowed: a selection inside the bubble defers the frame it is held in, no more
+    // and a selection inside the bubble does NOT defer the write.  The fork protected the reader's selection
+    // from the rebuild (copy-while-streaming); the owner took that out on 2026-12-10 because it read as a
+    // frozen answer - select a tool block mid-turn and the row stopped updating until they let go.  A lost
+    // selection is a small annoyance; a page that stops updating is a broken tool.
     cg.win.getSelection = () => ({isCollapsed: false, anchorNode: bubble});
-    const held = bubble.innerHTML;
-    cm.text = cm.text + " held";
+    cm.text = cm.text + " while selected";
     cg.s.updateAssistant(crow, cm, true);
-    assert.strictEqual(bubble.innerHTML, held, "a selection inside the bubble defers one frame");
-    cg.win.getSelection = () => ({isCollapsed: true});
-    cg.s.updateAssistant(crow, cm, true);
-    assert.ok(bubble.innerHTML.includes("held"), "and the next frame after they let go paints it");
-    done.push("paint-not-latched: a running turn keeps repainting whatever the pointer is doing; the " +
-              "mousedown/mouseup latch that froze a tool round is out, and a selection defers only the " +
-              "frame it is actually held in");
+    assert.ok(bubble.innerHTML.includes("while selected"), "holding a selection never defers a write");
+    done.push("paint-never-deferred-by-the-reader: a running turn repaints whatever the pointer or the selection " +
+              "is doing - the mousedown latch and the selection guard are both out");
   }
 
   // 133. thinking renders as markdown once its run has settled.  The fork had it (renderThinkBody: "markdown
@@ -4928,14 +4928,11 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
               "file it was given before; a pointer with nothing behind it sends the text alone");
   }
 
-  // 141. a deferred repaint must always have a wake-up.  The owner, 2026-12-10: "it's freezing on tool calls,
-  //      something is not triggering it to continue updating properly (it's trying to minimize updates to
-  //      prevent bad ui behavior)" - and that guess is exactly right.  updateAssistant skips a rebuild on
-  //      purpose while the reader has text selected in the bubble, and rowOf does nothing when the row has been
-  //      replaced under the turn.  But the ONLY thing that schedules the next paint is the next chunk.  When the
-  //      skip lands on a turn's last chunk - and a tool round is a long gap in the chunk stream - no further
-  //      chunk ever arrives: the answer is finished, the row is stale, and nothing repaints it until the reader
-  //      switches chats.  Waiting minutes does nothing, because nothing is waiting to happen.
+  // 141. a turn whose row has gone away rebuilds the chat and keeps painting.  renderChat replaces every row,
+  //      and the frame lookup used to be `if (el)` - a frame with no row was simply dropped, so the turn went
+  //      on writing into the message while the screen kept showing the old row, and nothing ever repainted it.
+  //      The owner's words: "it's freezing on tool calls... I had to reload the chat and it was all done", and
+  //      "it only updates if I go to another chat" - which is exactly renderChat building fresh rows.
   {
     closeChannels();          // stale channels from earlier cases can make this page adopt a record mid-turn
     const q = [];
@@ -4947,39 +4944,41 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
       if (String(u).startsWith("v1/chat/completions")) return {ok: true, body: {getReader: () => ({read})}};
       return {ok: true, json: async () => ({}), text: async () => ""};
     }}, {});
-    await wait(); await wait();                   // the boot's store read must land first: a turn started before it
-                                                  // is bound to chatId "" and its row can never be found
+    await wait(); await wait();                   // the boot's store read must land first: a turn started before
+                                                  // it is bound to chatId "" and its row can never be found
     df.s.el("input").value = "go";
     const f = (o) => "data: " + JSON.stringify(o) + "\n\n";
-    q.push(f({choices: [{delta: {content: "the finished answer, all of it"}}]}));
+    q.push(f({choices: [{delta: {content: "the first part"}}]}));
     const turn1 = df.s.send();
     await wait();
-    step();                                       // the first content chunk arrives
+    step();                                       // the first chunk arrives and paints
     await wait();
+    df.flush();                                       // run the queued animation frame, as a browser would
     const drow = df.s.el("chat").children.find((c) => (c.className || "").includes("st-msg--assistant"));
-    const dbub = drow.querySelector(".st-bubble");
+    assert.ok(drow.querySelector(".st-bubble").innerHTML.includes("the first part"), "the first frame painted");
+    // the row the turn owns is taken away underneath it - what a rebuild mid-turn looks like
+    drow.remove();
+    q.push(f({choices: [{delta: {content: " and the rest of the answer"}}]}));
+    await wait();
+    step();                                       // more text arrives...
+    await wait();
+    step();                                       // ...and the stream ends.  No chunk will ever arrive again.
+    await turn1;
     df.flush();
-    assert.ok(dbub.innerHTML.includes("the finished answer"), "with no selection, the frame paints: " + dbub.innerHTML.slice(0, 80));
-    // the reader selects text in the bubble; more text arrives; then the stream ends.  No chunk will ever arrive again.
-    df.win.getSelection = () => ({isCollapsed: false, anchorNode: dbub});
-    q.push(f({choices: [{delta: {content: " and the tail that arrived after"}}]}));
+    assert.ok(!df.s.el("chat").children.some((c) => (c.className || "").includes("st-msg--assistant")),
+              "the row is gone and no frame found it - that is the state that used to be permanent");
+    assert.ok((df.s.messages.find((m) => m.role === "assistant").text || "").includes("the rest of the answer"),
+              "the answer itself is complete: only the screen is behind");
+    df.fireDoc("visibilitychange", {});           // the retry: rebuild the rows and paint into the new one
     await wait();
-    step();                                       // the tail arrives...
+    df.fireDoc("visibilitychange", {});
     await wait();
-    step();                                       // ...and the stream ends.  Note: no flush() here - the only
-    await turn1;                                  // paint left is the turn's own final one, which is deferred
-    assert.ok(!dbub.innerHTML.includes("the tail that arrived after"),
-              "the deferral is real - the new text is in the message and not on the screen");
-    assert.ok((df.s.messages.find((m) => m.role === "assistant").text || "").includes("the tail that arrived after"),
-              "the answer itself is complete: only the row is stale");
-    // the wake-up: the reader lets go of the selection
-    df.win.getSelection = () => ({isCollapsed: true});
-    df.fireDoc("selectionchange", {});
-    await wait();
-    assert.ok(dbub.innerHTML.includes("the tail that arrived after"),
-              "letting go of the selection repaints it - no reload, no chat switch");
-    done.push("defer-wakeup: a skipped frame (selection held, or the row replaced) is retried on selectionchange, " +
-              "on the tab coming back, and on a bounded timer - a turn can no longer end with its row stale");
+    const back = df.s.el("chat").children.find((c) => (c.className || "").includes("st-msg--assistant"));
+    assert.ok(back, "the chat was rebuilt, so the turn has a row to paint into again");
+    assert.ok(back.querySelector(".st-bubble").innerHTML.includes("the rest of the answer"),
+              "and the stale row is gone: the screen shows the finished answer with no reload");
+    done.push("missing-row-retry: a frame whose row has been replaced rebuilds the chat and repaints, instead of " +
+              "dropping every later frame into the void - which is what a finished tool round looked like frozen");
   }
 
 

@@ -681,7 +681,10 @@ console.log(JSON.stringify(bad));
         """
         self.assertIn("const next = answerHtml(m);", self.body("updateAssistant"))   # one build per paint
         self.assertIn("bubble.innerHTML = next;", self.body("updateAssistant"))
-        self.assertIn("readerHasSelection(bubble)", self.body("updateAssistant"))
+        # and the selection guard is GONE (owner, 2026-12-10): it held the rebuild while the reader had text
+        # selected, which looked exactly like the answer freezing - three reports, all of them this guard.
+        # A lost selection is a small annoyance; a page that stops updating is a broken tool.
+        self.assertNotIn("readerHasSelection", self.js)
         # ...except a fence that is still open, which is appended to instead (gap 8): the <pre>, its scroll
         # and the reader's selection survive the frame, and the block is not re-escaped over and over
         self.assertIn("if (growOpenFence(bubble, next))", self.body("updateAssistant"))

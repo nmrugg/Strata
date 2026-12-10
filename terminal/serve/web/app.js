@@ -2709,19 +2709,13 @@ const thinkPreview = (t) => t.replace(/\s+/g, " ").trim().slice(0, 200);
 // Is the reader holding a selection inside this element? A live selection means they are trying to read or
 // copy something, and rebuilding the subtree throws that work away. Guarded because the node harness has no
 // selection API at all.
-function readerHasSelection(el) {
-  if (typeof window === "undefined" || !window.getSelection) return false;
-  const sel = window.getSelection();
-  return !!(sel && !sel.isCollapsed && sel.anchorNode && el.contains(sel.anchorNode));
-}
-// A deferred repaint must always have a wake-up.  updateAssistant skips a frame on purpose - the reader has
-// text selected inside the bubble, or the row it paints into has been replaced under the turn - and until now
-// the only thing that ever scheduled another frame was the next chunk.  When the skip lands on a turn's LAST
-// chunk, no further chunk ever arrives: the answer is finished, the row is stale, and nothing repaints it
-// until the reader switches chats.  A tool round is exactly that shape - a long gap in the chunk stream, with
-// the interesting change (the result) at the end of it.  The owner's report on 2026-12-10 named it: "it's
-// freezing on tool calls, something is not triggering it to continue updating properly (it's trying to
-// minimize updates to prevent bad ui behavior)".  That second half is right; what was missing is the retry.
+// The one deferral left in the render path: a frame whose ROW has gone away.  renderChat replaces every row,
+// and `if (el)` used to drop such a frame silently - the turn kept writing into the message, the screen kept
+// showing the old row, and nothing ever repainted it.  The owner saw that as a freeze on tool calls (2026-12-
+// 10): the answer was finished, the row was stale, and only switching chats (which rebuilds the rows) showed
+// the truth.  So a missing row now rebuilds the chat and retries, with a bounded number of tries.
+// The other deferral - holding the rebuild while the reader had text selected in the bubble - was taken out by
+// the owner on the same day: it made selecting a tool block look like the page had stopped working.
 const DEFER_RETRY_MS = 400, DEFER_TRIES = 20;   // bounded: a selection held for minutes must not spin the timer
 // Keyed by MESSAGE, not by turn: the deferral that matters most is the one on a turn's last chunk, and by then
 // the turn is gone from `turns`.  (Found the hard way - a first version that hung the retry off the turn object
@@ -3104,7 +3098,6 @@ function noteLive() {
   else { m._gen += g; m._roundGen = g; }                                       // new round: generated reset
 }
 function updateAssistant(el, m, streaming) {
-  let painted = true;                       // false if a guard skipped the rebuild: the caller must retry
   const bubble = el.querySelector(".st-bubble");
   // the row is marked while its turn streams, so a rebuild cannot hide the reader's selection or the live
   // figures; and (once the fork's inline editing is back) its Edit button is hidden by CSS while streaming.
@@ -3121,14 +3114,14 @@ function updateAssistant(el, m, streaming) {
     // something when it was not - and on a model that thinks for a while, that read as a stalled answer.
     // The bubble stays empty until there is real text; the thinking block above it is the honest signal.
     bubble.innerHTML = "";
-  } else if (readerHasSelection(bubble)) {
-    // Skip the rebuild while the reader has text selected inside the bubble: assigning innerHTML destroys
-    // the selection, so nothing could be highlighted or copied out of an answer that was still writing.
-    // (PORT from the fork, item copy-while-streaming.)  Unlike the reverted click latch, this one re-reads
-    // live browser state every frame and can never get stuck - but it does have to be RE-ARMED, which is what
-    // deferTurn/flushDeferredTurns below are for: "the next frame paints it" was only true while chunks came.
-    painted = false;
   } else {
+    // There used to be a guard here that skipped the rebuild while the reader had text selected in the
+    // bubble, so a selection would not be destroyed by the frame (the fork's copy-while-streaming).  The
+    // owner took it out on 2026-12-10, and the reason is worth keeping: it read as a frozen answer.  Selecting
+    // a tool block mid-turn stopped the row updating until they let go - three separate bug reports, all of
+    // them this guard.  A lost selection is a small annoyance; a page that stops updating is a broken tool.
+    // "Never defer a write" is the rule now; the only deferral left is a row that has gone missing entirely,
+    // and that one rebuilds the chat rather than dropping frames.
     // PORT (fork, item code-block-scroll): upstream replaces the whole bubble's HTML every frame, which throws
     // away every code block's scroll position - the owner's report from 2026-11-22. A wide block could not be
     // read across while it streamed (the browser clamps a scroll offset that no longer fits, so scrollLeft fell
@@ -3189,7 +3182,7 @@ function updateAssistant(el, m, streaming) {
   el.querySelector("[data-msg-copy]").hidden = streaming || !m.text;
   const finish = el.querySelector("[data-msg-finish]");
   if (finish) finish.hidden = streaming || !canFinishFromThinking(m);
-  return painted;
+  return true;                              // it always paints now; the caller only retries a missing row
 }
 // A message waiting behind its chat's turn, drawn in the chat where the reader would expect it - with Cancel
 // (the text goes back to the box) and, for a post that came back from the record, Send.
