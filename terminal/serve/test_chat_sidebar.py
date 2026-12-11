@@ -429,7 +429,12 @@ class ChatSidebar(unittest.TestCase):
         self.assertIn('settings.show === "live" ? (toolLive(t) || (!!streaming && !toolFollowed(m, t, k)))', self.js)
         # and the reader's own choice outranks the policy, for the turn it was made in
         self.assertIn("t.open !== undefined ? !!t.open", self.js)
-        self.assertIn("m._thinkOpen[+d.getAttribute(\"data-think\")] = d.open;", self.js)
+        # ...and for thinking the same, from the CLICK - never from a toggle event.  A browser fires toggle
+        # when the PAGE inserts a <details open>, which is what every repaint of a live thinking block does,
+        # so the page was storing its own rendering as a reader choice and "Fold when done" never folded
+        # (the owner, 2026-12-10).
+        self.assertIn("(m._thinkOpen = m._thinkOpen || {})[i] = !thinkWant(m, r, streaming);", self.js)
+        self.assertNotIn('addEventListener("toggle"', self.js)
         # the scroll that marks a box as the reader's own is upstream's, on the scroller rather than per box
         self.assertIn('s.addEventListener("scroll", () => {', self.js)
         self.assertIn("stickToBottom = followAfterScroll(", self.js)
@@ -716,9 +721,10 @@ console.log(JSON.stringify(bad));
         self.assertIn("t.open = !toolOpen(t, m, k, !!(busy && busy.msg === m));", click)
         # a click flips what the POLICY would have shown, not what is stored: with "always" the block is open
         # before anyone touches it, and `!t.open` on an unset flag would answer that first click by doing nothing
-        toggle = re.search(r'\$\("chat"\)\.addEventListener\("toggle", \(e\) => \{(.*?)\n\}, true\);', self.js, re.S).group(1)
-        self.assertIn('if (d.tagName !== "DETAILS" || !d.classList.contains("think")', toggle)
-        self.assertNotIn("t.open = d.open", toggle)                    # tool blocks are the click's business
+        # thinking blocks take the click too now - see the note above on the toggle event
+        self.assertIn('const tsum = e.target.closest(".think > summary");', click)
+        self.assertIn("(m._thinkOpen = m._thinkOpen || {})[i] = !thinkWant(m, r, streaming);", click)
+        self.assertNotIn('addEventListener("toggle"', self.js)
 
     def test_show_thinking_is_one_three_way_control_for_both_kinds(self):
         # todo #keep-thinking-open and #4, and the fold switch that joined them, are now one segmented control: the drawer used
@@ -737,7 +743,8 @@ console.log(JSON.stringify(bad));
         self.assertIn('settings.show === "live" ? (toolLive(t) ||', self.js)   # live: while it happens, and until
                                                                        # the model moves on (see toolFollowed)
         self.assertIn('const toolLive = (t) => t.state === "writing" || t.state === "running";', self.js)
-        think = self.body("thinkHtml")                                  # the thinking half, per round
+        think = self.body("thinkWant")        # the policy, pulled out so the click can flip the same value
+        self.assertIn("const want = thinkWant(m, r, streaming);", self.body("thinkHtml"))
         self.assertIn('settings.show === "always" ? true', think)
         self.assertIn('settings.show === "live" ? liveRun : false;', think)
         self.assertIn("(m._thinkOpen && m._thinkOpen[r.i] !== undefined) ? !!m._thinkOpen[r.i]", think)
@@ -790,8 +797,10 @@ console.log(JSON.stringify(bad));
         # open attribute behind the reader's back - the click is the only thing that sets t.open, and the
         # rebuild reads it back out of the message - so the two-events-in-flight hazard that the fork's
         # comparison was guarding has no path here. The toggle listener takes thinking only.
-        toggle = re.search(r'\$\("chat"\)\.addEventListener\("toggle", \(e\) => \{(.*?)\n\}, true\);', self.js, re.S).group(1)
-        self.assertNotIn("t.open", toggle)
+        # ...and there is no toggle listener to mistake one: a browser queues a toggle when script inserts a
+        # <details open>, which is what every repaint of a live block does.  Reading that as a reader choice is
+        # why thinking blocks stopped folding under "Fold when done" (2026-12-10).
+        self.assertNotIn('addEventListener("toggle"', self.js)
         # (the fork's last line here was `m.md = !msgMd(m)`: the per-message markdown choice, kept on the
         # message so it survived a reload. Dropped with the switch itself - see
         # test_markdown_for_each_author_with_a_per_message_switch.)
@@ -810,10 +819,13 @@ console.log(JSON.stringify(bad));
         """
         runs = self.body("thinkRuns")
         self.assertIn("return {...r, i, secs, cut: i < cuts.length, tstart: (m.rts || [])[i]};", runs)
-        think = self.body("thinkHtml")
-        self.assertIn("const liveRun = streaming && r.i === last && !r.cut && !(r.tstart != null && (m.text || \"\").length > r.tstart);",
-                      think)
+        # the live-run test and the policy now live in their own functions, so the click handler and the
+        # renderer read the SAME value rather than each computing their own (thinkHtml calls both)
+        live = self.body("thinkLiveRun")
+        self.assertIn('return streaming && r.i === last && !r.cut && !(r.tstart != null && (m.text || "").length > r.tstart);', live)
+        think = self.body("thinkWant")
         self.assertIn('settings.show === "live" ? liveRun : false;', think)
+        self.assertIn("const liveRun = thinkLiveRun(m, r, streaming);", self.body("thinkHtml"))
         # where the stamps come from: the run after a call in onTool, the first run in the stream loop
         self.assertIn("(m.rts = m.rts || [])[roundCuts(m).length] = (m.text || \"\").length;", self.js)
         self.assertIn("if (!m.reasoning || (lastTool && lastTool.rat === m.reasoning.length))", self.js)
@@ -996,7 +1008,7 @@ class ThinkingPerRound(unittest.TestCase):
         if not shutil.which("node"):
             self.skipTest("node is not installed")
         fns = []
-        for name in ("roundCuts", "thinkRuns", "thinkBody", "thinkHtml", "answerHtml"):
+        for name in ("roundCuts", "thinkRuns", "thinkLiveRun", "thinkWant", "thinkBody", "thinkHtml", "answerHtml"):
             m = re.search(rf"^function {name}\(.*?\n}}", self.app, re.S | re.M)
             self.assertTrue(m, f"{name} is not in app.js")
             fns.append(m.group(0))

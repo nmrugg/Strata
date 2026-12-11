@@ -957,6 +957,7 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
                 tools: [{id: "t1", name: "x", state: "done", at: 6, result: "the result", round: 0}]};
   tg.s.messages.push(tmsg);
   const tmsgEl = tg.s.msgEl(tmsg, 0);
+  tg.s.el("chat").appendChild(tmsgEl);        // in the chat container, so a toggle can reach it as it would in a browser
   // the stub does not parse innerHTML, so the test builds the block the page would have made for it
   const block = makeEl();
   block.tagName = "DETAILS"; block.className = "st-collapse tool-call"; block.dataset.tool = "0"; block.open = false;
@@ -968,26 +969,35 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
   assert.strictEqual(tmsg.tools[0].open, true, "and the choice lands on the tool record, for this turn");
   tg.s.el("chat")._l["click"]({target: sum, preventDefault() {}});
   assert.strictEqual(tmsg.tools[0].open, false, "the next click closes it again");
-  // the toggle listener leaves tool blocks alone: they are the click's business now, and a toggle event that
-  // arrived after the page's own change would otherwise be read as a second click
-  block.open = true;
-  tg.s.el("chat")._l["toggle"]({target: block});
-  assert.strictEqual(tmsg.tools[0].open, false, "a toggle on a tool block changes nothing");
-  // a thinking block still goes through that listener, onto the message, keyed by round
+  // A thinking block is the click's business too.  It used to be read from the `toggle` event - and a browser
+  // fires toggle when the PAGE inserts a <details open>, which is what every repaint of a live block does.  So
+  // the page kept storing its own rendering as a reader choice, that choice outranked the policy, and with
+  // "Fold when done" no thinking block ever closed (the owner, 2026-12-10).  Calls were click-driven and folded
+  // correctly; the difference was the signal, not the policy.
   const thblock = makeEl();
-  thblock.tagName = "DETAILS"; thblock.className = "st-collapse think"; thblock.dataset.think = "0"; thblock.open = true;
+  thblock.tagName = "DETAILS"; thblock.className = "st-collapse think"; thblock.dataset.think = "0"; thblock.open = false;
+  const tsum = makeEl(); tsum.tagName = "SUMMARY"; thblock.appendChild(tsum);
   tmsgEl.appendChild(thblock);
-  tg.s.el("chat")._l["toggle"]({target: thblock});
+  const tev = {target: tsum, preventDefault() { tev.prevented = true; }};
+  tg.s.el("chat")._l["click"](tev);
+  assert.ok(tev.prevented, "the page takes the click on a thinking summary as well");
   // spread, not the page's object itself: the page runs in a vm context, and deepStrictEqual across realms
   // fails on prototype identity ("same structure but not reference-equal") even when the values match
-  assert.deepStrictEqual({...tmsg._thinkOpen}, {0: true}, "the reader's own open/close is stored on the message");
-  const thclosed = makeEl();
-  thclosed.tagName = "DETAILS"; thclosed.className = "st-collapse think"; thclosed.dataset.think = "1"; thclosed.open = false;
-  tmsgEl.appendChild(thclosed);
-  tg.s.el("chat")._l["toggle"]({target: thclosed});
-  assert.deepStrictEqual({...tmsg._thinkOpen}, {0: true, 1: false},
-                         "and so is a block they closed, which is not the same as never touched");
-  done.push("tool calls: the page takes the click and remembers it on the message; thinking uses the toggle event");
+  assert.strictEqual({...tmsg._thinkOpen}[0], true, "the choice lands on the message, keyed by round");
+  tg.s.el("chat")._l["click"]({target: tsum, preventDefault() {}});
+  assert.strictEqual(tmsg._thinkOpen[0], false, "and the next click closes it");
+  // the page's own rendering is never a choice: no toggle listener exists to mistake it for one
+  const before = {...tmsg._thinkOpen};
+  const inserted = makeEl();
+  inserted.tagName = "DETAILS"; inserted.className = "st-collapse think"; inserted.dataset.think = "1";
+  tmsgEl.appendChild(inserted);
+  inserted.open = true;                       // the stub fires toggle on this, exactly as a browser does
+  block.open = true;                          // ...on a call block too
+  assert.deepStrictEqual({...tmsg._thinkOpen}, before,
+                         "a block the page opened itself records nothing - that was the fold-never-happens bug");
+  assert.strictEqual(tmsg.tools[0].open, false, "and a call block stays as the reader left it");
+  done.push("open-state-from-clicks: both calls and thinking blocks take the click and remember it on the " +
+            "message; a toggle from the page's own rendering is never read as a reader choice");
 
   // 25. RETIRED (todo #update-in-place).  The fork rebuilt the answer one part at a time, so a settled
   // paragraph, a tool block, and the two sprite <use> icons inside it kept their element identity across a

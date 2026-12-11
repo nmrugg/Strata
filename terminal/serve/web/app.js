@@ -2635,15 +2635,26 @@ function thinkBody(m, r, liveRun) {
   return byMsg[key];
 }
 
+// Whether this round's thinking block is open: the reader's own choice if they made one, otherwise the
+// "Show thinking" policy.  Pulled out of thinkHtml so the click handler can flip the SAME value it renders -
+// the way toolOpen does for calls.
+function thinkLiveRun(m, r, streaming) {
+  const last = thinkRuns(m).length - 1;
+  return streaming && r.i === last && !r.cut && !(r.tstart != null && (m.text || "").length > r.tstart);
+}
+function thinkWant(m, r, streaming) {
+  const liveRun = thinkLiveRun(m, r, streaming);
+  return (m._thinkOpen && m._thinkOpen[r.i] !== undefined) ? !!m._thinkOpen[r.i]
+       : settings.show === "always" ? true
+       : settings.show === "live" ? liveRun : false;
+}
+
 function thinkHtml(m, r) {
   if (!r || r.to <= r.from) return "";
   const text = (m.reasoning || "").slice(r.from, r.to);
   const streaming = !!(busy && busy.msg === m);
-  const last = thinkRuns(m).length - 1;
-  const liveRun = streaming && r.i === last && !r.cut && !(r.tstart != null && (m.text || "").length > r.tstart);
-  const want = (m._thinkOpen && m._thinkOpen[r.i] !== undefined) ? !!m._thinkOpen[r.i]
-             : settings.show === "always" ? true
-             : settings.show === "live" ? liveRun : false;
+  const liveRun = thinkLiveRun(m, r, streaming);      // the title says "Thinking…" only while the run is live
+  const want = thinkWant(m, r, streaming);
   const title = liveRun ? tr("think.now", "Thinking…")
             : r.secs != null ? tr("think.for", "Thought for {s} s", {s: fmt(r.secs, 1)}) : tr("think.done", "Thoughts");
   return `<details class="st-collapse think" data-think="${r.i}"${want ? " open" : ""}><summary>` +
@@ -3405,6 +3416,24 @@ $("chat").addEventListener("click", (e) => {
   }
   const mf = e.target.closest("[data-msg-finish]");
   if (mf) { const m = messages[+mf.closest(".st-msg").dataset.i]; if (m) finishFromThinking(m); return; }
+  // A thinking block is the reader's click too, exactly like a call.  It used to be read from the `toggle`
+  // event instead, and that event is not the reader's signal: a browser fires toggle when the PAGE inserts a
+  // <details open>, which is what every repaint of a live thinking block does.  So the page kept recording its
+  // own rendering as a choice, the choice outranked the policy, and with "Fold when done" thinking blocks never
+  // closed (the owner, 2026-12-10).  Tool blocks were click-driven and folded correctly - the difference was
+  // the signal, not the policy.
+  const tsum = e.target.closest(".think > summary");
+  if (tsum) {
+    e.preventDefault();
+    const el = tsum.closest(".st-msg"), m = messages[+el.dataset.i];
+    if (!m) return;
+    const i = +tsum.parentElement.dataset.think;
+    const r = thinkRuns(m).find((x) => x.i === i);
+    const streaming = !!(busy && busy.msg === m);
+    (m._thinkOpen = m._thinkOpen || {})[i] = !thinkWant(m, r, streaming);
+    updateAssistant(el, m, streaming);
+    return;
+  }
   // a tool block: its open state lives in the message (the answer is rebuilt while it streams), so the click sets it
   const sum = e.target.closest(".tool-call > summary");
   if (sum) {
@@ -3432,20 +3461,11 @@ $("chat").addEventListener("scroll", (e) => {
   const m = messages[+row.dataset.i];
   if (m) pinFromScroll(m, box);
 }, true);
-$("chat").addEventListener("toggle", (e) => {
-  // PORT (fork, #think-per-round): the reader's own open/close is stored on the message, keyed by round,
-  // because the bubble is rebuilt every frame and a choice kept on the element would be thrown away by the
-  // next token. thinkHtml() reads it back, so "Fold when done" folds the runs that are finished and leaves
-  // anything the reader touched alone for the turn.
-  const d = e.target;
-  if (d.tagName !== "DETAILS" || !d.classList.contains("think") || !d.hasAttribute("data-think")) return;
-  const row = d.closest(".st-msg");
-  if (!row) return;
-  const m = messages[+row.dataset.i];
-  if (!m) return;
-  m._thinkOpen = m._thinkOpen || {};
-  m._thinkOpen[+d.getAttribute("data-think")] = d.open;
-}, true);
+// No `toggle` listener, and that is deliberate.  The reader's open/close of a thinking block is stored on the
+// message (m._thinkOpen by round) because the element is thrown away on the next frame - but it is recorded
+// from the CLICK on the summary, like a call.  The toggle event fires for the page's own rendering: inserting
+// a <details open> queues a toggle, so a repaint of a live block used to be stored as if the reader had asked
+// for it, and no thinking block ever folded again under "Fold when done" (2026-12-10).
 
 // A message read back from a record carries a name and a pointer, not the bytes (cleanMessages, upstream's
 // #5998 rule; the bytes live in strata-att, todo #store-full-attachments).  Anything about to be SENT has to
