@@ -1027,6 +1027,9 @@ class ThinkingPerRound(unittest.TestCase):
               "const fmt = (n, d=0) => Number(n).toFixed(d);\n"
               "const thinkPreview = (t) => t.replace(/\\s+/g, \" \").trim().slice(0, 200);\n"
               f"let settings = {{show: {json.dumps(show)}}}; let busy = null;\n"
+              # thinkHtml has a debug branch that asks this browser for the fold diagnostic; off by default,
+              # and the extractor is not a browser
+              "const store = {get: () => false, set: () => true};\n"
               "function toolHtml(t, k) { return `[[CALL ${k}]]`; }\n"
               "function toolImages(t) { return \"\"; }\n"
               # thinkBody's own collaborators: the message's markdown switch, the per-message render cache

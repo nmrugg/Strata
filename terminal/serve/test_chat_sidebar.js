@@ -954,7 +954,8 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
   const tg = run({}, {});
   await wait();
   const tmsg = {role: "assistant", text: "beforeafter", time: Date.now(),
-                tools: [{id: "t1", name: "x", state: "done", at: 6, result: "the result", round: 0}]};
+                reasoning: "a thought before the call", rts: [0],
+                tools: [{id: "t1", name: "x", state: "done", at: 6, rat: 26, result: "the result", round: 0}]};
   tg.s.messages.push(tmsg);
   const tmsgEl = tg.s.msgEl(tmsg, 0);
   tg.s.el("chat").appendChild(tmsgEl);        // in the chat container, so a toggle can reach it as it would in a browser
@@ -986,6 +987,18 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
   assert.strictEqual({...tmsg._thinkOpen}[0], true, "the choice lands on the message, keyed by round");
   tg.s.el("chat")._l["click"]({target: tsum, preventDefault() {}});
   assert.strictEqual(tmsg._thinkOpen[0], false, "and the next click closes it");
+  // and the RENDER has to follow the record - a value that is stored but never drawn is the same bug wearing
+  // a different hat.  (This was the gap: case 24 asserted the state and not the markup.)
+  const renderedOpen = () => {
+    const m = /<details class="st-collapse think" data-think="0"([^>]*)>/.exec(tmsgEl.querySelector(".st-bubble").innerHTML || "");
+    return !!m && /\sopen\b/.test(m[1]);
+  };
+  tmsg._thinkOpen[0] = true;
+  tg.s.updateAssistant(tmsgEl, tmsg, false);
+  assert.ok(renderedOpen(), "a stored open choice renders the block open on a finished turn");
+  tmsg._thinkOpen[0] = false;
+  tg.s.updateAssistant(tmsgEl, tmsg, false);
+  assert.ok(!renderedOpen(), "and a stored closed choice renders it closed");
   // the page's own rendering is never a choice: no toggle listener exists to mistake it for one
   const before = {...tmsg._thinkOpen};
   const inserted = makeEl();

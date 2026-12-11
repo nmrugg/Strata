@@ -2525,6 +2525,16 @@ const toolLive = (t) => t.state === "writing" || t.state === "running";
 const toolFollowed = (m, t, k) => !!m && ((m.text || "").length > (t.at || 0) ||
   (m.reasoning || "").length > (t.rat || 0) ||
   (k == null ? (m.tools || []).indexOf(t) : k) + 1 < (m.tools || []).length);
+// A diagnostic, on with one switch: in DevTools,  localStorage.setItem("strata.debugfold", "true")  and reload.
+// Then every click on a thinking or call header says out loud what each tier said and what the block ended up
+// doing.  Three reports in a row on this rule were argued from outside the page; this makes the page answer.
+function foldDebug(what, clicked, pinned, policy, setting, shown) {
+  if (store.get("debugfold", false) !== true) return;
+  toast("info", "Fold: " + what,
+        "setting=" + setting + "   click=" + clicked + "   scrollPin=" + !!pinned +
+        "   live/policy=" + policy + "   ->  open=" + shown, 9000);
+}
+
 // three tiers, same as thinkWant: the reader's click, then a scroll they made inside the box, then the policy
 const toolOpen = (t, m, k, streaming) => t.open !== undefined ? !!t.open
   : t._pinned ? true
@@ -2662,6 +2672,16 @@ function thinkHtml(m, r) {
   const streaming = !!(busy && busy.msg === m);
   const liveRun = thinkLiveRun(m, r, streaming);      // the title says "Thinking…" only while the run is live
   const want = thinkWant(m, r, streaming);
+  // with strata.debugfold on, say so when a block changes its mind on its own - the timeline matters as much
+  // as the click, and a fold the reader did not ask for is the report I keep getting
+  if (store.get("debugfold", false) === true) {
+    const seen = (m._dbgFold = m._dbgFold || {});
+    if (seen[r.i] !== undefined && seen[r.i] !== want) {
+      console.log(`fold: thinking ${r.i} ${seen[r.i]} -> ${want}  (live=${liveRun} click=${m._thinkOpen && m._thinkOpen[r.i]} ` +
+                  `pin=${m._thinkPinned && m._thinkPinned[r.i]} streaming=${streaming} show=${settings.show})`);
+    }
+    seen[r.i] = want;
+  }
   const title = liveRun ? tr("think.now", "Thinking…")
             : r.secs != null ? tr("think.for", "Thought for {s} s", {s: fmt(r.secs, 1)}) : tr("think.done", "Thoughts");
   return `<details class="st-collapse think" data-think="${r.i}"${want ? " open" : ""}><summary>` +
@@ -3445,6 +3465,10 @@ $("chat").addEventListener("click", (e) => {
     const streaming = !!(busy && busy.msg === m);
     (m._thinkOpen = m._thinkOpen || {})[i] = !thinkWant(m, r, streaming);
     updateAssistant(el, m, streaming);
+    foldDebug("thinking run " + i, m._thinkOpen[i], (m._thinkPinned || {})[i], r && thinkLiveRun(m, r, streaming),
+              settings.show, (m._thinkOpen[i] !== undefined ? m._thinkOpen[i]
+                : (m._thinkPinned || {})[i] ? true
+                : settings.show === "always" ? true : settings.show === "live" ? thinkLiveRun(m, r, streaming) : false));
     return;
   }
   // a tool block: its open state lives in the message (the answer is rebuilt while it streams), so the click sets it
@@ -3459,6 +3483,7 @@ $("chat").addEventListener("click", (e) => {
     const k = +sum.parentElement.dataset.tool;
     t.open = !toolOpen(t, m, k, !!(busy && busy.msg === m));
     updateAssistant(el, m, !!busy && busy.msg === m);
+    foldDebug("call " + (t.tool || t.name), t.open, t._pinned, toolLive(t), settings.show, t.open);
   }
 });
 // The reader's own scroll inside a box is the only thing that pins that box open (pinFromScroll).  scroll does
