@@ -233,8 +233,14 @@ function setSidebarW(w, save) {
 // It strips MESSAGES: a chat record is {id, title, time, messages}, so the caller reaches into each chat
 // before handing its list over. Passing the chat list itself matched nothing at all and the flag survived -
 // which is what serve/test_chat_sidebar.js case 49 caught, a stored open:true still pinning a block open.
-const dropToolOpen = (list) => (list || []).map((m) => (m && m.tools
-  ? {...m, tools: m.tools.map((t) => ({...t, open: undefined}))} : m));
+// Open/closed state is a reading choice for the turn it was made in, never part of the conversation: a click
+// that opened one call should not pin it open through every reload forever.  Stripped on the way IN from the
+// store (and the scroll pin with it - display state, not content).
+const dropToolOpen = (list) => (list || []).map((m) => !m ? m : {
+  ...m,
+  ...(m.tools ? {tools: m.tools.map((t) => ({...t, open: undefined, _pinned: undefined}))} : {}),
+  _thinkOpen: undefined, _thinkPinned: undefined,
+});
 const dropToolOpenChat = (c) => ({...c, messages: dropToolOpen(c.messages)});
 
 // PORT (fork, todo #system-prompt): a chat starts with the words this browser holds as its default, resolved

@@ -746,8 +746,13 @@ console.log(JSON.stringify(bad));
         think = self.body("thinkWant")        # the policy, pulled out so the click can flip the same value
         self.assertIn("const want = thinkWant(m, r, streaming);", self.body("thinkHtml"))
         self.assertIn('settings.show === "always" ? true', think)
-        self.assertIn('settings.show === "live" ? liveRun : false;', think)
-        self.assertIn("(m._thinkOpen && m._thinkOpen[r.i] !== undefined) ? !!m._thinkOpen[r.i]", think)
+        self.assertIn('settings.show === "live" ? thinkLiveRun(m, r, streaming) : false;', think)
+        # three tiers: the reader's click, then a scroll pin, then the policy - and the tiers are read in order
+        self.assertIn("if (chosen !== undefined) return !!chosen;", think)
+        self.assertIn("if (m._thinkPinned && m._thinkPinned[r.i]) return true;", think)
+        # the reader's own click is the first tier, and it outranks both the scroll pin and the policy
+        self.assertIn("const chosen = m._thinkOpen && m._thinkOpen[r.i];", think)
+        self.assertIn("if (chosen !== undefined) return !!chosen;", think)
         # the reader's choice lives on the message, keyed by round: the element is rebuilt every frame, so a
         # choice kept on it (the fork's det.dataset.touched) would be thrown away by the next token
         self.assertNotIn("dataset.touched", self.js)
@@ -824,7 +829,10 @@ console.log(JSON.stringify(bad));
         live = self.body("thinkLiveRun")
         self.assertIn('return streaming && r.i === last && !r.cut && !(r.tstart != null && (m.text || "").length > r.tstart);', live)
         think = self.body("thinkWant")
-        self.assertIn('settings.show === "live" ? liveRun : false;', think)
+        self.assertIn('settings.show === "live" ? thinkLiveRun(m, r, streaming) : false;', think)
+        # three tiers: the reader's click, then a scroll pin, then the policy - and the tiers are read in order
+        self.assertIn("if (chosen !== undefined) return !!chosen;", think)
+        self.assertIn("if (m._thinkPinned && m._thinkPinned[r.i]) return true;", think)
         self.assertIn("const liveRun = thinkLiveRun(m, r, streaming);", self.body("thinkHtml"))
         # where the stamps come from: the run after a call in onTool, the first run in the stream loop
         self.assertIn("(m.rts = m.rts || [])[roundCuts(m).length] = (m.text || \"\").length;", self.js)

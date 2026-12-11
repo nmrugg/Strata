@@ -2525,7 +2525,9 @@ const toolLive = (t) => t.state === "writing" || t.state === "running";
 const toolFollowed = (m, t, k) => !!m && ((m.text || "").length > (t.at || 0) ||
   (m.reasoning || "").length > (t.rat || 0) ||
   (k == null ? (m.tools || []).indexOf(t) : k) + 1 < (m.tools || []).length);
+// three tiers, same as thinkWant: the reader's click, then a scroll they made inside the box, then the policy
 const toolOpen = (t, m, k, streaming) => t.open !== undefined ? !!t.open
+  : t._pinned ? true
   : settings.show === "always" ? true
   : settings.show === "live" ? (toolLive(t) || (!!streaming && !toolFollowed(m, t, k)))
   : false;
@@ -2642,11 +2644,16 @@ function thinkLiveRun(m, r, streaming) {
   const last = thinkRuns(m).length - 1;
   return streaming && r.i === last && !r.cut && !(r.tstart != null && (m.text || "").length > r.tstart);
 }
+// Three tiers, in order: what the reader CLICKED this block to (authoritative for the turn), whether they are
+// SCROLLED INTO it (hold it open against the fold, but only while they have not clicked it), and the policy.
+// A click and a scroll used to share one field, so releasing the scroll deleted the click - a block you had
+// deliberately opened closed again the next time the wheel crossed it (2026-12-10).
 function thinkWant(m, r, streaming) {
-  const liveRun = thinkLiveRun(m, r, streaming);
-  return (m._thinkOpen && m._thinkOpen[r.i] !== undefined) ? !!m._thinkOpen[r.i]
-       : settings.show === "always" ? true
-       : settings.show === "live" ? liveRun : false;
+  const chosen = m._thinkOpen && m._thinkOpen[r.i];
+  if (chosen !== undefined) return !!chosen;
+  if (m._thinkPinned && m._thinkPinned[r.i]) return true;
+  return settings.show === "always" ? true
+       : settings.show === "live" ? thinkLiveRun(m, r, streaming) : false;
 }
 
 function thinkHtml(m, r) {
@@ -2868,15 +2875,21 @@ function pinFromScroll(m, box) {
   // owner, 2026-12-10).  A scroll event is the reader's action; a scrollTop the page did not set is evidence,
   // not a guess.  The pin still never overwrites an explicit click: `t.open` / `_thinkOpen[i]` are the reader's
   // own record either way, and a scroll that returns to the end clears it rather than leaving it stuck.
-  const keep = !nearEnd(box, 48);
+  // Away from the end: the reader is in this box, so hold it open against the fold policy.
+  // At the end: RELEASE the pin - which means "the policy decides again", NOT "closed".  Writing false here
+  // closed blocks under the reader: a box whose content fits is always at its end, so any wheel over it - even
+  // one that scrolled the page, not the box - pinned it shut and undid their click (2026-12-10, one fix
+  // breeding the next).  Deleting the entry is the honest meaning of release; only a click records closed.
   if (det.hasAttribute("data-think")) {
     const i = +det.getAttribute("data-think");
-    const open = (m._thinkOpen = m._thinkOpen || {});
-    if (open[i] === undefined && !keep) return;        // never pinned, and being released: nothing to undo
-    open[i] = keep;
+    const pinned = (m._thinkPinned = m._thinkPinned || {});
+    if (!nearEnd(box, 48)) pinned[i] = true;
+    else delete pinned[i];                      // never touches _thinkOpen: that is the click's record
   } else if (det.hasAttribute("data-tool")) {
     const t = (m.tools || [])[+det.getAttribute("data-tool")];
-    if (t) t.open = keep;
+    if (!t) return;
+    if (!nearEnd(box, 48)) t._pinned = true;
+    else delete t._pinned;                      // never touches t.open: that is the click's record
   }
 }
 function syncError(el, m) {
