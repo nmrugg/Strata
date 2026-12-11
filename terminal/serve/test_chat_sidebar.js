@@ -396,7 +396,7 @@ function run(hooks, stored, seed, shared) {
     // chat) without driving the full inline-edit path through a stub DOM.
     "saveChat: (c) => chatStore.put(H.cleanChat(c || chat)), " +
     "renderSidebar, setBusy, send, poll, addFiles, renderAttachments, msgEl, msgActions, updateAssistant, toolHtml, renderChat, turnFailed, syncError, " +
-    "chatStore, get attStore() { return attStore; }, pinOpen, adoptRemote, dropLocalChat, " +
+    "chatStore, get attStore() { return attStore; }, pinFromScroll, adoptRemote, dropLocalChat, " +
     "queuePush, queueTake, queueWaiting, queuedEl, " +
     "openMcpForm, openMcpDelete, mcpRunsText, closeModal, get msgModal() { return msgModal; }, " +
     "resolveSys, sysRowHtml, editSysRow, renderSysCard, newChat, " +
@@ -2905,10 +2905,13 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
   // of the turn (todo #keep-boxes-open-on-interact). A thought you had scrolled into collapsed under you when
   // the run ended, and so did a tool result you were checking. The fork marked the element; upstream rebuilds
   // the element every frame, so the mark goes on the message - which is where it has to live anyway.
+  // It used to be inferred from GEOMETRY on every paint, which pinned boxes nobody ever touched and meant
+  // "Fold when done" never folded (case 135). The reader's scroll event is the trigger now.
   {
     const s87 = run({}, {});
     await wait();
     const m87 = {role: "assistant", text: "", reasoning: "a long thought", time: Date.now(), rts: [0], tools: []};
+    s87.s.messages.push(m87);
     const el87 = s87.s.msgEl(m87, 0);
     s87.s.runTurnFor(m87);
     const bub87 = el87.querySelector(".st-bubble");
@@ -2916,12 +2919,15 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
     det87.getAttribute = (k) => (k === "data-think" ? det87.dataset.think : undefined);
     det87.hasAttribute = (k) => k === "data-think";
     const body87 = makeEl(); body87.className = "st-collapse__body thinking"; body87._parent = det87;
+    body87.closest = (sel) => (sel === "details" ? det87 : (sel === ".st-msg" ? el87 : null));
     bub87.querySelectorAll = () => [body87];
     body87.clientHeight = 300; body87.scrollHeight = 1400; body87.scrollTop = 400;   // the reader is mid-way
+    s87.s.el("chat")._l["scroll"]({target: body87});          // and they moved it themselves
     s87.s.onTool(m87, {event: "start", id: "c1", name: "x"});   // a call lands: the run is over, the policy folds it
     s87.s.updateAssistant(el87, m87, true);
     assert.ok(thinkOpenIn(bub87.innerHTML || "", 0), "scrolled into: the block stays open when the run ends");
     assert.strictEqual(m87._thinkOpen[0], true, "and the choice lives on the message, not the element");
+    // the page's own follow - the box sitting at its end - is not the reader's interaction, and does not pin
     // the page's own follow - the box sitting at its end - is not the reader's interaction, and does not pin
     const m88 = {role: "assistant", text: "", reasoning: "another thought", time: Date.now(), rts: [0], tools: []};
     const el88 = s87.s.msgEl(m88, 0);
@@ -2936,8 +2942,26 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
     s87.s.onTool(m88, {event: "start", id: "c1", name: "x"});
     s87.s.updateAssistant(el88, m88, true);
     assert.ok(!thinkOpenIn(bub88.innerHTML || "", 0), "following the text is not a claim on the block: it folds");
+    // and the case the owner hit: a box that happens NOT to be at its end, with no scroll from the reader.
+    // Geometry alone must never pin it - that is what made "Fold when done" never fold.
+    const m89 = {role: "assistant", text: "", reasoning: "a third thought", time: Date.now(), rts: [0], tools: []};
+    const el89 = s87.s.msgEl(m89, 0);
+    s87.s.runTurnFor(m89);
+    const bub89 = el89.querySelector(".st-bubble");
+    const det89 = makeEl(); det89.tagName = "DETAILS"; det89.dataset.think = "0";
+    det89.getAttribute = (k) => (k === "data-think" ? det89.dataset.think : undefined);
+    det89.hasAttribute = (k) => k === "data-think";
+    const body89 = makeEl(); body89.className = "st-collapse__body thinking"; body89._parent = det89;
+    bub89.querySelectorAll = () => [body89];
+    body89.clientHeight = 300; body89.scrollHeight = 1400; body89.scrollTop = 400;   // mid-way, but never scrolled by hand
+    s87.s.onTool(m89, {event: "start", id: "c1", name: "x"});
+    s87.s.updateAssistant(el89, m89, true);
+    assert.ok(!thinkOpenIn(bub89.innerHTML || "", 0),
+              "a box that is merely not at its end does NOT pin itself open - 'Fold when done' folds");
+    assert.ok(!m89._thinkOpen || m89._thinkOpen[0] === undefined, "and nothing was recorded on the message either");
     s87.s.endTurn();
-    done.push("box-interact: scrolling inside a thinking block or a tool result pins it open for the turn; the page's own follow does not");
+    done.push("box-interact: only the reader's own scroll pins a box open for the turn; the page's follow, and a box " +
+              "that merely happens not to be at its end, do not");
   }
 
   // 89. the follow backs off when the reader fights it (todo #autoscroll-cooldown).  The follow rule has 120 px
@@ -4725,37 +4749,44 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
               "switch; the live run stays plain, and the collapsed preview stays one line");
   }
 
-  // 135. a box the reader closed stays closed.  The scroll pin (#keep-boxes-open-on-interact) records "this box
-  //      is being READ, do not fold it under the reader" - and it used to do that by WRITING t.open = true on
-  //      every paint, which overwrites an explicit click.  The owner hit it as "I can open/close a tool bubble
-  //      while it's working, but once it's finished I cannot": while a turn streams the follow rule keeps the
-  //      box at its end (no pin), and once the answer is done the box is no longer at its end, so every close
-  //      is undone by the very repaint the click caused.  Reproduced in a real DOM (jsdom, a result box 4000
-  //      tall showing 300 at the top: click to close, t.open goes straight back to true).  The stub cannot
-  //      stage that geometry inside a rebuilt bubble - it does not parse the bubble's innerHTML - so this pins
-  //      the rule at the function that decides it.
+  // 135. what pins a box open is the READER'S SCROLL, not the page reading geometry on every paint.
+  //      Two bugs from the same rule, both reported by the owner on 2026-12-10:
+  //        "I can open/close a tool bubble while it's working, but once it's finished, I cannot" - the paint
+  //          pass wrote t.open = true over the reader's own close click;
+  //        "the bubbles never close even though I have it set to Fold when Done" - the same pass pinned every
+  //          box that was not at its end, for the rest of the turn, and that pin outranks the fold policy.
+  //      pinFromScroll records the reader's choice where it has to live (on the message, keyed the way a click
+  //      keys it): scrolled away from the end holds the box open, scrolled to the end releases it.
   {
     const pn = run({}, {});
     await wait();
     const detFor = (attr, val) => { const d = {attrs: {[attr]: val}};
       d.hasAttribute = (k) => k in d.attrs; d.getAttribute = (k) => d.attrs[k]; return d; };
-    const boxIn = (det) => ({closest: (sel) => (sel === "details" ? det : null)});
-    // a tool block the reader explicitly closed: the pin must not reopen it
+    const boxIn = (det, top, height, scroll) => ({closest: (sel) => (sel === "details" ? det : null),
+                                                 clientHeight: height, scrollHeight: top, scrollTop: scroll});
+    // a tool block whose result the reader scrolled part-way through: hold it open
     const pm = {role: "assistant", text: "done", reasoning: "a thought", time: Date.now(),
                 tools: [{id: "p1", name: "fs_read", tool: "fs_read", state: "done", open: false}], _thinkOpen: {0: false}};
-    pn.s.pinOpen(pm, boxIn(detFor("data-tool", "0")));
-    pn.s.pinOpen(pm, boxIn(detFor("data-think", "0")));
-    assert.strictEqual(pm.tools[0].open, false, "a closed tool block stays closed - the pin is not a vote");
-    assert.strictEqual(pm._thinkOpen[0], false, "and so does a closed thinking block");
-    // the pin still does its actual job when nobody has chosen
+    pn.s.pinFromScroll(pm, boxIn(detFor("data-tool", "0"), 1200, 420, 100));    // 680px from the end
+    pn.s.pinFromScroll(pm, boxIn(detFor("data-think", "0"), 1200, 420, 100));
+    assert.strictEqual(pm.tools[0].open, true, "scrolled away from the end: the box is being read, hold it open");
+    assert.strictEqual(pm._thinkOpen[0], true, "for the thinking body too");
+    // and scrolling back to the end releases it, so "Fold when done" can fold again
+    pn.s.pinFromScroll(pm, boxIn(detFor("data-tool", "0"), 1200, 420, 780));    // at the end
+    pn.s.pinFromScroll(pm, boxIn(detFor("data-think", "0"), 1200, 420, 780));
+    assert.strictEqual(pm.tools[0].open, false, "scrolled to the end: released, the policy decides again");
+    assert.strictEqual(pm._thinkOpen[0], false, "thinking too");
+    // a release of something that was never pinned must not pin it the other way
     const pm2 = {role: "assistant", text: "done", reasoning: "a thought", time: Date.now(),
                  tools: [{id: "q1", name: "fs_read", tool: "fs_read", state: "done"}]};
-    pn.s.pinOpen(pm2, boxIn(detFor("data-tool", "0")));
-    pn.s.pinOpen(pm2, boxIn(detFor("data-think", "0")));
-    assert.strictEqual(pm2.tools[0].open, true, "untouched, the pin keeps a box being read open for the turn");
-    assert.strictEqual((pm2._thinkOpen || {})[0], true, "for the thinking block too");
-    done.push("close-wins-over-pin: the scroll pin records a box being read, it no longer overwrites a block " +
-              "the reader closed - which is what made finished tool and thinking blocks un-closable");
+    pn.s.pinFromScroll(pm2, boxIn(detFor("data-think", "0"), 1200, 420, 780));
+    assert.ok(!pm2._thinkOpen || pm2._thinkOpen[0] === undefined,
+              "an untouched block is left untouched - a release is not a decision");
+    // and the paint pass no longer pins anything: the fold policy is the only thing that closes a box
+    assert.ok(!/pinOpen\(/.test(pn.s.updateAssistant.toString()),
+              "updateAssistant no longer pins from geometry - that is what stopped every bubble closing");
+    done.push("scroll-pins-not-paint: a box is held open by the reader scrolling in it, released by scrolling to " +
+              "the end, and never pinned by the paint pass - which is what made 'Fold when done' never fold");
   }
 
   // 136. editing a post's attachments (the fork's case 63, which was still out when the owner asked for it

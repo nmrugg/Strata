@@ -2795,7 +2795,7 @@ function growOpenFence(bubble, html) {
   const follow = pre && nearEnd(pre, 48);
   const delta = nm[1].slice(pm[1].length);
   if (delta) code.insertAdjacentHTML("beforeend", delta);   // already escaped: an open fence is never tokenised
-  if (pre && follow) pre.scrollTop = pre.scrollHeight;
+  if (pre && follow) { pre.scrollTop = pre.scrollHeight; pre._autoTop = pre.scrollTop; }
   return true;
 }
 // The bubble is rebuilt as a string every frame that carries anything new.  It used to be written whole every
@@ -2847,23 +2847,25 @@ function turnFailed(m) { return !!m.error; }
 // The reader scrolled inside this box, so the box is theirs for the rest of the turn: record it on the
 // message, keyed the same way a click records it (m._thinkOpen by round, t.open by call). Both are stripped
 // when the next turn starts and never reach the saved record - the choice holds for the turn it was made in.
-function pinOpen(m, box) {
+function pinFromScroll(m, box) {
   const det = box.closest ? box.closest("details") : null;
   if (!det || !det.hasAttribute) return;
-  // Pin only while NOBODY has chosen.  This used to write `= true` on every paint, which overwrote the
-  // reader's own click: closing a finished tool block re-opened it, because the click's repaint ran the pin
-  // over the box that was still open and not at its end (the owner, 2026-12-10: "I can open/close a tool
-  // bubble while it's working, but once it's finished, I cannot").  While a turn streams the follow rule keeps
-  // the box at its end, so the pin never fired and the click looked fine; once the answer is done it fires on
-  // every paint.  A scroll is evidence someone is READING a block, never evidence they want it OPEN against
-  // their own click - so the explicit choice outranks it.
+  // Scrolled away from the end: the reader is in this box, so hold it open against the fold policy.
+  // Scrolled to the end: they are done with it, so release it and let the policy (and the follow rule) work.
+  // This used to be decided from GEOMETRY on every paint (`if (!at) pinOpen(...)`), which pinned boxes nobody
+  // ever touched - and the pin outranks "Fold when done", so with that setting nothing closed at all (the
+  // owner, 2026-12-10).  A scroll event is the reader's action; a scrollTop the page did not set is evidence,
+  // not a guess.  The pin still never overwrites an explicit click: `t.open` / `_thinkOpen[i]` are the reader's
+  // own record either way, and a scroll that returns to the end clears it rather than leaving it stuck.
+  const keep = !nearEnd(box, 48);
   if (det.hasAttribute("data-think")) {
     const i = +det.getAttribute("data-think");
     const open = (m._thinkOpen = m._thinkOpen || {});
-    if (open[i] === undefined) open[i] = true;
+    if (open[i] === undefined && !keep) return;        // never pinned, and being released: nothing to undo
+    open[i] = keep;
   } else if (det.hasAttribute("data-tool")) {
     const t = (m.tools || [])[+det.getAttribute("data-tool")];
-    if (t && t.open === undefined) t.open = true;
+    if (t) t.open = keep;
   }
 }
 function syncError(el, m) {
@@ -3183,12 +3185,10 @@ function updateAssistant(el, m, streaming) {
     // it did and did not do; found while driving it from serve/test_chat_sidebar.js case 30.
     const was = [...bubble.querySelectorAll(SCROLL_BOXES)].map((pre) => {
       const at = nearEnd(pre, 48);
-      // PORT (fork, todo #keep-boxes-open-on-interact): a box the reader has scrolled away from the end is a
-      // box they are READING. The fold policy would collapse it under them the moment the run ends - a thought
-      // you were part-way through, or a tool result you were checking. So the scroll counts as the reader's
-      // interaction, and the choice is recorded where it has to live: on the message, because the element is
-      // thrown away on the next frame.
-      if (!at) pinOpen(m, pre);
+      // The follow rule only: whether to keep this box pinned to its own end while it grows.  Pinning the
+      // BLOCK open used to happen here, from this same geometry, and it is what stopped "Fold when done" ever
+      // folding - boxes the reader never touched were pinned for the rest of the turn.  That decision now
+      // belongs to the reader's scroll (pinFromScroll), not to a frame that is only trying to scroll.
       return {top: pre.scrollTop, left: pre.scrollLeft, follow: at};
     });
     // read the geometry and apply the reader's pins first, then build the markup: the pins have to be in it
@@ -3207,6 +3207,7 @@ function updateAssistant(el, m, streaming) {
     for (let i = 0; i < was.length && i < now.length; i++) {
       now[i].scrollTop = was[i].follow ? now[i].scrollHeight : was[i].top;
       now[i].scrollLeft = was[i].left;
+      now[i]._autoTop = now[i].scrollTop;      // a scroll event from this must not read as the reader's
     }
   }
   // The bubble is only worth showing when there is something in it. Upstream's thinking lives in its own
@@ -3418,6 +3419,19 @@ $("chat").addEventListener("click", (e) => {
     updateAssistant(el, m, !!busy && busy.msg === m);
   }
 });
+// The reader's own scroll inside a box is the only thing that pins that box open (pinFromScroll).  scroll does
+// not bubble, so this is the capture phase on the chat container.  A scroll the page caused itself - the follow
+// rule pinning a growing box to its end - is recognised by the position it recorded and ignored, so the page
+// cannot pin or unpin on its own behalf.
+$("chat").addEventListener("scroll", (e) => {
+  const box = e.target;
+  if (!box || !box.closest) return;
+  if (box._autoTop !== undefined && box.scrollTop === box._autoTop) return;
+  const row = box.closest(".st-msg");
+  if (!row) return;
+  const m = messages[+row.dataset.i];
+  if (m) pinFromScroll(m, box);
+}, true);
 $("chat").addEventListener("toggle", (e) => {
   // PORT (fork, #think-per-round): the reader's own open/close is stored on the message, keyed by round,
   // because the bubble is rebuilt every frame and a choice kept on the element would be thrown away by the
