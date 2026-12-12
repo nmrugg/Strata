@@ -3,6 +3,7 @@
   "att.keepText": "Este navegador não guarda as imagens e arquivos completos; as conversas ficam com as miniaturas.",
   "att.keepTitle": "Originais não guardados",
   "att.openError": "Não foi possível abrir a imagem",
+  "att.openErrorText": "Não foi possível decodificar essa imagem. Recarregue a conversa e tente de novo.",
   "att.openTab": "Abrir numa nova aba",
   "att.popupBlocked": "Janela pop-up bloqueada",
   "att.popupBlockedText": "Permita pop-ups para abrir a imagem numa nova aba.",

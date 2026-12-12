@@ -396,7 +396,7 @@ function run(hooks, stored, seed, shared) {
     // chat) without driving the full inline-edit path through a stub DOM.
     "saveChat: (c) => chatStore.put(H.cleanChat(c || chat)), " +
     "renderSidebar, setBusy, send, poll, addFiles, renderAttachments, msgEl, msgActions, updateAssistant, toolHtml, renderChat, turnFailed, syncError, " +
-    "chatStore, get attStore() { return attStore; }, pinFromScroll, adoptRemote, dropLocalChat, " +
+    "openImageTab, chatStore, get attStore() { return attStore; }, pinFromScroll, adoptRemote, dropLocalChat, " +
     "queuePush, queueTake, queueWaiting, queuedEl, " +
     "openMcpForm, openMcpDelete, mcpRunsText, closeModal, get msgModal() { return msgModal; }, " +
     "resolveSys, sysRowHtml, editSysRow, renderSysCard, newChat, " +
@@ -5093,6 +5093,34 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
     assert.ok(blocks[0].includes("a settled thought"), "the first block is the thinking, unchanged since frame one");
     done.push("incremental-bubble: an unchanged bubble is never written, a grown one appends its tail instead of " +
               "re-making every block, and twelve frames of new text cost zero whole rebuilds");
+  }
+
+
+  // 143. open-in-tab takes the URL shape it is actually given.  Reported on the other stack (8095): "Can't open
+  //      image / Failed to execute 'atob' on 'Window': The string to be decoded is not correctly encoded".
+  //      There, a tool image is rendered without a src and hydrateToolImages replaces src with a blob: URL; the
+  //      enlarge handler read that src and handed it to atob.  A blob: URL has no comma to split on and is not
+  //      base64, so the decode always threw - "sometimes" only because before hydration there is no src at all.
+  //      Only a data: URL may be decoded; anything else opens as it stands, and a payload that really is
+  //      corrupt says so in words instead of showing a DOMException.
+  {
+    const ob = run({}, {});
+    await wait();
+    ob.s.openImageTab({url: "blob:http://127.0.0.1:8099/8f2c-uuid"});
+    assert.deepStrictEqual(ob.opened.slice(-1), ["blob:http://127.0.0.1:8099/8f2c-uuid"],
+                           "a blob: URL opens directly - it is already openable and it is not base64");
+    assert.strictEqual(warns(ob.s).length, 0, "and nothing is complained about");
+    ob.s.openImageTab({url: "tool-media/abc.png"});
+    assert.deepStrictEqual(ob.opened.slice(-1), ["tool-media/abc.png"], "a served path opens as it stands too");
+    ob.s.openImageTab({url: "data:image/png;base64," + btoa("a real payload")});
+    assert.ok(ob.opened.slice(-1)[0].startsWith("blob:"), "a data: URL is decoded into a blob, as ever");
+    assert.strictEqual(warns(ob.s).length, 0, "no complaint for the good ones");
+    ob.s.openImageTab({url: "data:image/png;base64,not!!base64"});
+    assert.strictEqual(warns(ob.s).length, 1, "a payload that cannot be decoded says so once");
+    assert.ok(warnText(ob.s).includes("could not be decoded"),
+              "in words a reader can act on, not a DOMException: " + warnText(ob.s));
+    done.push("open-in-tab-url-shapes: blob:/path/http open as they stand, a data: URL is decoded, and a corrupt " +
+              "payload says so plainly");
   }
 
 

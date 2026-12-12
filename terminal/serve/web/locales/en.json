@@ -3,6 +3,7 @@
   "att.keepText": "This browser will not hold the full pictures and files you attach; chats keep their small previews instead.",
   "att.keepTitle": "Originals not kept",
   "att.openError": "Can't open the picture",
+  "att.openErrorText": "That image could not be decoded. Refresh the chat and try again.",
   "att.openTab": "Open in a new tab",
   "att.popupBlocked": "Pop-up blocked",
   "att.popupBlockedText": "Allow pop-ups to open the picture in a new tab.",

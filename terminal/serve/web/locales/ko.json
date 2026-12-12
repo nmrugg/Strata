@@ -3,6 +3,7 @@
   "att.keepText": "이 브라우저는 전체 이미지와 파일을 저장할 수 없습니다. 대신 대화에 작은 미리보기가 남습니다.",
   "att.keepTitle": "원본을 저장하지 않음",
   "att.openError": "이미지를 열 수 없습니다",
+  "att.openErrorText": "해당 이미지를 디코딩할 수 없습니다. 대화를 새로 고친 후 다시 시도하세요.",
   "att.openTab": "새 탭에서 열기",
   "att.popupBlocked": "팝업이 차단되었습니다",
   "att.popupBlockedText": "이미지를 새 탭에서 열려면 팝업을 허용하세요.",

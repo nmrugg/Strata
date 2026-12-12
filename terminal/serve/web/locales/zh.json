@@ -3,6 +3,7 @@
   "att.keepText": "此浏览器无法保存完整的图片和文件；对话只会保留小预览图。",
   "att.keepTitle": "未保留原件",
   "att.openError": "无法打开图片",
+  "att.openErrorText": "无法解码该图片。请刷新对话后重试。",
   "att.openTab": "在新标签页中打开",
   "att.popupBlocked": "弹出窗口被拦截",
   "att.popupBlockedText": "允许弹出窗口，才能在新标签页中打开图片。",

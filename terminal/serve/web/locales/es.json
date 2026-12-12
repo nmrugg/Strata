@@ -3,6 +3,7 @@
   "att.keepText": "Este navegador no puede guardar las imágenes y archivos completos; los chats conservan sus vistas previas pequeñas.",
   "att.keepTitle": "No se guardan los originales",
   "att.openError": "No se puede abrir la imagen",
+  "att.openErrorText": "No se pudo decodificar esa imagen. Recarga el chat e inténtalo de nuevo.",
   "att.openTab": "Abrir en una pestaña nueva",
   "att.popupBlocked": "Ventana emergente bloqueada",
   "att.popupBlockedText": "Permite las ventanas emergentes para abrir la imagen en una pestaña nueva.",

@@ -2434,16 +2434,25 @@ function openViewer(a) {
 // rather than failing silently, because the click looked like it did nothing.
 function openImageTab(a) {
   if (!a || !a.url) return;
-  try {
-    const comma = a.url.indexOf(",");
-    const mime = ((a.url.slice(0, comma).match(/data:([^;]+)/) || [])[1]) || "image/png";
-    const bin = atob(a.url.slice(comma + 1));
-    const bytes = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-    if (!window.open(URL.createObjectURL(new Blob([bytes], {type: mime})), "_blank"))
+  const url = a.url;
+  const opened = (u) => {
+    if (!window.open(u, "_blank"))
       toast("warn", tr("att.popupBlocked", "Pop-up blocked"),
             tr("att.popupBlockedText", "Allow pop-ups to open the picture in a new tab."));
-  } catch (e) { toast("warn", tr("att.openError", "Can't open the picture"), String((e && e.message) || e)); }
+  };
+  // Only a data: URL needs decoding - and only a data: URL may be handed to atob.  A blob: URL (what a
+  // hydrated tool image's src becomes on the other branch) has no comma to split on and is not base64, so
+  // feeding one here produced "Failed to execute 'atob'... not correctly encoded" (2026-12-10).
+  if (!/^data:/i.test(url)) { opened(url); return; }
+  try {
+    const comma = url.indexOf(",");
+    const mime = ((url.slice(0, comma).match(/data:([^;,]+)/) || [])[1]) || "image/png";
+    const bin = atob(url.slice(comma + 1));
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    opened(URL.createObjectURL(new Blob([bytes], {type: mime})));
+  } catch (e) { toast("warn", tr("att.openError", "Can't open the picture"),
+                      tr("att.openErrorText", "That image could not be decoded. Refresh the chat and try again.")); }
 }
 
 function msgEl(m, i) {

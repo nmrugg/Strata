@@ -3,6 +3,7 @@
   "att.keepText": "Ce navigateur ne peut pas conserver les images et fichiers complets ; les conversations gardent leurs aperçus réduits.",
   "att.keepTitle": "Originaux non conservés",
   "att.openError": "Impossible d'ouvrir l'image",
+  "att.openErrorText": "Cette image n'a pas pu être décodée. Rechargez la conversation et réessayez.",
   "att.openTab": "Ouvrir dans un nouvel onglet",
   "att.popupBlocked": "Fenêtre surgissante bloquée",
   "att.popupBlockedText": "Autorisez les fenêtres surgissantes pour ouvrir l'image dans un nouvel onglet.",

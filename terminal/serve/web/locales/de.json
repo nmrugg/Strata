@@ -3,6 +3,7 @@
   "att.keepText": "Dieser Browser kann die vollständigen Bilder und Dateien nicht speichern; Chats behalten stattdessen ihre kleinen Vorschauen.",
   "att.keepTitle": "Originale nicht gespeichert",
   "att.openError": "Das Bild kann nicht geöffnet werden",
+  "att.openErrorText": "Dieses Bild konnte nicht dekodiert werden. Laden Sie den Chat neu und versuchen Sie es erneut.",
   "att.openTab": "In einem neuen Tab öffnen",
   "att.popupBlocked": "Popup blockiert",
   "att.popupBlockedText": "Erlaube Popups, um das Bild in einem neuen Tab zu öffnen.",
