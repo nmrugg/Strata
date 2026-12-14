@@ -97,6 +97,8 @@
   "drawer.mdTheirsNote": "on: bold, lists, code fences. off: exactly the characters it wrote",
   "drawer.medium": "Medium",
   "drawer.off": "Off",
+  "drawer.paste": "Attach a paste larger than",
+  "drawer.pasteNote": "characters: big text goes in as a file, not into the box. 0 never attaches it",
   "drawer.random": "Random",
   "drawer.reset": "Reset",
   "drawer.sampling": "Sampling and thinking",

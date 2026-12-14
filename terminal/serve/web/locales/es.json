@@ -86,6 +86,8 @@
   "drawer.mcp": "Usar herramientas de servidores MCP",
   "drawer.medium": "Medio",
   "drawer.off": "No",
+  "drawer.paste": "Adjuntar un pegado más grande que",
+  "drawer.pasteNote": "caracteres: el texto grande entra como archivo, no al cuadro. 0 nunca lo adjunta",
   "drawer.random": "Aleatoria",
   "drawer.reset": "Restablecer",
   "drawer.saved": "Ajustes del chat guardados",

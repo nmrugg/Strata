@@ -86,6 +86,8 @@
   "drawer.mcp": "Usar ferramentas de servidores MCP",
   "drawer.medium": "Médio",
   "drawer.off": "Não",
+  "drawer.paste": "Anexar uma colagem maior que",
+  "drawer.pasteNote": "caracteres: texto grande entra como arquivo, não na caixa. 0 nunca anexa",
   "drawer.random": "Aleatória",
   "drawer.reset": "Redefinir",
   "drawer.saved": "Configurações do chat salvas",

@@ -416,6 +416,11 @@
         data-i18n="drawer.editNote">edit an answer, ask for a new one, or go back to an earlier message (with an Undo)</span></span>
         <button class="st-toggle" id="s-edit" role="switch" aria-checked="false" aria-label="Edit and rewind messages" data-i18n-label="drawer.edit"></button></div>
       <div class="st-field">
+        <label class="st-label" for="s-paste"><span data-i18n="drawer.paste">Attach a paste larger than</span>
+          <span class="muted small" data-i18n="drawer.pasteNote">characters: big text goes in as a file, not into the box. 0 never attaches it</span></label>
+        <input class="st-input" id="s-paste" type="number" min="0" step="100" inputmode="numeric">
+      </div>
+      <div class="st-field">
         <label class="st-label" for="s-busy"><span data-i18n="drawer.busy">When you send while it is answering</span></label>
         <div class="seg seg--3" id="s-busy" role="radiogroup" aria-label="When you send while it is answering" data-i18n-label="drawer.busy">
           <button type="button" role="radio" data-v="wait" data-i18n="drawer.busyWait">Wait</button><button type="button" role="radio" data-v="queue" data-i18n="drawer.busyQueue">Send after</button>

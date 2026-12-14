@@ -2313,7 +2313,12 @@ function markdown(text) {
 // values untouched counts as "not set" too.
 const DEFAULTS = {thinking: "high", temperature: 1.0, top_p: 0.95, top_k: 20, max: "", seed: "", show: "live", esp: true, mcp: true, math: false,
                   mdtheirs: true, mdmine: false,
-                  chatList: true, chatEdit: false, whileBusy: "wait"};
+                  chatList: true, chatEdit: false, whileBusy: "wait",
+                  // a paste longer than this goes in as a file rather than into the box; 0 never does.
+                  // A wall of text in an autosizing textarea is a layout cost, and the model reads an
+                  // attached file as a fenced block either way - but the chip carries "use as text", so a
+                  // reader who wants it in the box can still have it.
+                  pasteAttach: 2000};
 // PORT (fork, #drawer-one-fold-switch): one control for a question the page used to answer with four
 // switches that contradicted each other. Old stored settings are migrated on load, so a browser that has
 // "openthink"/"autofold" objects from an earlier page keeps its meaning instead of resetting.
@@ -4203,7 +4208,10 @@ $("file").onchange = () => { addFiles($("file").files); $("file").value = ""; };
 // mitigation they asked for rather than the diagnosis - and it is the right shape anyway: a wall of text in a
 // textarea that autosizes on every input is a layout cost, and the model reads an attached file as a fenced
 // block either way.  Small pastes keep behaving like typing.
-const PASTE_ATTACH_CHARS = 2000;
+function pasteAttachLimit() {
+  const n = Number(settings.pasteAttach);
+  return Number.isFinite(n) ? Math.max(0, Math.round(n)) : DEFAULTS.pasteAttach;   // 0 means never attach
+}
 function attachPastedText(text) {
   const entry = {kind: "file", name: "pasted-text.txt", text};
   entry.att = attStore.keep(text, {name: entry.name, mime: "text/plain"});
@@ -4222,7 +4230,8 @@ $("input").addEventListener("paste", (e) => {
   const files = [...(cd.files || [])];
   if (files.length) { e.preventDefault(); addFiles(files); return; }
   const text = typeof cd.getData === "function" ? cd.getData("text/plain") : "";
-  if (text.length > PASTE_ATTACH_CHARS) { e.preventDefault(); attachPastedText(text); }
+  const limit = pasteAttachLimit();
+  if (limit > 0 && text.length > limit) { e.preventDefault(); attachPastedText(text); }
 });
 
 // ------------------------------------------------------------------ the chat settings drawer
@@ -4252,6 +4261,10 @@ function loadDrawer(s = settings) {
   $("s-share").setAttribute("aria-checked", String(sharedOn));
   $("s-list").setAttribute("aria-checked", String(!!s.chatList));
   $("s-edit").setAttribute("aria-checked", String(!!s.chatEdit));
+  // a browser that saved settings before this switch existed gets the default rather than 0 (which would
+  // silently disable the behaviour)
+  $("s-paste").value = Number.isFinite(+s.pasteAttach) && s.pasteAttach !== "" && s.pasteAttach != null
+    ? Math.max(0, Math.round(+s.pasteAttach)) : DEFAULTS.pasteAttach;
   for (const b of $("s-busy").children) b.setAttribute("aria-checked", String(b.dataset.v === (s.whileBusy || "wait")));
   outputs();
 }
@@ -4327,7 +4340,8 @@ function drawerSettings() {
           mdtheirs: checked("s-mdtheirs"), mdmine: checked("s-mdmine"),
           chatList: locked ? !!settings.chatList : checked("s-list"),
           chatEdit: locked ? !!settings.chatEdit : checked("s-edit"),
-          whileBusy: segValue("s-busy") || "wait"};
+          whileBusy: segValue("s-busy") || "wait",
+          pasteAttach: Math.max(0, Math.round(Number($("s-paste").value)) || 0)};
 }
 // Only keys the drawer actually manages are compared: a key in DEFAULTS that this panel has no control for
 // would never differ, and a key the drawer does not manage must not reach here (LESSONS.md).

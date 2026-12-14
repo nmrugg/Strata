@@ -86,6 +86,8 @@
   "drawer.mcp": "Utiliser les outils des serveurs MCP",
   "drawer.medium": "Moyen",
   "drawer.off": "Désactivé",
+  "drawer.paste": "Joindre une insertion plus grande que",
+  "drawer.pasteNote": "caractères : le gros texte entre comme fichier, pas dans la zone. 0 ne l'attache jamais",
   "drawer.random": "Aléatoire",
   "drawer.reset": "Réinitialiser",
   "drawer.saved": "Réglages de la conversation enregistrés",

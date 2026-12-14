@@ -84,6 +84,8 @@
   "drawer.mcp": "使用 MCP 服务器的工具",
   "drawer.medium": "中",
   "drawer.off": "关",
+  "drawer.paste": "大于以下字符数的粘贴作为文件附加",
+  "drawer.pasteNote": "个字符：大段文本作为文件加入，而非输入框。0 表示从不附加",
   "drawer.random": "随机",
   "drawer.reset": "重置",
   "drawer.saved": "聊天设置已保存",

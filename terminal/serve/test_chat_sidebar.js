@@ -5224,6 +5224,46 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
               "the right box; picture chips have no such button");
   }
 
+  // 147. the paste threshold is a setting, and 0 turns the behaviour off.  A fixed 2000 characters is my
+  //      guess about where a paste stops being text and starts being a document; whose guess it should be is
+  //      the reader's, and someone who wants big pastes to stay in the box should be able to say so.
+  {
+    const st = run({}, {});
+    await wait();
+    assert.strictEqual(st.s.DEFAULTS.pasteAttach, 2000, "the default is 2000 characters");
+    // the drawer control is wired both ways: it shows the setting, and it feeds the setting back
+    st.s.el("s-paste").value = "1234";
+    assert.strictEqual(st.s.drawerSettings().pasteAttach, 1234, "the drawer reads the number you typed");
+    st.s.el("s-paste").value = "0";
+    assert.strictEqual(st.s.drawerSettings().pasteAttach, 0, "and 0 is a value, not an empty field");
+    st.s.el("s-paste").value = "  ";
+    assert.strictEqual(st.s.drawerSettings().pasteAttach, 0, "an empty field is 0, never NaN");
+    st.s.el("s-paste").value = "-5";
+    assert.strictEqual(st.s.drawerSettings().pasteAttach, 0, "a negative number is clamped, not honoured");
+    st.s.loadDrawer({pasteAttach: 750});
+    // String(): the stub keeps a plain property, while a real input's value getter always returns a string -
+    // the page assigns a number, which is correct for both
+    assert.strictEqual(String(st.s.el("s-paste").value), "750", "and opening the drawer shows what is saved");
+    const paste = (chars) => { let prevented = 0;
+      st.s.el("input")._l["paste"]({preventDefault() { prevented++; },
+                                    clipboardData: {files: [], getData: () => "x".repeat(chars)}});
+      return prevented; };
+    st.s.setSettings({pasteAttach: 0});
+    assert.strictEqual(paste(5000), 0, "0 disables it: a big paste goes to the box like any other");
+    assert.strictEqual(st.s.attachments.length, 0, "and nothing was attached");
+    st.s.setSettings({pasteAttach: 50});
+    assert.strictEqual(paste(100), 1, "a lower threshold takes over a smaller paste");
+    assert.strictEqual(st.s.attachments.length, 1, "which went in as a file");
+    assert.strictEqual(paste(40), 0, "under the threshold: still the browser's business");
+    assert.strictEqual(st.s.attachments.length, 1, "and nothing new was attached");
+    // a browser that saved settings before the switch existed gets the default, not 0
+    const old = run({}, {"strata.sampling": JSON.stringify({chatList: true, thinking: "high"})});
+    await wait();
+    assert.strictEqual(old.s.settings.pasteAttach, 2000, "an older saved profile gets the default, not silence");
+    done.push("paste-threshold-setting: the limit is a drawer setting (default 2000), 0 disables the behaviour, " +
+              "and a browser with older saved settings gets the default");
+  }
+
 
   console.log(done.map((d) => "ok - " + d).join("\n"));
   // The scoreboard for the port: how many page functions the tests still reach for that the page does not

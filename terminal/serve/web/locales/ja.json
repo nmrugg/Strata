@@ -84,6 +84,8 @@
   "drawer.mcp": "MCP サーバーのツールを使う",
   "drawer.medium": "中",
   "drawer.off": "オフ",
+  "drawer.paste": "次の文字数を超える貼り付けをファイルとして添付",
+  "drawer.pasteNote": "文字以上：大きいテキストは入力欄ではなくファイルとして入ります。0 で無効",
   "drawer.random": "ランダム",
   "drawer.reset": "リセット",
   "drawer.saved": "チャット設定を保存しました",

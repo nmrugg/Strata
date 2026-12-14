@@ -84,6 +84,8 @@
   "drawer.mcp": "MCP 서버의 도구 사용",
   "drawer.medium": "보통",
   "drawer.off": "끔",
+  "drawer.paste": "다음 글자 수보다 큰 붙여넣기 첨부",
+  "drawer.pasteNote": "자 이상: 큰 텍스트는 상자 대신 파일로 들어갑니다. 0이면 첨부하지 않음",
   "drawer.random": "무작위",
   "drawer.reset": "초기화",
   "drawer.saved": "채팅 설정을 저장했습니다",

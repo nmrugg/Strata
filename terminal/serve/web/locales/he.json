@@ -91,6 +91,8 @@
   "drawer.mcp": "שימוש בכלים משרתי MCP",
   "drawer.medium": "בינוני",
   "drawer.off": "כבוי",
+  "drawer.paste": "צרף הדבקה גדולה מ־",
+  "drawer.pasteNote": "תווים: טקסט גדול נכנס כקובץ, לא לתיבה. 0 לעולם לא יצמיד",
   "drawer.random": "אקראי",
   "drawer.reset": "איפוס",
   "drawer.saved": "הגדרות הצ'אט נשמרו",

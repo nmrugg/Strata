@@ -86,6 +86,8 @@
   "drawer.mcp": "Werkzeuge von MCP-Servern nutzen",
   "drawer.medium": "Mittel",
   "drawer.off": "Aus",
+  "drawer.paste": "Eingefügten Text als Datei anhängen ab",
+  "drawer.pasteNote": "Zeichen: großer Text wird als Datei eingefügt, nicht ins Feld. 0 hängt nie etwas an",
   "drawer.random": "Zufällig",
   "drawer.reset": "Zurücksetzen",
   "drawer.saved": "Chat-Einstellungen gespeichert",
