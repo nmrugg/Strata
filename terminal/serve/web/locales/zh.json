@@ -113,6 +113,8 @@
   "drawer.untilDone": "直到完成",
   "edit.attach": "附加文件",
   "export.nothing": "还没有可保存的内容",
+  "file.asText": "作为文本使用",
+  "file.asTextTitle": "将其作为纯文本移入消息",
   "file.big": "文件太大",
   "file.bigText": "{name} 超过 512 KB。",
   "file.binaryText": "{name} 看起来是二进制文件。",

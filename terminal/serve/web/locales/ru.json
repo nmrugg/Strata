@@ -119,6 +119,8 @@
   "drawer.untilDone": "До конца",
   "edit.attach": "Прикрепить файл",
   "export.nothing": "Пока нечего сохранять",
+  "file.asText": "Использовать как текст",
+  "file.asTextTitle": "Переместить это в сообщение как обычный текст",
   "file.big": "Файл слишком большой",
   "file.bigText": "{name} больше 512 КБ.",
   "file.binaryText": "{name} похож на двоичный файл.",

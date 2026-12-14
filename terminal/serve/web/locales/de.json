@@ -115,6 +115,8 @@
   "drawer.untilDone": "Bis fertig",
   "edit.attach": "Eine Datei anhängen",
   "export.nothing": "Noch nichts zu speichern",
+  "file.asText": "Als Text verwenden",
+  "file.asTextTitle": "Diesen Inhalt als einfachen Text in die Nachricht übernehmen",
   "file.big": "Datei zu groß",
   "file.bigText": "{name} ist größer als 512 KB.",
   "file.binaryText": "{name} sieht nach einer Binärdatei aus.",

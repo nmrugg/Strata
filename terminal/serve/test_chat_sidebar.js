@@ -5177,6 +5177,54 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
   }
 
 
+  // 146. a text attachment can be turned back into ordinary text.  The paste rule sends a wall of text to a
+  //      file; the reader may disagree, so the chip carries a way back.  It belongs on FILE chips only - a
+  //      picture has no text to move - and in the edit box it has to land in the box being edited, not in the
+  //      composer.
+  {
+    const at = run({}, {});
+    await wait();
+    at.s.addFiles([{name: "notes.txt", type: "text/plain", size: 12, text: "the quarterly numbers"}]);
+    await wait();
+    assert.strictEqual(at.s.attachments.length, 1, "a text file attached");
+    const chip = at.s.el("attachments").children[0];
+    const buttons = chip.children.filter((c) => (c.className || "").includes("st-btn"));
+    assert.strictEqual(buttons.length, 2, "the file chip carries a use-as-text button and a remove button");
+    at.s.el("input").value = "summarise this:";
+    buttons[0].onclick();                                     // use as text
+    assert.strictEqual(at.s.attachments.length, 0, "the attachment is gone");
+    assert.strictEqual(at.s.el("input").value, "summarise this:\n\nthe quarterly numbers",
+                       "its text went into the box, after what was already typed");
+    // a picture chip gets no such button - there is no text in it
+    const pic = run({fetch: async (u) => (u === "health"
+      ? {ok: true, json: async () => ({status: "ok", model: "m", max_context: 4096, images: true, loaded: true})}
+      : {ok: true, json: async () => ({}), text: async () => ""})}, {});
+    await wait();
+    pic.s.addFiles([{name: "p.png", type: "image/png", size: 8, url: "data:image/png;base64,AAA"}]);
+    await wait();
+    const pchip = pic.s.el("attachments").children[0];
+    assert.strictEqual(pchip.children.filter((c) => (c.className || "").includes("st-btn")).length, 1,
+                       "a picture chip keeps only the remove button");
+    // and inside an edit box, the text lands in the box being edited
+    const eb = run({}, {});
+    await wait();
+    const em = {role: "user", text: "look", time: Date.now(), images: [], files: [{name: "n.txt", text: "file body"}]};
+    eb.s.messages.push(em);
+    const erow = eb.s.msgEl(em, 0); eb.s.el("chat").appendChild(erow);
+    const editAt = (row) => { const o = {closest: (s) => (s === "[data-msg-edit]" ? o : (s === ".st-msg" ? row : null))}; return o; };
+    eb.s.el("chat")._l["click"]({target: editAt(erow)});
+    const ebox = erow.children.find((c) => (c.className || "").includes("msg-edit"));
+    const echip = ebox.children.find((c) => (c.className || "").includes("attachments")).children[0];
+    const ebtn = echip.children.filter((c) => (c.className || "").includes("st-btn"))[0];
+    ebtn.onclick();
+    const eta = ebox.children.find((c) => (c.className || "").includes("msg-edit__ta"));
+    assert.ok((eta.value || "").includes("file body"), "in the edit box, the text lands in the box being edited");
+    assert.strictEqual(eb.s.el("input").value, "", "and the composer is left alone");
+    done.push("text-attachment-to-text: a file chip carries a use-as-text button that moves its contents into " +
+              "the right box; picture chips have no such button");
+  }
+
+
   console.log(done.map((d) => "ok - " + d).join("\n"));
   // The scoreboard for the port: how many page functions the tests still reach for that the page does not
   // have. It shrinks as features land, and at zero this harness means what it meant before the rewrite.

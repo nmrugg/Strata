@@ -929,13 +929,13 @@ function openEditBox(el, m, mode) {
     attachBtn.setAttribute("aria-label", tr("edit.attach", "Attach a file"));
     attachBtn.innerHTML = icon("attach");
     attachBtn.onclick = () => { if (fileIn.click) fileIn.click(); };
-    renderAttachments(edits, attachBox);
+    renderAttachments(edits, attachBox, ta);
     edits.forEach((a) => {
       if (a.att == null || (a.url != null && a.kind !== "file") || a.text != null) return;
       attStore.get(a.att).then((data) => {
         if (data == null || !edits.includes(a)) return;      // cleared, or the box was closed meanwhile
         if (a.kind === "file") a.text = data; else a.url = data;
-        renderAttachments(edits, attachBox);
+        renderAttachments(edits, attachBox, ta);
       });
     });
   }
@@ -4138,7 +4138,19 @@ function userText(m) {
 }
 // The composer's list by default; the edit box (todo #edit-posts, case 63) passes its own list and container
 // so a post's attachments can be removed or added without touching what is waiting to be sent.
-function renderAttachments(list = attachments, box = $("attachments")) {
+// Put a text attachment's contents into the box instead: the paste rule sends a wall of text to a file, and
+// the reader may disagree.  Files only - a picture chip has no text to move.  `ta` is the box it lands in, so
+// an edit box converts into the post being edited rather than into the composer.
+function attachAsText(a, list, box, ta) {
+  const at = list.indexOf(a);
+  if (at < 0 || typeof a.text !== "string") return;
+  ta.value = (ta.value.trim() ? ta.value.replace(/\s+$/, "") + "\n\n" : "") + a.text;
+  list.splice(at, 1);
+  renderAttachments(list, box, ta);
+  autosize();
+  if (ta === $("input")) $("input").focus();
+}
+function renderAttachments(list = attachments, box = $("attachments"), ta = $("input")) {
   box.hidden = !list.length;
   box.innerHTML = "";
   list.forEach((a, i) => {
@@ -4150,10 +4162,19 @@ function renderAttachments(list = attachments, box = $("attachments")) {
     // the chip body opens the viewer - what is about to be sent should be readable before it is.  The Remove
     // button lives inside the chip, so a click that reaches here from that button is not a click on the chip.
     c.onclick = (e) => { if (e && e.target && e.target.closest && e.target.closest("button")) return; openViewer(a); };
+    if (a.kind === "file" && typeof a.text === "string") {
+      const asText = document.createElement("button");
+      asText.type = "button"; asText.className = "st-btn st-btn--icon";
+      asText.setAttribute("aria-label", tr("file.asText", "Use as text"));
+      asText.title = tr("file.asTextTitle", "Move this into the message as plain text");
+      asText.innerHTML = icon("edit");
+      asText.onclick = () => attachAsText(a, list, box, ta);
+      c.appendChild(asText);
+    }
     const x = document.createElement("button");
     x.type = "button"; x.className = "st-btn st-btn--icon"; x.setAttribute("aria-label", tr("file.remove", "Remove"));
     x.innerHTML = icon("trash");
-    x.onclick = () => { list.splice(i, 1); renderAttachments(list, box); };
+    x.onclick = () => { list.splice(i, 1); renderAttachments(list, box, ta); };
     c.appendChild(x);
     box.appendChild(c);
   });

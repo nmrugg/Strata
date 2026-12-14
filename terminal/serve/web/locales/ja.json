@@ -113,6 +113,8 @@
   "drawer.untilDone": "最後まで",
   "edit.attach": "ファイルを添付",
   "export.nothing": "保存するものがまだありません",
+  "file.asText": "テキストとして使う",
+  "file.asTextTitle": "この内容をプレーンテキストとしてメッセージに入れます",
   "file.big": "ファイルが大きすぎます",
   "file.bigText": "{name} は 512 KB を超えています。",
   "file.binaryText": "{name} はバイナリファイルのようです。",

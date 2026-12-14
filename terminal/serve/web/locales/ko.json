@@ -113,6 +113,8 @@
   "drawer.untilDone": "끝까지",
   "edit.attach": "파일 첨부",
   "export.nothing": "아직 저장할 내용이 없습니다",
+  "file.asText": "텍스트로 사용",
+  "file.asTextTitle": "이 내용을 일반 텍스트로 메시지에 넣습니다",
   "file.big": "파일이 너무 큽니다",
   "file.bigText": "{name}은(는) 512 KB를 넘습니다.",
   "file.binaryText": "{name}은(는) 바이너리 파일 같습니다.",

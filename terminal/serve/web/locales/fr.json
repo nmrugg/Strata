@@ -115,6 +115,8 @@
   "drawer.untilDone": "Jusqu’à la fin",
   "edit.attach": "Joindre un fichier",
   "export.nothing": "Rien à enregistrer pour l’instant",
+  "file.asText": "Utiliser comme texte",
+  "file.asTextTitle": "Déplacer ce contenu dans le message en texte brut",
   "file.big": "Fichier trop volumineux",
   "file.bigText": "{name} dépasse 512 Ko.",
   "file.binaryText": "{name} ressemble à un fichier binaire.",
