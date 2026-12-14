@@ -5091,6 +5091,25 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
     const blocks = ibub._blocks || [];
     assert.ok(blocks.length >= 2, "the bubble tracks its own top-level blocks: " + blocks.length);
     assert.ok(blocks[0].includes("a settled thought"), "the first block is the thinking, unchanged since frame one");
+    // and the case that defeated the reuse entirely: a LIVE thinking run.  The thinking block is the first
+    // block, so when its body grows the block diff starts at zero and every settled block is re-made with it
+    // (the owner, 2026-12-10: "it keeps recreating the entire div every time... impossible to select anything").
+    const sm = {role: "assistant", text: "", reasoning: "a thought in progress", time: Date.now(), rts: [0], tools: []};
+    ib.s.messages.push(sm);
+    const srow = ib.s.msgEl(sm, 0); ib.s.el("chat").appendChild(srow);
+    ib.s.runTurnFor(sm);
+    const sbub = srow.querySelector(".st-bubble");
+    ib.s.updateAssistant(srow, sm, true);     // the first live frame: the body switches from markdown to
+    const sSets = sbub._sets || 0;            // plain as the run becomes live, so it is a real change
+    sm.reasoning += " more";
+    ib.s.updateAssistant(srow, sm, true);
+    assert.strictEqual(sbub._sets, sSets, "and after that frame, growth is in place: no whole-bubble write");
+    sm.reasoning += " and it keeps thinking and thinking";
+    ib.s.updateAssistant(srow, sm, true);
+    assert.strictEqual(sbub._sets, sSets,
+                       "a growing thought does not re-make the bubble - it grows in place");
+    assert.ok((ibub._html || "").length > 0);
+    ib.s.endTurn();
     done.push("incremental-bubble: an unchanged bubble is never written, a grown one appends its tail instead of " +
               "re-making every block, and twelve frames of new text cost zero whole rebuilds");
   }
@@ -5121,6 +5140,40 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
               "in words a reader can act on, not a DOMException: " + warnText(ob.s));
     done.push("open-in-tab-url-shapes: blob:/path/http open as they stand, a data: URL is decoded, and a corrupt " +
               "payload says so plainly");
+  }
+
+
+  // 145. a big paste goes in as a file.  The owner, on both stacks: pasting more than a few hundred words
+  //      freezes the page.  I could not reproduce the freeze headlessly, so this is the mitigation they asked
+  //      for, not a diagnosis - and it is the right shape regardless: a wall of text in a box that autosizes
+  //      on every input is a layout cost, and the model reads an attached file as a fenced block either way.
+  {
+    const ps = run({}, {});
+    await wait();
+    let prevented = 0;
+    const big = {preventDefault() { prevented++; }, clipboardData: {files: [], getData: () => "word ".repeat(600)}};
+    ps.s.el("input")._l["paste"](big);
+    assert.strictEqual(prevented, 1, "a big paste is taken over");
+    assert.strictEqual(ps.s.el("input").value, "", "and nothing lands in the box");
+    assert.strictEqual(ps.s.attachments.length, 1, "it becomes an attachment");
+    assert.strictEqual(ps.s.attachments[0].kind, "file");
+    assert.strictEqual(ps.s.attachments[0].name, "pasted-text.txt");
+    assert.ok(ps.s.attachments[0].text.startsWith("word "), "with the text itself");
+    assert.ok(ps.s.attachments[0].att, "kept in the attachment store like any other file, so it survives a reload");
+    assert.strictEqual(ps.s.el("toasts").children.filter((c) => (c.className || "").includes("st-toast--info")).length, 1,
+                       "and the reader is told where it went");
+    const small = {preventDefault() { prevented++; }, clipboardData: {files: [], getData: () => "a short note"}};
+    ps.s.el("input")._l["paste"](small);
+    assert.strictEqual(prevented, 1, "a small paste is left alone - the box handles it as typing");
+    // and a real file on the clipboard still wins over the text
+    const withFile = {preventDefault() { prevented++; },
+                      clipboardData: {files: [{name: "a.txt", type: "text/plain", size: 4, text: "hi"}], getData: () => "x".repeat(5000)}};
+    ps.s.el("input")._l["paste"](withFile);
+    assert.strictEqual(prevented, 2, "a clipboard file is handled as a file, not as pasted text");
+    await wait();                                   // addFiles reads the file before it lands in the list
+    assert.strictEqual(ps.s.attachments.length, 2, "and it went through the one attach gate");
+    done.push("big-paste-becomes-a-file: a paste over 2000 characters attaches as pasted-text.txt with a word " +
+              "about where it went; small pastes and clipboard files are untouched");
   }
 
 

@@ -2874,6 +2874,41 @@ function topBlocks(html) {
   if (start < html.length) out.push(html.slice(start));
   return out;
 }
+// A live thinking run grows inside its own body.  Because that block is usually the FIRST block of the turn,
+// the block diff starts at zero and the reuse below has nothing in common to keep - so the whole bubble is
+// re-made on every token, which is what "it keeps recreating the entire div" and "impossible to select
+// anything" describe (2026-12-10).  Grow the body where it stands, the same trick as an open code fence: the
+// element, its scroll and any selection in it all survive.
+const THINK_BODY = /<div class="st-collapse__body thinking[^"]*"><p class="md-plain">([\s\S]*?)<\/p><\/div>/g;
+const THINK_PREVIEW = /<span class="think-preview muted">([\s\S]*?)<\/span>/g;
+function lastMatch(s, re) { const all = [...s.matchAll(re)]; return all.length ? all[all.length - 1] : null; }
+function growThinkingBody(bubble, html) {
+  const prev = bubble._html || "";
+  if (!prev) return false;
+  const la = lastMatch(prev, THINK_BODY), lb = lastMatch(html, THINK_BODY);
+  if (!la || !lb) return false;
+  // after the body: identical, or a later block changed and this is a real change
+  if (prev.slice(la.index + la[0].length) !== html.slice(lb.index + lb[0].length)) return false;
+  if (!lb[1].startsWith(la[1])) return false;             // re-flowed (markdown changed shape), not grown
+  // before the body: the one-line preview in the summary grows with the run too, so it is allowed to differ -
+  // nothing else may. (Hidden by CSS while the block is open, and it is a single span either way.)
+  const pa = prev.slice(0, la.index), pb = html.slice(0, lb.index);
+  const va = lastMatch(pa, THINK_PREVIEW), vb = lastMatch(pb, THINK_PREVIEW);
+  if (va && vb) {
+    if (pa.slice(0, va.index) !== pb.slice(0, vb.index)) return false;
+    if (pa.slice(va.index + va[0].length) !== pb.slice(vb.index + vb[0].length)) return false;
+  } else if (pa !== pb) return false;
+  const body = bubble.querySelector(".st-collapse__body.thinking");
+  const para = body && body.querySelector(".md-plain");
+  if (!para) return false;
+  const delta = lb[1].slice(la[1].length);
+  if (delta) para.insertAdjacentHTML("beforeend", delta);  // already escaped; the plain body carries no tags
+  if (va && vb && vb[1] !== va[1]) {
+    const span = bubble.querySelector(".think-preview");
+    if (span) { span.innerHTML = ""; span.insertAdjacentHTML("beforeend", vb[1]); }
+  }
+  return true;
+}
 function writeBubble(bubble, html) { bubble.innerHTML = html; bubble._blocks = topBlocks(html); bubble._html = html; }
 function paintBubble(bubble, next) {
   const prev = bubble._html || "";
@@ -3248,6 +3283,8 @@ function updateAssistant(el, m, streaming) {
     const next = answerHtml(m);
     if (growOpenFence(bubble, next)) {
       bubble._html = next;                          // an open fence is appended to, never rebuilt
+    } else if (growThinkingBody(bubble, next)) {
+      bubble._html = next;                          // a live thought grows in its own body, same reason
     } else {
       paintBubble(bubble, next);                    // identical: no write at all; grown: only the tail
       if (settings.math) StrataMath.hydrate(bubble);
@@ -3368,6 +3405,9 @@ function scrollDown(force) {
   s.addEventListener("wheel", (e) => { touch(); if (e.deltaY < 0 && s.scrollTop > 0) stickToBottom = false; }, {passive: true});
   s.addEventListener("touchmove", touch, {passive: true});
   s.addEventListener("pointerdown", touch, {passive: true});
+  // (the wheel listener above already covers wheels over inner boxes - scroll events do not bubble, wheel
+  // events do. I added a second one thinking it was missing; it was not, and case 89 already drives it.)
+  s.addEventListener("touchmove", touch, {passive: true});
   s.addEventListener("keydown", (e) => {
     touch();
     if (["PageUp", "ArrowUp", "Home"].includes(e.key) && e.target === s && s.scrollTop > 0) stickToBottom = false;
@@ -4137,13 +4177,31 @@ for (const id of ["chat", "composer"]) {
   });
 }
 $("file").onchange = () => { addFiles($("file").files); $("file").value = ""; };
+// A large paste goes in as an attachment, not into the box.  The owner, 2026-12-10: pasting more than a few
+// hundred words freezes the page on both stacks.  I could not reproduce that headlessly, so this is the
+// mitigation they asked for rather than the diagnosis - and it is the right shape anyway: a wall of text in a
+// textarea that autosizes on every input is a layout cost, and the model reads an attached file as a fenced
+// block either way.  Small pastes keep behaving like typing.
+const PASTE_ATTACH_CHARS = 2000;
+function attachPastedText(text) {
+  const entry = {kind: "file", name: "pasted-text.txt", text};
+  entry.att = attStore.keep(text, {name: entry.name, mime: "text/plain"});
+  attachments.push(entry);
+  renderAttachments(); autosize();
+  toast("info", tr("file.pastedBig", "Pasted text attached"),
+        tr("file.pastedBigText", "{n} characters went in as a file instead of into the box. Send it with your question, or remove it above.",
+           {n: text.length}), 6000);
+}
 $("input").addEventListener("paste", (e) => {
   // PORT (fork, item paste-a-file): anything the clipboard carries as a FILE is an attachment. Upstream took
   // image/* only, and only while health.images happened to be true - so a text file copied from the file
   // manager did nothing at all, and a picture did nothing in a tab whose health had gone stale. addFiles() is
   // the one gate: it knows what this model can take, and says so out loud when it cannot.
-  const files = [...(((e.clipboardData || {}).files) || [])];
-  if (files.length) { e.preventDefault(); addFiles(files); }
+  const cd = e.clipboardData || {};
+  const files = [...(cd.files || [])];
+  if (files.length) { e.preventDefault(); addFiles(files); return; }
+  const text = typeof cd.getData === "function" ? cd.getData("text/plain") : "";
+  if (text.length > PASTE_ATTACH_CHARS) { e.preventDefault(); attachPastedText(text); }
 });
 
 // ------------------------------------------------------------------ the chat settings drawer

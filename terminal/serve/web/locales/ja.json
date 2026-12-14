@@ -120,6 +120,8 @@
   "file.notTextOnly": "{name}: テキストファイル (コード、メモ、ログ、データ) を添付してください。",
   "file.notTextPictures": "{name}: テキストファイル (コード、メモ、ログ、データ) または画像を添付してください。",
   "file.pasted": "貼り付けた画像",
+  "file.pastedBig": "貼り付けたテキストを添付しました",
+  "file.pastedBigText": "{n} 文字は入力欄ではなくファイルとして追加されました。質問と一緒に送信するか、上で削除してください。",
   "file.pictureBig": "画像が大きすぎます",
   "file.pictureBigText": "{name} は 20 MB を超えています。",
   "file.picturesOff": "画像はオフです",

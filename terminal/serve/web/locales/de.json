@@ -122,6 +122,8 @@
   "file.notTextOnly": "{name}: Hängen Sie Textdateien an (Code, Notizen, Protokolle, Daten).",
   "file.notTextPictures": "{name}: Hängen Sie Textdateien (Code, Notizen, Protokolle, Daten) oder Bilder an.",
   "file.pasted": "eingefügtes Bild",
+  "file.pastedBig": "Eingefügter Text angehängt",
+  "file.pastedBigText": "{n} Zeichen wurden als Datei eingefügt, nicht in das Feld. Sende sie mit deiner Frage oder entferne sie oben.",
   "file.pictureBig": "Bild zu groß",
   "file.pictureBigText": "{name} ist größer als 20 MB.",
   "file.picturesOff": "Bilder sind aus",

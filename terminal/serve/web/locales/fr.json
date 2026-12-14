@@ -122,6 +122,8 @@
   "file.notTextOnly": "{name} : joignez des fichiers texte (code, notes, journaux, données).",
   "file.notTextPictures": "{name} : joignez des fichiers texte (code, notes, journaux, données) ou des images.",
   "file.pasted": "image collée",
+  "file.pastedBig": "Texte collé joint",
+  "file.pastedBigText": "{n} caractères ont été ajoutés comme fichier, pas dans la zone de saisie. Envoyez-le avec votre question ou retirez-le ci-dessus.",
   "file.pictureBig": "Image trop volumineuse",
   "file.pictureBigText": "{name} dépasse 20 Mo.",
   "file.picturesOff": "Les images sont désactivées",

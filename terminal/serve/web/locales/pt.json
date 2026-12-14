@@ -122,6 +122,8 @@
   "file.notTextOnly": "{name}: anexe arquivos de texto (código, notas, logs, dados).",
   "file.notTextPictures": "{name}: anexe arquivos de texto (código, notas, logs, dados) ou imagens.",
   "file.pasted": "imagem colada",
+  "file.pastedBig": "Texto colado anexado",
+  "file.pastedBigText": "{n} caracteres entraram como arquivo, não na caixa. Envie com sua pergunta ou remova acima.",
   "file.pictureBig": "Imagem grande demais",
   "file.pictureBigText": "{name} passa de 20 MB.",
   "file.picturesOff": "As imagens estão desativadas",

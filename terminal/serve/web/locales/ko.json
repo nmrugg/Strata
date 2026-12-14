@@ -120,6 +120,8 @@
   "file.notTextOnly": "{name}: 텍스트 파일(코드, 메모, 로그, 데이터)을 첨부하세요.",
   "file.notTextPictures": "{name}: 텍스트 파일(코드, 메모, 로그, 데이터) 또는 이미지를 첨부하세요.",
   "file.pasted": "붙여넣은 이미지",
+  "file.pastedBig": "붙여넣은 텍스트 첨부됨",
+  "file.pastedBigText": "{n}자가 입력란 대신 파일로 추가되었습니다. 질문과 함께 보내거나 위에서 삭제하세요.",
   "file.pictureBig": "이미지가 너무 큽니다",
   "file.pictureBigText": "{name}은(는) 20 MB를 넘습니다.",
   "file.picturesOff": "이미지가 꺼져 있습니다",

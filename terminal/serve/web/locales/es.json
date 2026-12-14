@@ -122,6 +122,8 @@
   "file.notTextOnly": "{name}: adjunta archivos de texto (código, notas, registros, datos).",
   "file.notTextPictures": "{name}: adjunta archivos de texto (código, notas, registros, datos) o imágenes.",
   "file.pasted": "imagen pegada",
+  "file.pastedBig": "Texto pegado adjunto",
+  "file.pastedBigText": "{n} caracteres se agregaron como archivo, no al cuadro. Envíalo con tu pregunta o quítalo de arriba.",
   "file.pictureBig": "Imagen demasiado grande",
   "file.pictureBigText": "{name} supera los 20 MB.",
   "file.picturesOff": "Las imágenes están desactivadas",

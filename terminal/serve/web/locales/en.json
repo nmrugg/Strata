@@ -133,6 +133,8 @@
   "file.notTextOnly": "{name}: attach text files (code, notes, logs, data).",
   "file.notTextPictures": "{name}: attach text files (code, notes, logs, data) or pictures.",
   "file.pasted": "pasted image",
+  "file.pastedBig": "Pasted text attached",
+  "file.pastedBigText": "{n} characters went in as a file instead of into the box. Send it with your question, or remove it above.",
   "file.pictureBig": "Picture too large",
   "file.pictureBigText": "{name} is over 20 MB.",
   "file.picturesOff": "Pictures are off",

@@ -127,6 +127,8 @@
   "file.notTextOnly": "{name}: אפשר לצרף קובצי טקסט (קוד, הערות, יומנים, נתונים).",
   "file.notTextPictures": "{name}: אפשר לצרף קובצי טקסט (קוד, הערות, יומנים, נתונים) או תמונות.",
   "file.pasted": "תמונה שהודבקה",
+  "file.pastedBig": "טקסט מודבק צורף",
+  "file.pastedBigText": "{n} תווים נוספו כקובץ, לא לתיבה. שלח אותם עם השאלה או הסר למעלה.",
   "file.pictureBig": "התמונה גדולה מדי",
   "file.pictureBigText": "{name} גדול מ-20 MB.",
   "file.picturesOff": "התמונות כבויות",

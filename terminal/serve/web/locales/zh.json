@@ -120,6 +120,8 @@
   "file.notTextOnly": "{name}: 请附加文本文件 (代码、笔记、日志、数据)。",
   "file.notTextPictures": "{name}: 请附加文本文件 (代码、笔记、日志、数据) 或图片。",
   "file.pasted": "粘贴的图片",
+  "file.pastedBig": "已附加粘贴的文本",
+  "file.pastedBigText": "{n} 个字符已作为文件添加，而非输入框中。随问题一起发送，或在上方移除。",
   "file.pictureBig": "图片太大",
   "file.pictureBigText": "{name} 超过 20 MB。",
   "file.picturesOff": "图片功能已关闭",
