@@ -4888,6 +4888,19 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
     // an ordinary table is unaffected
     const plain = rowsOf(tp.s.markdown("| a | b |\n| - | - |\n| 1 | 2 |"));
     assert.deepStrictEqual(plain[1], ["1", "2"], "a normal row still splits normally");
+    // the shapes checked by hand against the splitter: escaped pipe mid-cell, at the end of a cell, and a
+    // cell that IS only an escaped pipe
+    const shapes = [
+      ["| a \\| b | c |", 2, "a | b"],
+      ["| x | y \\| |", 2, "y |"],
+      ["| \\| | z |", 2, "|"],
+    ];
+    for (const [row, wantCells, wantText] of shapes) {
+      const r = rowsOf(tp.s.markdown(`| h1 | h2 |\n| - | - |\n${row}`));
+      assert.strictEqual(r[1].length, wantCells, `${row} -> ${wantCells} cells, got ${r[1].length}: ${JSON.stringify(r[1])}`);
+      assert.ok(r[1].some((c) => c.includes(wantText)), `${row} keeps "${wantText}" inside a cell: ${JSON.stringify(r[1])}`);
+      assert.ok(!r[1].join("").includes("\\"), `${row} consumes the escape`);
+    }
     done.push("escaped-pipe-in-table: a backslash-pipe is a literal | inside the cell, not a column break");
   }
 
