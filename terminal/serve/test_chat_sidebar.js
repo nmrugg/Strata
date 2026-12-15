@@ -2942,10 +2942,13 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
     det87.getAttribute = (k) => (k === "data-think" ? det87.dataset.think : undefined);
     det87.hasAttribute = (k) => k === "data-think";
     const body87 = makeEl(); body87.className = "st-collapse__body thinking"; body87._parent = det87;
-    body87.closest = (sel) => (sel === "details" ? det87 : (sel === ".st-msg" ? el87 : null));
+    body87.closest = (sel) => (String(sel).includes("thinking") ? body87          // the scroll-box lookup
+                                        : sel === "details" ? det87 : (sel === ".st-msg" ? el87 : null));
     bub87.querySelectorAll = () => [body87];
     body87.clientHeight = 300; body87.scrollHeight = 1400; body87.scrollTop = 400;   // the reader is mid-way
-    s87.s.el("chat")._l["scroll"]({target: body87});          // and they moved it themselves
+    // the reader moved it themselves - a wheel, not a scroll event: a scroll event cannot tell the reader's
+    // work from the page's own, which is the bug this replaced (case 148)
+    s87.s.el("chat")._l["wheel"]({target: body87, deltaY: -200});
     s87.s.onTool(m87, {event: "start", id: "c1", name: "x"});   // a call lands: the run is over, the policy folds it
     s87.s.updateAssistant(el87, m87, true);
     assert.ok(thinkOpenIn(bub87.innerHTML || "", 0), "scrolled into: the block stays open when the run ends");
@@ -5262,6 +5265,53 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
     assert.strictEqual(old.s.settings.pasteAttach, 2000, "an older saved profile gets the default, not silence");
     done.push("paste-threshold-setting: the limit is a drawer setting (default 2000), 0 disables the behaviour, " +
               "and a browser with older saved settings gets the default");
+  }
+
+
+  // 148. a scroll box remembers whether the READER has touched it.  The page used to infer that from scroll
+  //      events and position arithmetic ("is the scrollTop something we set?"), and the inference was wrong in
+  //      both directions: it dragged the reader back to the bottom while they were scrolling up, and it read
+  //      their scroll as the page's own, so the "I am reading this" pin never registered.  The owner's fix,
+  //      and the right one: a flag, set by input a page could not have generated (wheel, pointer, keys,
+  //      touch), consulted when deciding to auto-scroll.
+  {
+    const tb = run({}, {});
+    await wait();
+    const tm2 = {role: "assistant", text: "the answer so far", reasoning: "a long thought", time: Date.now(), rts: [0], tools: []};
+    tb.s.messages.push(tm2);
+    const trow2 = tb.s.msgEl(tm2, 0); tb.s.el("chat").appendChild(trow2);
+    const bub2 = trow2.querySelector(".st-bubble");
+    // the box the page would have made: a thinking body, long enough to scroll
+    const det = makeEl(); det.tagName = "DETAILS"; det.className = "st-collapse think"; det.dataset.think = "0"; det.open = true;
+    det.getAttribute = (k) => (k === "data-think" ? det.dataset.think : null);
+    det.hasAttribute = (k) => k === "data-think";
+    const box = makeEl(); box.className = "st-collapse__body thinking"; box._parent = det;
+    box.closest = (sel) => (String(sel).includes("thinking") ? box
+                             : sel === "details" ? det : (sel === ".st-msg" ? trow2 : null));
+    box.clientHeight = 300; box.scrollHeight = 1400; box.scrollTop = 1100;      // at the bottom: following
+    bub2.querySelectorAll = (sel) => (String(sel).includes("thinking") ? [box] : []);
+    bub2._html = "<details class=\"st-collapse think\" data-think=\"0\" open><summary><span class=\"think-preview muted\">a long thought</span></summary><div class=\"st-collapse__body thinking\"><p class=\"md-plain\">a long thought</p></div></details>";
+    // 1. untouched: the page follows the growth to the bottom
+    tm2.reasoning += " and more thought text";
+    tb.s.updateAssistant(trow2, tm2, true);
+    assert.strictEqual(box.scrollTop, box.scrollHeight,
+                       "a box the reader never touched keeps following its own end");
+    // 2. the reader wheels up: the box remembers, and the next frame leaves it alone
+    box.scrollTop = 400;
+    tb.s.el("chat")._l["wheel"]({target: box, deltaY: -120});
+    const stayed = box.scrollTop;
+    tm2.reasoning += " and even more thought text";
+    tb.s.updateAssistant(trow2, tm2, true);
+    assert.strictEqual(box.scrollTop, stayed,
+                       "after the reader scrolls, the page does not drag the box back to the bottom");
+    // 3. the same interaction is what pins the block open - one signal, two decisions
+    assert.strictEqual(tm2._thinkPinned[0], true, "the same wheel marks the block as being read");
+    // 4. and a brand new box has no history: it follows again
+    const fresh = makeEl(); fresh.className = "st-collapse__body thinking";
+    fresh.clientHeight = 300; fresh.scrollHeight = 900; fresh.scrollTop = 0;
+    assert.ok(!fresh._readerTouched, "a new element starts with no interaction recorded");
+    done.push("reader-touched-flag: a scroll box follows its own end until the reader touches it (wheel/pointer/keys/touch), " +
+              "and then the page leaves it alone - the same flag is what pins the block open");
   }
 
 

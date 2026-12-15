@@ -188,7 +188,10 @@ class ChatSidebar(unittest.TestCase):
         upd = self.body("updateAssistant")
         self.assertIn("follow: at};", upd)                     # the decision is taken once, before the write
         self.assertIn("const at = nearEnd(pre, 48);", upd)
-        self.assertIn("now[i].scrollTop = was[i].follow ? now[i].scrollHeight : was[i].top;", upd)
+        # the reader owns a box they have touched: the follow pass skips it.  Restoring a position the page
+        # captured before their scroll landed was the "frantic bounce", and it hid their scroll from the pin.
+        self.assertIn("if (now[i]._readerTouched) continue;", upd)
+        self.assertIn("if (was[i].follow) now[i].scrollTop = now[i].scrollHeight;", upd)
         self.assertIn("now[i].scrollLeft = was[i].left;", upd)          # horizontal is always preserved
         # a streaming tool call's argument box is rebuilt the same way and clamps the same way, so it is
         # captured by the same pass; the node harness cannot drive that path, so the wiring is pinned here
@@ -296,7 +299,8 @@ class ChatSidebar(unittest.TestCase):
         self.assertIn(".st-code pre, .tool-call__pre, .st-collapse__body.thinking", self.js)
         self.assertIn("const at = nearEnd(pre, 48);", upd)
         self.assertIn("follow: at};", upd)
-        self.assertIn("now[i].scrollTop = was[i].follow ? now[i].scrollHeight : was[i].top;", upd)
+        self.assertIn("if (now[i]._readerTouched) continue;", upd)      # a touched box is the reader's
+        self.assertIn("if (was[i].follow) now[i].scrollTop = now[i].scrollHeight;", upd)
         self.assertIn('function nearBottom() { return nearEnd($("chat-scroll"), 120); }', self.js)
 
 

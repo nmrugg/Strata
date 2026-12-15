@@ -2844,10 +2844,11 @@ function growOpenFence(bubble, html) {
   const code = codes[codes.length - 1];
   if (!code) return false;
   const pre = code.closest ? (code.closest("pre") || bubble.closest("pre")) : null;
-  const follow = pre && nearEnd(pre, 48);
+  // the reader owns a box they have touched: grow it, but never move it
+  const follow = pre && nearEnd(pre, 48) && !pre._readerTouched;
   const delta = nm[1].slice(pm[1].length);
   if (delta) code.insertAdjacentHTML("beforeend", delta);   // already escaped: an open fence is never tokenised
-  if (pre && follow) { pre.scrollTop = pre.scrollHeight; pre._autoTop = pre.scrollTop; }
+  if (pre && follow) pre.scrollTop = pre.scrollHeight;
   return true;
 }
 // The bubble is rebuilt as a string every frame that carries anything new.  It used to be written whole every
@@ -3300,9 +3301,12 @@ function updateAssistant(el, m, streaming) {
     // there.  (Found by case 30, which is exactly that follow rule.)
     const now = [...bubble.querySelectorAll(SCROLL_BOXES)];
     for (let i = 0; i < was.length && i < now.length; i++) {
-      now[i].scrollTop = was[i].follow ? now[i].scrollHeight : was[i].top;
-      now[i].scrollLeft = was[i].left;
-      now[i]._autoTop = now[i].scrollTop;      // a scroll event from this must not read as the reader's
+      // A box the reader has touched is theirs, not the page's: no follow, no restore.  This is the whole
+      // bounce fix - the old pass wrote back a position captured before their scroll landed, which dragged
+      // them down and then looked like the page's own scroll.
+      if (now[i]._readerTouched) continue;
+      if (was[i].follow) now[i].scrollTop = now[i].scrollHeight;   // a new box inherits "was at the end"
+      now[i].scrollLeft = was[i].left;                             // horizontal is always carried over
     }
   }
   // The bubble is only worth showing when there is something in it. Upstream's thinking lives in its own
@@ -3540,19 +3544,25 @@ $("chat").addEventListener("click", (e) => {
     foldDebug("call " + (t.tool || t.name), t.open, t._pinned, toolLive(t), settings.show, t.open);
   }
 });
-// The reader's own scroll inside a box is the only thing that pins that box open (pinFromScroll).  scroll does
-// not bubble, so this is the capture phase on the chat container.  A scroll the page caused itself - the follow
-// rule pinning a growing box to its end - is recognised by the position it recorded and ignored, so the page
-// cannot pin or unpin on its own behalf.
-$("chat").addEventListener("scroll", (e) => {
-  const box = e.target;
-  if (!box || !box.closest) return;
-  if (box._autoTop !== undefined && box.scrollTop === box._autoTop) return;
+// One flag per scroll box: has the READER touched this yet?  It is set by input a page cannot generate for
+// itself - a wheel, a pointer, a key, a touch - and consulted whenever the page is about to move a box on the
+// reader's behalf.  The page used to infer "was this scroll ours?" from scroll events and position arithmetic,
+// and that inference failed in both directions: it dragged the reader back to the bottom while they were
+// scrolling up, and it read their scroll as the page's own, so the "I am reading this" pin never registered
+// (the owner, 2026-12-10: "frantic bounce when scrolling up from the bottom while it is typing" - and then the
+// obvious fix, which is this).
+function markReaderScroll(e) {
+  const box = e.target && e.target.closest ? e.target.closest(SCROLL_BOXES) : null;
+  if (!box) return;
+  box._readerTouched = true;
   const row = box.closest(".st-msg");
   if (!row) return;
   const m = messages[+row.dataset.i];
-  if (m) pinFromScroll(m, box);
-}, true);
+  if (m) pinFromScroll(m, box);          // the same signal answers both questions: reading, and being read
+}
+for (const ev of ["wheel", "pointerdown", "keydown", "touchstart"]) {
+  $("chat").addEventListener(ev, markReaderScroll, {passive: true, capture: true});
+}
 // No `toggle` listener, and that is deliberate.  The reader's open/close of a thinking block is stored on the
 // message (m._thinkOpen by round) because the element is thrown away on the next frame - but it is recorded
 // from the CLICK on the summary, like a call.  The toggle event fires for the page's own rendering: inserting
