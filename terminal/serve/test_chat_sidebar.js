@@ -5469,6 +5469,37 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
               "bytes in memory so the send still works");
   }
 
+  // 151. the boot race (HANDOFF item C3).  start() reads the store before the first draw, but the page is
+  //      interactive from the moment renderEmptyChat() has run.  A Send inside that window bound the turn to
+  //      chatId "" and chat null: rowOf() refuses any turn whose chat is not the one on screen, so the answer
+  //      never painted a row, and the question went into a `messages` array that openChats() then replaced.
+  //      The fix is that the turn waits for the boot it belongs to, rather than starting one the page cannot paint.
+  {
+    const enc = new TextEncoder();
+    const chunks = ["data: " + JSON.stringify({choices: [{delta: {content: "the answer"}}]}) + "\n\n", "data: [DONE]\n\n"];
+    let ci = 0;
+    const health = {fetch: async (u) => {
+      if (u === "health") return {ok: true, json: async () => ({status: "ok", model: "m", max_context: 8192, images: false, loaded: true})};
+      if (u === "v1/chat/completions") return {ok: true, body: {getReader: () => ({read: async () => (ci < chunks.length
+        ? {value: enc.encode(chunks[ci++]), done: false} : {value: undefined, done: true})})}};
+      return {ok: true, json: async () => ({}), text: async () => ""};
+    }};
+    const p = run(health, {}, {early: {id: "early", title: "boot race", time: Date.now(), messages: []}});
+    // deliberately NO await here: this is the window before the store read has landed, reader already pressing Send
+    assert.strictEqual(p.s.chatId, "", "the store has not answered yet - that is the race being reproduced");
+    p.s.el("input").value = "asked before boot";
+    await p.s.send();
+    for (let i = 0; i < 6; i++) await wait();
+    assert.notStrictEqual(p.s.chatId, "", "the turn waited for the chat it belongs to");
+    const rec = p.records.early;
+    assert.ok(rec, "the seeded chat is the open one");
+    const dump = JSON.stringify(rec || {});
+    assert.ok(dump.includes("asked before boot"), "the question reached the record: " + dump.slice(0, 200));
+    assert.ok(dump.includes("the answer"),
+              "and so did the answer - which means the turn had a row to paint into: " + dump.slice(0, 200));
+    done.push("boot-race: a Send that lands before the store read waits for the chat it belongs to, instead of " +
+              "binding to \"\" and never painting a row");
+  }
 
   console.log(done.map((d) => "ok - " + d).join("\n"));
   // The scoreboard for the port: how many page functions the tests still reach for that the page does not

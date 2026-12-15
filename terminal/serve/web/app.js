@@ -3815,6 +3815,14 @@ function settlePending(turn, cut, finished) {
 }
 // the message box (or a parked message, `payload`) becomes a user turn and a reply is asked for
 async function send(payload) {
+  // PORT (fork, HANDOFF item C3): the boot race.  The page is interactive as soon as renderEmptyChat() has
+  // drawn, but chatId is still "" and chat is still null until start() has read the store.  A Send in that
+  // window bound its turn to "" - rowOf() refuses a turn whose chat is not the one on screen, so the answer
+  // never painted a row, and the question went into the `messages` array that openChats() was about to
+  // replace, so the question itself was lost.  The turn waits for the boot it belongs to instead; the reader's
+  // box is read after that, not before.  `booted` keeps the gate to that window only: once the page has
+  // started, send() keeps the synchronous prefix it had (pollNow at 0 ms, case 63's poll pin).
+  if (!booted) await bootReady;
   // PORT (fork, todo #edit-posts): resending from an EDITED post. The post is changed in place, everything
   // after it (the old answer and all later turns) is dropped, and a fresh turn is asked for - so the edited
   // post is the last user turn the model sees. A queued/parked payload has no `role`, which is how the two
@@ -4530,7 +4538,11 @@ async function start() {
   poll();
   requestAnimationFrame(fitHeader);
 }
-start();
+// The boot promise, kept: a Send that lands before the store read has answered waits for it rather than
+// starting a turn that belongs to no chat yet (send(), harness case 151).  The catch is deliberate - if the
+// boot itself fails, the gate must open and let the page try to answer, not lock every Send forever.
+let booted = false;
+const bootReady = start().catch(() => {}).then(() => { booted = true; });
 
 // PORT (fork, item offline-web-assets): the worker that keeps the page's own scripts and icons after the
 // server goes away. Relative to the page, and served at the root (serve/server.py), so its scope is "/" and it

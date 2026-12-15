@@ -21,9 +21,17 @@ from pathlib import Path
 APP = Path(__file__).resolve().parent / "web" / "app.js"
 
 
-def between(src: str, start: str, end: str) -> str:
-    a = src.index(start)
-    return src[a:src.index(end, a)]
+def function_body(src: str, signature: str) -> str:
+    """One top-level function, from its signature through its own closing brace.
+
+    This pin used to end at the bare `start();` call that follows, so it broke the moment the page's boot
+    line changed shape (it is now `const bootReady = start()...`, so a Send can wait for the boot - see
+    test_chat_sidebar.js case 151).  What is under test is start() itself, not how it happens to be
+    invoked, so the extraction is anchored on the function's own extent.  Every closing brace inside a
+    top-level function in app.js is indented, so a `}` at column 0 is the end of it.
+    """
+    a = src.index(signature)
+    return src[a:src.index("\n}\n", a) + 2]
 
 
 HARNESS = r"""
@@ -81,7 +89,7 @@ class StartQuestion(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.src = APP.read_text(encoding="utf-8")
-        cls.start = between(cls.src, "async function start() {", "\nstart();")
+        cls.start = function_body(cls.src, "async function start() {")
         m = re.search(r"function autosize\(\)[^\n]*", cls.src)
         assert m, "autosize() is gone"
         cls.autosize = m.group(0)
