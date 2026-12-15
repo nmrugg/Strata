@@ -2692,12 +2692,11 @@ function thinkLiveRun(m, r, streaming) {
 function thinkWant(m, r, streaming) {
   const chosen = m._thinkOpen && m._thinkOpen[r.i];
   if (chosen !== undefined) return !!chosen;              // the reader clicked this block: that stands
-  // "Fold when done" means the TURN is done.  A thought stays open for the whole turn - including after a
-  // call cut its run, which is what "live=false while streaming=true" meant in the owner's trace, and what
-  // made it look like the page folded everything the moment the model acted.  It folds at the end of the
-  // turn, or when the reader clicks it.  The touched tier stays out for thinking: scrolling past a thought
-  // is not a request to keep it open forever, and that is what made it never fold.
-  if (streaming && settings.show === "live") return true;
+  // "Fold when done" = done means this thought is done: the moment the model moves on - to a tool call, or
+  // to writing the answer - the run that led to it folds.  A brief variant held every thought open until the
+  // whole turn ended, and the owner rejected it: they want the thought to close when the model stops
+  // thinking, not when the reply finishes.  So this is the run-level rule, plus one override: a click on a
+  // block stands for the turn.  (2026-12-10, final.)
   return settings.show === "always" ? true
        : settings.show === "live" ? thinkLiveRun(m, r, streaming) : false;
 }
