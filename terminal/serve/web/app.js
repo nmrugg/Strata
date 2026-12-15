@@ -2542,6 +2542,13 @@ const toolFollowed = (m, t, k) => !!m && ((m.text || "").length > (t.at || 0) ||
 // A diagnostic, on with one switch: in DevTools,  localStorage.setItem("strata.debugfold", "true")  and reload.
 // Then every click on a thinking or call header says out loud what each tier said and what the block ended up
 // doing.  Three reports in a row on this rule were argued from outside the page; this makes the page answer.
+// one gate for all of it:  localStorage.setItem("strata.debugfold", "true")  in DevTools, then reload.
+// Every fold decision, every click on a header, and every wheel/pointer/key inside a block prints the tiers
+// it used.  Four rounds of "it always closes" were argued without this; the page knows, so let it say.
+function foldTrace(what, detail) {
+  if (store.get("debugfold", false) !== true) return;
+  console.log("fold: " + what + "  " + detail);
+}
 function foldDebug(what, clicked, pinned, policy, setting, shown) {
   if (store.get("debugfold", false) !== true) return;
   toast("info", "Fold: " + what,
@@ -2967,6 +2974,9 @@ function pinFromScroll(m, box) {
   // body, not whatever element the pointer happened to be over
   const sc = (det.querySelector && (det.querySelector(".st-collapse__body.thinking")
           || det.querySelector(".tool-call__pre") || det.querySelector(".st-code pre"))) || box;
+  foldTrace(`reader input on ${det.hasAttribute("data-think") ? "thinking " + det.getAttribute("data-think")
+                                                           : "call " + det.getAttribute("data-tool")}`,
+            `atEnd=${nearEnd(sc, 48)} -> pin=${!nearEnd(sc, 48)} (a wheel/pointer/key/touch inside the block)`);
   if (det.hasAttribute("data-think")) {
     const i = +det.getAttribute("data-think");
     const pinned = (m._thinkPinned = m._thinkPinned || {});
@@ -3541,6 +3551,7 @@ $("chat").addEventListener("click", (e) => {
     const r = thinkRuns(m).find((x) => x.i === i);
     const streaming = !!(busy && busy.msg === m);
     (m._thinkOpen = m._thinkOpen || {})[i] = !thinkWant(m, r, streaming);
+    foldTrace(`CLICK on thinking ${i}`, `-> open=${m._thinkOpen[i]}  (was streaming=${streaming} show=${settings.show})`);
     updateAssistant(el, m, streaming);
     foldDebug("thinking run " + i, m._thinkOpen[i], (m._thinkPinned || {})[i], r && thinkLiveRun(m, r, streaming),
               settings.show, (m._thinkOpen[i] !== undefined ? m._thinkOpen[i]
@@ -3559,6 +3570,7 @@ $("chat").addEventListener("click", (e) => {
     // would answer that first click by leaving it open - the click would look dead.
     const k = +sum.parentElement.dataset.tool;
     t.open = !toolOpen(t, m, k, !!(busy && busy.msg === m));
+    foldTrace(`CLICK on call ${k}`, `-> open=${t.open}`);
     updateAssistant(el, m, !!busy && busy.msg === m);
     foldDebug("call " + (t.tool || t.name), t.open, t._pinned, toolLive(t), settings.show, t.open);
   }
@@ -3582,10 +3594,14 @@ function markReaderScroll(e) {
   if (row && det && (det.hasAttribute("data-think") || det.hasAttribute("data-tool"))) {
     const m = messages[+row.dataset.i];
     if (m) pinFromScroll(m, det);
+    else foldTrace(`input ${e.type} on a block`, `row ${row.dataset.i} has no message - nothing marked`);
+  } else if (row) {
+    foldTrace(`input ${e.type} in a message row`, "no thinking/call <details> under the pointer");
   }
   const box = e.target.closest(SCROLL_BOXES);
-  if (!box) return;
+  if (!box) { foldTrace(`input ${e.type}`, "not inside a scroll box - auto-scroll still allowed"); return; }
   box._readerTouched = true;             // this box is the reader's: no auto-scroll, no restore
+  foldTrace(`input ${e.type} on a scroll box`, "-> _readerTouched=true: the page will not move this box again");
 }
 for (const ev of ["wheel", "pointerdown", "keydown", "touchstart"]) {
   $("chat").addEventListener(ev, markReaderScroll, {passive: true, capture: true});
@@ -4362,7 +4378,10 @@ for (const b of $("s-thinking").children) b.onclick = () => { for (const x of $(
 for (const b of $("s-show").children) b.onclick = () => { for (const x of $("s-show").children) x.setAttribute("aria-checked", String(x === b)); outputs(); };
 for (const b of $("s-busy").children) b.onclick = () => { for (const x of $("s-busy").children) x.setAttribute("aria-checked", String(x === b)); outputs(); };
 for (const id of ["s-temp", "s-topp", "s-topk"]) $(id).oninput = outputs;
-for (const id of ["s-math", "s-show", "s-esp", "s-mcp", "s-share", "s-list", "s-edit"]) {
+// the list of switches that flip on click.  Both markdown switches were missing from it - clicking them did
+// nothing at all, because nothing was wired (the owner, 2026-12-10).  Anything added to the drawer has to be
+// in this list or in the segmented-control lines above.
+for (const id of ["s-math", "s-mdtheirs", "s-mdmine", "s-show", "s-esp", "s-mcp", "s-share", "s-list", "s-edit"]) {
   $(id).onclick = () => $(id).setAttribute("aria-checked", String($(id).getAttribute("aria-checked") !== "true"));
 }
 $("s-reset").onclick = () => loadDrawer(DEFAULTS);

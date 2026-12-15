@@ -5154,6 +5154,29 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
   }
 
 
+  // 149. every drawer switch is actually wired.  "I can't toggle Format the model's messages or Format my
+  //      messages" - both switches were in the HTML, and drawerSettings read them, but the list of ids that get
+  //      an onclick was missing both: clicking them did nothing at all.
+  {
+    const dw = run({}, {});
+    await wait();
+    for (const id of ["s-math", "s-mdtheirs", "s-mdmine", "s-esp", "s-mcp", "s-list", "s-edit"]) {
+      const el = dw.s.el(id);
+      assert.strictEqual(typeof el.onclick, "function", id + " has a click handler");
+      el.setAttribute("aria-checked", "true");          // start from a known state, not the stub's undefined
+      el.onclick();
+      assert.strictEqual(el.getAttribute("aria-checked"), "false", id + " flips off when clicked");
+      el.onclick();
+      assert.strictEqual(el.getAttribute("aria-checked"), "true", id + " flips back on");
+    }
+    dw.s.el("s-mdtheirs").onclick();                       // -> off
+    assert.strictEqual(dw.s.drawerSettings().mdtheirs, false, "the drawer reports the switch as off");
+    dw.s.el("s-mdtheirs").onclick();
+    assert.strictEqual(dw.s.drawerSettings().mdtheirs, true, "and on again");
+    done.push("drawer-switches-wired: every switch in the drawer flips on click and reaches the settings the " +
+              "page uses - including both markdown switches, which had no handler at all");
+  }
+
   // 143. open-in-tab takes the URL shape it is actually given.  Reported on the other stack (8095): "Can't open
   //      image / Failed to execute 'atob' on 'Window': The string to be decoded is not correctly encoded".
   //      There, a tool image is rendered without a src and hydrateToolImages replaces src with a blob: URL; the
