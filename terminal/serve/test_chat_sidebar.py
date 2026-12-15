@@ -120,6 +120,36 @@ class ChatSidebar(unittest.TestCase):
         self.assertIn("turn.chat.unread = true;", self.body("generateReply"))   # upstream's name for the turn
         self.assertIn("c.unread = false;", self.body("showChat", self.ui))
 
+    def test_markdown_inside_a_user_bubble_stays_legible(self):
+        """#code-inline-on-accent.  A user bubble is painted on --st-accent with --st-accent-ink text, so every
+        markdown element inside it has to re-derive from the bubble's own ink or it is invisible.  Measured on the
+        defaults: code.inline on a user bubble was background #1d2226 with inherited text #052e20 in dark (black
+        on black) and #f7f7f7 with #ffffff in light (white on white); a link was green on the accent's own green.
+
+        This whole block existed on the fork and was LOST in the 0.2.28 merge: the merge took upstream's app.css
+        and upstream never had it, because upstream's user bubble is not painted on the accent.  It went unnoticed
+        because CSS is the one part of this suite that nothing executes - no browser, no layout - so a dropped rule
+        fails silently forever.  Fenced blocks were unaffected, which is why only inline code looked broken:
+        .st-code carries its own dark palette in both themes (tokens.css).
+        """
+        css = (Path(__file__).parent / "web" / "app.css").read_text(encoding="utf-8")
+        # the precondition that makes the block necessary at all: if upstream ever stops painting the user bubble
+        # on the accent, these overrides become dead code and this test should be deleted with the reason
+        self.assertIn(".st-msg--user .st-bubble{background:var(--st-accent);color:var(--st-accent-ink)",
+                      (Path(__file__).parent / "web" / "components.css").read_text(encoding="utf-8"))
+        for sel, want in (
+            (".st-msg--user .st-bubble code.inline", "color: inherit"),
+            (".st-msg--user .st-bubble code.inline", "var(--st-accent-ink) 14%"),
+            (".st-msg--user .st-bubble h3, .st-msg--user .st-bubble h4", "var(--st-accent-ink)"),
+            (".st-msg--user .st-bubble blockquote", "color: inherit"),
+            (".st-msg--user .st-bubble hr", "var(--st-accent-ink) 40%"),
+            (".st-msg--user .st-bubble th, .st-msg--user .st-bubble td", "var(--st-accent-ink) 34%"),
+            (".st-msg--user .st-bubble a", "var(--st-accent-ink)"),
+        ):
+            m = re.search(re.escape(sel) + r" ?\{([^}]*)\}", css)
+            self.assertIsNotNone(m, f"app.css has no rule for {sel} - a user-bubble markdown override was lost")
+            self.assertIn(want, m.group(1), f"{sel} no longer sets {want}")
+
     def test_a_long_code_line_cannot_push_the_page_wide(self):
         # a bubble is a flex item sized to its content, so one long line in a <pre> made a user's post wider than
         # the message. The assistant bubble was capped, the user's was not. (CSS only: the harness cannot measure
