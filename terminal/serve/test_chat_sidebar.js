@@ -5501,6 +5501,51 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
               "binding to \"\" and never painting a row");
   }
 
+  // 152. a repaint-retry rebuild must not drag the reader to the bottom.  renderChat() ends in scrollDown(true),
+  //      which both pins the view AND resets stickToBottom - correct when the conversation changes underneath
+  //      you, wrong when it is only the page catching up on a frame it could not paint (case 141's retry).
+  //      Repeated across a long first turn that is how the chat becomes unscrollable: every retry yanks the
+  //      view back, the outer bar goes tiny, and the inner boxes (code, tool results, thinking) still scroll
+  //      on their own, so "some elements scroll and others don't".
+  {
+    closeChannels();
+    const q = [];
+    let step = null;
+    const read = () => new Promise((res) => { step = () => res(q.length ? {done: false, value: new TextEncoder().encode(q.shift())}
+                                                                      : {done: true, value: undefined}); });
+    const rs = run({fetch: async (u) => {
+      if (u === "health") return {ok: true, json: async () => ({status: "ok", model: "m", max_context: 4096, images: false, loaded: true})};
+      if (String(u).startsWith("v1/chat/completions")) return {ok: true, body: {getReader: () => ({read})}};
+      return {ok: true, json: async () => ({}), text: async () => ""};
+    }}, {});
+    await wait(); await wait();
+    rs.s.el("input").value = "go";
+    const f = (o) => "data: " + JSON.stringify(o) + "\n\n";
+    q.push(f({choices: [{delta: {content: "part one"}}]}));
+    const turn1 = rs.s.send();
+    await wait(); step(); await wait(); rs.flush();
+    const row = rs.s.el("chat").children.find((c) => (c.className || "").includes("st-msg--assistant"));
+    assert.ok(row, "the assistant row exists before it is taken away");
+    // the reader has scrolled up a long answer and stopped there - a wheel, not a teleport, because what is
+    // under test is that the page lets go of a reader who has let go of the bottom
+    const sc = rs.s.el("chat-scroll");
+    sc.scrollHeight = 20000; sc.clientHeight = 800; sc.scrollTop = 4000;
+    sc._l["wheel"]({deltaY: -400, target: sc});
+    row.remove();                                        // the rebuild state: the row this frame owns is gone
+    q.push(f({choices: [{delta: {content: " part two"}}]}));
+    await wait(); step(); await wait(); step(); await turn1; rs.flush();
+    assert.strictEqual(sc.scrollTop, 4000, "the lost frames alone did not move the reader");
+    rs.fireDoc("visibilitychange", {});                  // the retry - and this is the moment that used to yank
+    await wait();
+    assert.ok(rs.s.el("chat").children.some((c) => (c.className || "").includes("st-msg--assistant")),
+              "the retry did rebuild the rows");
+    assert.notStrictEqual(sc.scrollTop, sc.scrollHeight,
+              `the rebuild pinned the view to the bottom: scrollTop=${sc.scrollTop} of scrollHeight=${sc.scrollHeight}`);
+    assert.strictEqual(sc.scrollTop, 4000, "the reader stays where they were through a repaint");
+    done.push("repaint-keeps-scroll: catching up on an unpainted frame rebuilds the rows without dragging the " +
+              "reader to the bottom or re-arming the follow");
+  }
+
   console.log(done.map((d) => "ok - " + d).join("\n"));
   // The scoreboard for the port: how many page functions the tests still reach for that the page does not
   // have. It shrinks as features land, and at zero this harness means what it meant before the rewrite.

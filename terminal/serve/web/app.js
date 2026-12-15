@@ -2841,7 +2841,7 @@ function flushDeferredPaints() {
     if (!el) {
       // the row this message owns is gone (a renderChat replaced it): rebuild and try again, rather than
       // dropping frames into the void the way `if (el)` used to
-      if (d.chat && d.chat.id === chatId && ++d.tries < DEFER_TRIES) { renderChat(); deferPaint(msg, d.chat); }
+      if (d.chat && d.chat.id === chatId && ++d.tries < DEFER_TRIES) { renderChat(true); deferPaint(msg, d.chat); }
       else clearDeferredPaint(msg);
       continue;
     }
@@ -3423,8 +3423,10 @@ function queuedClick(e) {
   }
   return true;
 }
-function renderChat() {
+function renderChat(fromRepaint) {
   const box = $("chat");                            // `box`, not `chat`: the queue below belongs to the chat object
+  // The reader's place in the conversation, kept across a rebuild that is only the page catching up.
+  const s = $("chat-scroll"), readerTop = s.scrollTop;
   box.querySelectorAll(".st-msg").forEach((e) => e.remove());
   box.querySelectorAll(".sysrow").forEach((e) => e.remove());
   $("chat-empty").hidden = messages.length > 0;
@@ -3435,7 +3437,14 @@ function renderChat() {
   renderSidebar();
   renderParent();
   renderUndoBar();
-  scrollDown(true);
+  // Two different reasons to rebuild, and they want opposite things.  A rebuild because the CONVERSATION
+  // changed: go to the bottom, that is what a new post means, and re-arming the follow is right.  A rebuild
+  // because a frame could not find its row and the page is only catching up (flushDeferredPaints): the reader
+  // is reading, not waiting, so their offset goes back and stickToBottom is left exactly as they left it.
+  // scrollDown(true) also re-arms the follow - which is how a long first turn ended up feeling unscrollable,
+  // every retry pinning the view to the bottom while the inner boxes still scrolled on their own.
+  if (fromRepaint) s.scrollTop = Math.min(readerTop, Math.max(0, s.scrollHeight - s.clientHeight));
+  else scrollDown(true);
 }
 // Follow the answer while the reader has not left (#4014). Asking "am I within 120 px of the bottom?" on every frame pulled
 // the view back after every wheel notch (a notch is about 100 px), so scrolling up during a long answer only worked by
