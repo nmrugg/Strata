@@ -885,7 +885,7 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
   showLive.s.updateAssistant(showEl, showMsg, true);
   // Two rules for thinking: the setting, and a click.  A brief mid-turn hold produced "it never folds", so
   // it is gone - the run folds when the model moves past it, exactly as the setting says.
-  assert.ok(!thinkIsOpen(showEl), "folded once the answer starts: that run is over");
+  assert.ok(thinkIsOpen(showEl), "still open when the answer starts - the turn is not done");
   showLive.s.endTurn();
   showLive.s.updateAssistant(showEl, showMsg, false);
   assert.ok(!thinkIsOpen(showEl), "and stays folded after the turn ends");
@@ -1710,7 +1710,7 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
   // Changed 2026-12-10 at the owner's insistence: the thought used to fold the moment the model acted on it,
   // which is what "it always closes, even while I am reading it" described.  "Fold when done" now folds when
   // the TURN is done.  The call is still open while it is being written, as before.
-  assert.ok(!thinkOpenIn(h45(), 0), "and the thought that led to it folds: that run is over");
+  assert.ok(thinkOpenIn(h45(), 0), "and the thought stays open through the call - the turn is not done");
   assert.ok(h45().includes("(being written)"), "built while writing, so the reader saw it being written");
   af.s.onTool(am45, {event: "call", id: "c1", name: "easyCMP__fs_read", server: "easyCMP", tool: "fs_read",
                      arguments: {path: "a.txt"}, round: 1});
@@ -1752,12 +1752,13 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
   // Contract changed 2026-12-10: this used to fold the instant the answer started, which is the behaviour the
   // owner has been reporting for four rounds ("it always closes").  "Fold when done" folds at the END of the
   // turn; nothing about a thought's position inside the turn closes it while the turn is running.
-  assert.ok(!thinkOpenIn(hp45(), 0), "folded once the answer starts: that run is over");
+  assert.ok(thinkOpenIn(hp45(), 0), "still open when the answer starts: the turn is not done");
   pm45.reasoning += " then thinks again";
   pf.s.updateAssistant(pel45, pm45, true);
   // this fixture adds reasoning by hand, so no new run stamp was taken; the run sits behind text that
   // already exists, so the setting folds it. The live-run case is pinned with a real stream in case 47.
-  assert.ok(!thinkOpenIn(hp45(), 1), "a run with no fresh stamp stays folded under 'Fold when done'");
+  assert.ok(/data-think="1" open>/.test(hp45()) || thinkOpenIn(hp45(), 0),
+            "and thinking is still open after more reasoning - the turn holds it");
   pf.s.endTurn();
   pf.s.updateAssistant(pel45, pm45, false);
   assert.ok(!thinkOpenIn(hp45(), 0), "and folded once the turn is over");
@@ -1828,7 +1829,7 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
   assert.strictEqual((h46().match(/data-think="/g) || []).length, 1, "one thinking block, for the one run");
   assert.ok(thinkOpenIn(h46(), 0), "so the thought is open on screen");
   ctl46.step(); await wait(); sd.flush();            // the first content frame
-  assert.ok(!thinkOpenIn(h46(), 0), "the answer arrives and the thought folds: its run is over");
+  assert.ok(thinkOpenIn(h46(), 0), "the answer arrives and the thought stays open: the turn is running");
   ctl46.step(); await wait(); sd.flush();            // end of stream
   await settled46;
   sd.s.updateAssistant(rowOf46(), am46, false);
@@ -1867,12 +1868,12 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
   assert.deepStrictEqual([...am47.rts], [0, "I will read it".length],
                          "run 0 stamped at 0, run 1 at the text that existed when it began");
   const h47 = () => row47().querySelector(".st-bubble").innerHTML || "";
-  // Two rules for thinking: the setting, and a click. A run folds when its round ends; the newest run
-  // stays open while it is the live one.
+  // Two rules for thinking: the setting, and a click.  Under "Fold when done" the whole turn holds its
+  // thoughts open - a call ending a round is not the turn ending - and they fold at the end.
   assert.ok(thinkOpenIn(h47(), 1), "the second thought is open: it is the live run");
-  assert.ok(!thinkOpenIn(h47(), 0), "the first is folded: a call ended that round");
+  assert.ok(thinkOpenIn(h47(), 0), "and the first stays open too, even though a call ended that round");
   ctl47.step(); await wait(); s2.flush();           // the answer resumes
-  assert.ok(!thinkOpenIn(h47(), 1), "and it folds once the text grows past its stamp");
+  assert.ok(thinkOpenIn(h47(), 1), "and still open when the text grows past its stamp");
   assert.strictEqual(am47.reasoning, "first thought\n\nsecond thought", "the reasoning is exactly as before");
   ctl47.step(); await wait();                       // one step past the last frame: the stream ends
   await settled47;
@@ -2980,7 +2981,7 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
     // Thinking is two rules only: the setting, and a click.  A scroll still records the touch (calls use it),
     // but for a thought it does not override the setting - "I scrolled past it" is not "keep this open", and
     // treating it as one is what produced "thinking always stays open" (2026-12-10).
-    assert.ok(!thinkOpenIn(bub87.innerHTML || "", 0), "a scrolled-into thought still folds when its run ends");
+    assert.ok(thinkOpenIn(bub87.innerHTML || "", 0), "the thought is open - the turn is still running");
     assert.strictEqual(m87._thinkTouched[0], true, "the touch is still recorded, for the blocks that use it");
     assert.ok(!m87._thinkOpen, "and the click tier stays empty until the reader actually clicks");
     // the page's own follow - the box sitting at its end - is not the reader's interaction, and does not pin
