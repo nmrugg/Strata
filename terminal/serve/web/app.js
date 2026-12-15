@@ -2653,7 +2653,12 @@ function thinkRuns(m) {
 const thinkCache = new WeakMap();
 function thinkBody(m, r, liveRun) {
   const text = (m.reasoning || "").slice(r.from, r.to);
-  const md = msgMd(m) && !liveRun;
+  // Markdown in thinking, live included.  It used to be plain while the run was streaming ("re-markdownifying
+  // a half-written fence jitters"), which read as a broken page: a thought with bold, lists or code in it
+  // showed as raw asterisks until the turn ended - and the fold usually ended it before anyone got there.
+  // The owner, 2026-12-10: "8099 is not rendering md in thinking."  Render it; the jitter on a half-written
+  // emphasis is the cheaper of the two failures.
+  const md = msgMd(m);
   const byMsg = thinkCache.get(m) || (thinkCache.set(m, {}), thinkCache.get(m));
   const key = r.from + ":" + r.to + (md ? "|md" : "|plain");
   if (!byMsg[key]) byMsg[key] = `<div class="st-collapse__body thinking${md ? " thinking--md" : ""}">` +
@@ -2674,7 +2679,13 @@ function thinkLiveRun(m, r, streaming) {
 // deliberately opened closed again the next time the wheel crossed it (2026-12-10).
 function thinkWant(m, r, streaming) {
   const chosen = m._thinkOpen && m._thinkOpen[r.i];
-  if (chosen !== undefined) return !!chosen;
+  if (chosen !== undefined) return !!chosen;      // the reader clicked it: that stands for the turn
+  // "Fold when done" means the TURN is done, not "this round happened to end".  It used to close a run the
+  // moment the next one began, so a thought you were reading disappeared mid-answer - four reports, three
+  // attempted fixes, and the diagnostic kept showing the policy doing exactly what it was told.  Only this
+  // setting: "Folded" still keeps them shut while streaming, and "Always" still holds them open.  A click
+  // outranks all of it, above.
+  if (streaming && settings.show === "live") return true;
   if (m._thinkPinned && m._thinkPinned[r.i]) return true;
   return settings.show === "always" ? true
        : settings.show === "live" ? thinkLiveRun(m, r, streaming) : false;
@@ -2936,7 +2947,9 @@ function turnFailed(m) { return !!m.error; }
 // message, keyed the same way a click records it (m._thinkOpen by round, t.open by call). Both are stripped
 // when the next turn starts and never reach the saved record - the choice holds for the turn it was made in.
 function pinFromScroll(m, box) {
-  const det = box.closest ? box.closest("details") : null;
+  // the caller may hand us the box inside the block or the <details> itself - accept either
+  const det = (box.hasAttribute && (box.hasAttribute("data-think") || box.hasAttribute("data-tool")))
+    ? box : (box.closest ? box.closest("details") : null);
   if (!det || !det.hasAttribute) return;
   // Scrolled away from the end: the reader is in this box, so hold it open against the fold policy.
   // Scrolled to the end: they are done with it, so release it and let the policy (and the follow rule) work.
@@ -2950,15 +2963,19 @@ function pinFromScroll(m, box) {
   // closed blocks under the reader: a box whose content fits is always at its end, so any wheel over it - even
   // one that scrolled the page, not the box - pinned it shut and undid their click (2026-12-10, one fix
   // breeding the next).  Deleting the entry is the honest meaning of release; only a click records closed.
+  // the caller may hand us the <details> itself (a wheel over its header), so measure the block's scrollable
+  // body, not whatever element the pointer happened to be over
+  const sc = (det.querySelector && (det.querySelector(".st-collapse__body.thinking")
+          || det.querySelector(".tool-call__pre") || det.querySelector(".st-code pre"))) || box;
   if (det.hasAttribute("data-think")) {
     const i = +det.getAttribute("data-think");
     const pinned = (m._thinkPinned = m._thinkPinned || {});
-    if (!nearEnd(box, 48)) pinned[i] = true;
+    if (!nearEnd(sc, 48)) pinned[i] = true;
     else delete pinned[i];                      // never touches _thinkOpen: that is the click's record
   } else if (det.hasAttribute("data-tool")) {
     const t = (m.tools || [])[+det.getAttribute("data-tool")];
     if (!t) return;
-    if (!nearEnd(box, 48)) t._pinned = true;
+    if (!nearEnd(sc, 48)) t._pinned = true;
     else delete t._pinned;                      // never touches t.open: that is the click's record
   }
 }
@@ -3518,7 +3535,9 @@ $("chat").addEventListener("click", (e) => {
     e.preventDefault();
     const el = tsum.closest(".st-msg"), m = messages[+el.dataset.i];
     if (!m) return;
-    const i = +tsum.parentElement.dataset.think;
+    const det = tsum.closest("details") || tsum.parentElement;
+    if (!det) return;                                  // a summary that is not inside a think block: not ours
+    const i = +det.dataset.think;
     const r = thinkRuns(m).find((x) => x.i === i);
     const streaming = !!(busy && busy.msg === m);
     (m._thinkOpen = m._thinkOpen || {})[i] = !thinkWant(m, r, streaming);
@@ -3552,13 +3571,21 @@ $("chat").addEventListener("click", (e) => {
 // (the owner, 2026-12-10: "frantic bounce when scrolling up from the bottom while it is typing" - and then the
 // obvious fix, which is this).
 function markReaderScroll(e) {
-  const box = e.target && e.target.closest ? e.target.closest(SCROLL_BOXES) : null;
+  if (!e.target || !e.target.closest) return;
+  // Match the BLOCK, not the inner scroll box.  A wheel over a header, an icon, the padding around a body, or
+  // the summary line is still the reader interacting with that block - and requiring the inner selector is why
+  // a lot of clicking and scrolling registered nothing at all (2026-12-10).
+  // the row and the block both come from the event target - not from walking up out of the <details>, which
+  // is a longer path through the tree than it needs to be
+  const row = e.target.closest(".st-msg");
+  const det = e.target.closest("details");
+  if (row && det && (det.hasAttribute("data-think") || det.hasAttribute("data-tool"))) {
+    const m = messages[+row.dataset.i];
+    if (m) pinFromScroll(m, det);
+  }
+  const box = e.target.closest(SCROLL_BOXES);
   if (!box) return;
-  box._readerTouched = true;
-  const row = box.closest(".st-msg");
-  if (!row) return;
-  const m = messages[+row.dataset.i];
-  if (m) pinFromScroll(m, box);          // the same signal answers both questions: reading, and being read
+  box._readerTouched = true;             // this box is the reader's: no auto-scroll, no restore
 }
 for (const ev of ["wheel", "pointerdown", "keydown", "touchstart"]) {
   $("chat").addEventListener(ev, markReaderScroll, {passive: true, capture: true});
