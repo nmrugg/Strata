@@ -2336,7 +2336,9 @@ const DEFAULTS = {thinking: "high", temperature: 1.0, top_p: 0.95, top_k: 20, ma
                   // A wall of text in an autosizing textarea is a layout cost, and the model reads an
                   // attached file as a fenced block either way - but the chip carries "use as text", so a
                   // reader who wants it in the box can still have it.
-                  pasteAttach: 2000};
+                  pasteAttach: 2000,
+                  // how wide the conversation and the composer may get, in pixels; 0 fills the window
+                  chatMax: 1100};
 // PORT (fork, #drawer-one-fold-switch): one control for a question the page used to answer with four
 // switches that contradicted each other. Old stored settings are migrated on load, so a browser that has
 // "openthink"/"autofold" objects from an earlier page keeps its meaning instead of resetting.
@@ -2357,6 +2359,30 @@ function samplingUntouched(s) {
   return (t === DEFAULTS.temperature || t === OLD_DEFAULT_TEMPERATURE) && +s.top_p === DEFAULTS.top_p && +s.top_k === DEFAULTS.top_k;
 }
 let settings = migrateShow({...DEFAULTS, ...store.get("sampling", {})});   // old stored fold settings keep their meaning
+// PORT (fork): the reading measure.  Upstream pins the conversation at 1100px, and on a wide window that is
+// wrong in both directions at once - too narrow for a table or a wide tool result, too wide to follow a long
+// answer across.  It is a number the reader sets, not a switch, and it drives the composer's column too so the
+// two never disagree.  0 fills the window.  Kept in this browser, like the chat rail's width.
+const CHAT_MAX_MIN = 320, CHAT_MAX_MAX = 4000;
+function chatMaxPx(v = settings.chatMax) {
+  const n = Number(v);
+  if (!Number.isFinite(n) || n <= 0) return 0;                       // 0: use the whole window
+  return Math.max(CHAT_MAX_MIN, Math.min(CHAT_MAX_MAX, Math.round(n)));
+}
+function applyChatWidth() {
+  const n = chatMaxPx();
+  document.documentElement.style.setProperty("--st-chat-max", n ? `${n}px` : "100%");
+  const box = $("chat-max");
+  // a real input's value is always text; assigning a number works in a browser by coercion and nowhere else,
+  // so the page says the string it means (the harness caught this, and it is the same trap as dataset.i)
+  if (box && String(box.value) !== String(settings.chatMax ?? "")) box.value = String(settings.chatMax);
+}
+$("chat-max").addEventListener("input", () => {
+  settings.chatMax = chatMaxPx($("chat-max").value);
+  store.set("sampling", settings);
+  applyChatWidth();
+});
+applyChatWidth();
 if (samplingUntouched(settings)) settings.temperature = DEFAULTS.temperature;
 let messages = store.get("chat", []);   // the open chat's messages (chats-ui.js: with the saved-chats list on, also that chat's own)
 let attachments = [];                 // {name, url}

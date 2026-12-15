@@ -310,7 +310,7 @@ function run(hooks, stored, seed, shared) {
   const byId = {};
   const document = {getElementById: (id) => (byId[id] = byId[id] || makeEl()),
                     createElement: () => makeEl(), createTextNode: (t) => ({nodeType: 3, textContent: t}),
-                    documentElement: {dataset: {}},
+                    documentElement: {dataset: {}, style: {_vars: {}, setProperty(k, v) { this._vars[k] = v; }}},
                     body: makeEl(),                                   // the row menu is appended to <body> (todo #chat-row-menu)
                     hidden: false,                                    // pollDelay reads it; a test flips it
                     _l: {}, addEventListener(t, f) { (this._l[t] = this._l[t] || []).push(f); },   // recorded so a test can fire the document click/keydown
@@ -397,6 +397,8 @@ function run(hooks, stored, seed, shared) {
     "saveChat: (c) => chatStore.put(H.cleanChat(c || chat)), " +
     "renderSidebar, setBusy, send, poll, addFiles, renderAttachments, msgEl, msgActions, updateAssistant, toolHtml, renderChat, turnFailed, syncError, " +
     "openImageTab, thinkWant, toolOpen, chatStore, get attStore() { return attStore; }, markBlockTouched, adoptRemote, dropLocalChat, " +
+    // the conversation-width setting: the clamp, and the value that actually reached the page's CSS
+    "chatMaxPx, applyChatWidth, get chatWidthVar() { return document.documentElement.style._vars[\"--st-chat-max\"]; }, " +
     "queuePush, queueTake, queueWaiting, queuedEl, " +
     "openMcpForm, openMcpDelete, mcpRunsText, closeModal, get msgModal() { return msgModal; }, " +
     "resolveSys, sysRowHtml, editSysRow, renderSysCard, newChat, " +
@@ -5544,6 +5546,31 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
     assert.strictEqual(sc.scrollTop, 4000, "the reader stays where they were through a repaint");
     done.push("repaint-keeps-scroll: catching up on an unpainted frame rebuilds the rows without dragging the " +
               "reader to the bottom or re-arming the follow");
+  }
+
+  // 153. the conversation's width is the reader's.  Upstream pins it at 1100px; on a wide window that is wrong
+  //      in both directions - too narrow for a table or a wide tool result, too wide to follow a long answer
+  //      across.  What is asserted is the value that reaches the page's CSS, not the presence of an input.
+  {
+    const w = run({}, {});
+    await wait();
+    assert.strictEqual(w.s.chatWidthVar, "1100px", "the default reaches the page");
+    assert.strictEqual(w.s.chatMaxPx("1800"), 1800, "a wider measure is honoured");
+    assert.strictEqual(w.s.chatMaxPx(0), 0, "0 means the whole window");
+    assert.strictEqual(w.s.chatMaxPx("99999"), 4000, "clamped, so a stray keystroke cannot make it unreadable");
+    assert.strictEqual(w.s.chatMaxPx("nonsense"), 0, "a blank box is 0, not NaN");
+    const box = w.s.el("chat-max");
+    assert.strictEqual(String(box.value), "1100", "the box shows the width the page booted with");
+    box.value = "1600";
+    box._l["input"]();
+    assert.strictEqual(w.s.chatWidthVar, "1600px", "typing a new width changes the page at once");
+    assert.strictEqual(JSON.parse(w.stored["strata.sampling"]).chatMax, 1600, "and it is kept in this browser");
+    const w2 = run({}, JSON.parse(JSON.stringify(w.stored)), {});
+    await wait();
+    assert.strictEqual(w2.s.chatWidthVar, "1600px", "a reload finds the same width");
+    assert.strictEqual(w2.s.el("chat-max").value, "1600", "and the box says so");
+    done.push("chat-width: the conversation's max width is a number the reader sets, it reaches the page's CSS, " +
+              "it is clamped, and a reload keeps it");
   }
 
   console.log(done.map((d) => "ok - " + d).join("\n"));

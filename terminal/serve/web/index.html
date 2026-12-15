@@ -335,6 +335,11 @@
         <div class="toggle-row"><span>Chat spinner, always</span>
           <button class="st-toggle" id="spin-toggle" role="switch" aria-checked="false"
             aria-label="Always show the chat spinner"></button></div>
+        <!-- how wide the conversation and the composer may get; 0 fills the window. Kept in this browser. -->
+        <div class="st-field">
+          <label class="st-label" for="chat-max">Conversation width <output>pixels; 0 uses the whole window</output></label>
+          <input class="st-input" id="chat-max" type="number" min="0" max="4000" step="20" inputmode="numeric">
+        </div>
         <p class="muted small">Chats, settings and the key are kept in this browser only.
           <a href="https://github.com/Niko1221/Strata" target="_blank" rel="noopener noreferrer">Strata on GitHub</a></p>
       </div>    </div>
