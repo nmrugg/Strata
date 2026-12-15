@@ -126,6 +126,7 @@ class Hy4Serve(unittest.TestCase):
         type(self).proc = subprocess.Popen([sys.executable, str(SERVER), "--engine", "strata", "--config", str(self.cfg_path), "--host", "127.0.0.1", "--port", str(self.port)],
                                            cwd=str(self.dir), env=clean_env({"HY4_MOCK_CAPS": caps, "HY4_MOCK_PAD_ID": str(self.pad_id)}), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace")
         t0 = time.time()
+        last = "no answer at all"
         while time.time() - t0 < 90:
             if self.proc.poll() is not None:
                 self.fail("serve exited with %s: %s" % (self.proc.returncode, (self.proc.stdout.read() or "")[-1500:]))
@@ -133,14 +134,24 @@ class Hy4Serve(unittest.TestCase):
                 c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=3)
                 c.request("GET", "/health")
                 r = c.getresponse()
-                r.read()
+                body = r.read().decode("utf-8", "replace")
                 c.close()
                 if r.status == 200:
-                    return
-            except OSError:
-                pass
+                    h = json.loads(body or "{}")
+                    # The port answers long before the model does, and that is a state the server reports on
+                    # purpose (loading / load_error / load_seconds; /health's three meanings of loaded:false).
+                    # /v1/models answers {"data": []} until the engine is up, so waiting for a bare 200 was a
+                    # missing precondition: under a loaded machine the read ran inside that window and data[0]
+                    # raised IndexError, which read as a flaky test.  Wait for what every test here assumes.
+                    if h.get("loaded"):
+                        return
+                    if h.get("load_error"):
+                        self.fail("the engine reported a load error: %s" % h["load_error"])
+                    last = "loaded=false, loading=%s" % h.get("loading")
+            except OSError as exc:
+                last = "%s: %s" % (type(exc).__name__, exc)
             time.sleep(0.3)
-        self.fail("serve did not answer /health")
+        self.fail("serve never reported the model loaded: %s" % last)
 
     def call(self, path: str, body: dict, headers=None):
         c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=60)

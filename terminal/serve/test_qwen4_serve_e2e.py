@@ -140,7 +140,11 @@ class Harness:
         while time.time() < deadline:
             try:
                 with urllib.request.urlopen(self.base + "/health", timeout=1.0) as r:
-                    if r.status == 200:
+                    # item server-before-model: the port answers /health before the model is up, so a 200 here
+                    # means only that the server is listening - /v1/models answers {"data": []} until the engine
+                    # is ready.  Same reason test_ling32_serve_e2e waits for "loaded"; test_hy4_serve_e2e was
+                    # flaking on exactly this under a parallel sweep.
+                    if r.status == 200 and json.loads(r.read().decode("utf-8")).get("loaded"):
                         return self
             except Exception:
                 if self.proc.poll() is not None:
