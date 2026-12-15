@@ -753,7 +753,10 @@ console.log(JSON.stringify(bad));
         self.assertIn('settings.show === "live" ? thinkLiveRun(m, r, streaming) : false;', think)
         # three tiers: the reader's click, then a scroll pin, then the policy - and the tiers are read in order
         self.assertIn("if (chosen !== undefined) return !!chosen;", think)
-        self.assertIn("if (m._thinkPinned && m._thinkPinned[r.i]) return true;", think)
+        # the middle tier is "the reader touched this block during the turn" - a flag set by real input.
+        # It replaced a geometry inference (atEnd / _thinkPinned) that the owner's trace proved could never
+        # fire: a box whose content fits is always at its end, so every interaction read as atEnd=true.
+        self.assertIn("if (m._thinkTouched && m._thinkTouched[r.i]) return true;", think)
         # the reader's own click is the first tier, and it outranks both the scroll pin and the policy
         self.assertIn("const chosen = m._thinkOpen && m._thinkOpen[r.i];", think)
         self.assertIn("if (chosen !== undefined) return !!chosen;", think)
@@ -836,7 +839,10 @@ console.log(JSON.stringify(bad));
         self.assertIn('settings.show === "live" ? thinkLiveRun(m, r, streaming) : false;', think)
         # three tiers: the reader's click, then a scroll pin, then the policy - and the tiers are read in order
         self.assertIn("if (chosen !== undefined) return !!chosen;", think)
-        self.assertIn("if (m._thinkPinned && m._thinkPinned[r.i]) return true;", think)
+        # the middle tier is "the reader touched this block during the turn" - a flag set by real input.
+        # It replaced a geometry inference (atEnd / _thinkPinned) that the owner's trace proved could never
+        # fire: a box whose content fits is always at its end, so every interaction read as atEnd=true.
+        self.assertIn("if (m._thinkTouched && m._thinkTouched[r.i]) return true;", think)
         self.assertIn("const liveRun = thinkLiveRun(m, r, streaming);", self.body("thinkHtml"))
         # where the stamps come from: the run after a call in onTool, the first run in the stream loop
         self.assertIn("(m.rts = m.rts || [])[roundCuts(m).length] = (m.text || \"\").length;", self.js)

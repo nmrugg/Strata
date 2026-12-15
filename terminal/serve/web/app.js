@@ -2558,7 +2558,7 @@ function foldDebug(what, clicked, pinned, policy, setting, shown) {
 
 // three tiers, same as thinkWant: the reader's click, then a scroll they made inside the box, then the policy
 const toolOpen = (t, m, k, streaming) => t.open !== undefined ? !!t.open
-  : t._pinned ? true
+  : t._touched ? true
   : settings.show === "always" ? true
   : settings.show === "live" ? (toolLive(t) || (!!streaming && !toolFollowed(m, t, k)))
   : false;
@@ -2693,7 +2693,7 @@ function thinkWant(m, r, streaming) {
   // setting: "Folded" still keeps them shut while streaming, and "Always" still holds them open.  A click
   // outranks all of it, above.
   if (streaming && settings.show === "live") return true;
-  if (m._thinkPinned && m._thinkPinned[r.i]) return true;
+  if (m._thinkTouched && m._thinkTouched[r.i]) return true;   // the reader has been in this block
   return settings.show === "always" ? true
        : settings.show === "live" ? thinkLiveRun(m, r, streaming) : false;
 }
@@ -2710,7 +2710,7 @@ function thinkHtml(m, r) {
     const seen = (m._dbgFold = m._dbgFold || {});
     if (seen[r.i] !== undefined && seen[r.i] !== want) {
       console.log(`fold: thinking ${r.i} ${seen[r.i]} -> ${want}  (live=${liveRun} click=${m._thinkOpen && m._thinkOpen[r.i]} ` +
-                  `pin=${m._thinkPinned && m._thinkPinned[r.i]} streaming=${streaming} show=${settings.show})`);
+                  `touched=${m._thinkTouched && m._thinkTouched[r.i]} streaming=${streaming} show=${settings.show})`);
     }
     seen[r.i] = want;
   }
@@ -2953,40 +2953,23 @@ function turnFailed(m) { return !!m.error; }
 // The reader scrolled inside this box, so the box is theirs for the rest of the turn: record it on the
 // message, keyed the same way a click records it (m._thinkOpen by round, t.open by call). Both are stripped
 // when the next turn starts and never reach the saved record - the choice holds for the turn it was made in.
-function pinFromScroll(m, box) {
-  // the caller may hand us the box inside the block or the <details> itself - accept either
-  const det = (box.hasAttribute && (box.hasAttribute("data-think") || box.hasAttribute("data-tool")))
-    ? box : (box.closest ? box.closest("details") : null);
-  if (!det || !det.hasAttribute) return;
-  // Scrolled away from the end: the reader is in this box, so hold it open against the fold policy.
-  // Scrolled to the end: they are done with it, so release it and let the policy (and the follow rule) work.
-  // This used to be decided from GEOMETRY on every paint (`if (!at) pinOpen(...)`), which pinned boxes nobody
-  // ever touched - and the pin outranks "Fold when done", so with that setting nothing closed at all (the
-  // owner, 2026-12-10).  A scroll event is the reader's action; a scrollTop the page did not set is evidence,
-  // not a guess.  The pin still never overwrites an explicit click: `t.open` / `_thinkOpen[i]` are the reader's
-  // own record either way, and a scroll that returns to the end clears it rather than leaving it stuck.
-  // Away from the end: the reader is in this box, so hold it open against the fold policy.
-  // At the end: RELEASE the pin - which means "the policy decides again", NOT "closed".  Writing false here
-  // closed blocks under the reader: a box whose content fits is always at its end, so any wheel over it - even
-  // one that scrolled the page, not the box - pinned it shut and undid their click (2026-12-10, one fix
-  // breeding the next).  Deleting the entry is the honest meaning of release; only a click records closed.
-  // the caller may hand us the <details> itself (a wheel over its header), so measure the block's scrollable
-  // body, not whatever element the pointer happened to be over
-  const sc = (det.querySelector && (det.querySelector(".st-collapse__body.thinking")
-          || det.querySelector(".tool-call__pre") || det.querySelector(".st-code pre"))) || box;
-  foldTrace(`reader input on ${det.hasAttribute("data-think") ? "thinking " + det.getAttribute("data-think")
-                                                           : "call " + det.getAttribute("data-tool")}`,
-            `atEnd=${nearEnd(sc, 48)} -> pin=${!nearEnd(sc, 48)} (a wheel/pointer/key/touch inside the block)`);
+// One flag per block: has the reader touched this yet?  Set by any wheel, pointer, key or touch inside it,
+// and consulted by the fold policy - a block the reader interacted with is not folded away under them.
+// This replaces a whole tier of geometry inference (pinFromScroll, _thinkPinned, t._pinned, "is the box at
+// its end?"), which the owner's trace showed could never work: a box whose content fits is always at its end,
+// so every interaction they made was measured as atEnd=true and the pin was deleted on the spot.  Four
+// reports, three failed fixes, and the simple model was correct all along (2026-12-10).
+function markBlockTouched(m, det) {
   if (det.hasAttribute("data-think")) {
     const i = +det.getAttribute("data-think");
-    const pinned = (m._thinkPinned = m._thinkPinned || {});
-    if (!nearEnd(sc, 48)) pinned[i] = true;
-    else delete pinned[i];                      // never touches _thinkOpen: that is the click's record
+    const t = (m._thinkTouched = m._thinkTouched || {});
+    if (!t[i]) { t[i] = true; foldTrace(`touch thinking ${i}`, "-> touched: the fold policy will not close it"); }
   } else if (det.hasAttribute("data-tool")) {
     const t = (m.tools || [])[+det.getAttribute("data-tool")];
-    if (!t) return;
-    if (!nearEnd(sc, 48)) t._pinned = true;
-    else delete t._pinned;                      // never touches t.open: that is the click's record
+    if (t && !t._touched) {
+      t._touched = true;
+      foldTrace(`touch call ${det.getAttribute("data-tool")}`, "-> touched: the fold policy will not close it");
+    }
   }
 }
 function syncError(el, m) {
@@ -3309,7 +3292,7 @@ function updateAssistant(el, m, streaming) {
       // The follow rule only: whether to keep this box pinned to its own end while it grows.  Pinning the
       // BLOCK open used to happen here, from this same geometry, and it is what stopped "Fold when done" ever
       // folding - boxes the reader never touched were pinned for the rest of the turn.  That decision now
-      // belongs to the reader's scroll (pinFromScroll), not to a frame that is only trying to scroll.
+      // belongs to the reader's own input (markBlockTouched), not to a frame that is only scrolling.
       return {top: pre.scrollTop, left: pre.scrollLeft, follow: at};
     });
     // read the geometry and apply the reader's pins first, then build the markup: the pins have to be in it
@@ -3553,9 +3536,9 @@ $("chat").addEventListener("click", (e) => {
     (m._thinkOpen = m._thinkOpen || {})[i] = !thinkWant(m, r, streaming);
     foldTrace(`CLICK on thinking ${i}`, `-> open=${m._thinkOpen[i]}  (was streaming=${streaming} show=${settings.show})`);
     updateAssistant(el, m, streaming);
-    foldDebug("thinking run " + i, m._thinkOpen[i], (m._thinkPinned || {})[i], r && thinkLiveRun(m, r, streaming),
+    foldDebug("thinking run " + i, m._thinkOpen[i], (m._thinkTouched || {})[i], r && thinkLiveRun(m, r, streaming),
               settings.show, (m._thinkOpen[i] !== undefined ? m._thinkOpen[i]
-                : (m._thinkPinned || {})[i] ? true
+                : (m._thinkTouched || {})[i] ? true
                 : settings.show === "always" ? true : settings.show === "live" ? thinkLiveRun(m, r, streaming) : false));
     return;
   }
@@ -3572,7 +3555,7 @@ $("chat").addEventListener("click", (e) => {
     t.open = !toolOpen(t, m, k, !!(busy && busy.msg === m));
     foldTrace(`CLICK on call ${k}`, `-> open=${t.open}`);
     updateAssistant(el, m, !!busy && busy.msg === m);
-    foldDebug("call " + (t.tool || t.name), t.open, t._pinned, toolLive(t), settings.show, t.open);
+    foldDebug("call " + (t.tool || t.name), t.open, t._touched, toolLive(t), settings.show, t.open);
   }
 });
 // One flag per scroll box: has the READER touched this yet?  It is set by input a page cannot generate for
@@ -3593,7 +3576,7 @@ function markReaderScroll(e) {
   const det = e.target.closest("details");
   if (row && det && (det.hasAttribute("data-think") || det.hasAttribute("data-tool"))) {
     const m = messages[+row.dataset.i];
-    if (m) pinFromScroll(m, det);
+    if (m) markBlockTouched(m, det);
     else foldTrace(`input ${e.type} on a block`, `row ${row.dataset.i} has no message - nothing marked`);
   } else if (row) {
     foldTrace(`input ${e.type} in a message row`, "no thinking/call <details> under the pointer");

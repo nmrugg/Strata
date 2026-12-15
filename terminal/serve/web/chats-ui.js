@@ -238,8 +238,8 @@ function setSidebarW(w, save) {
 // store (and the scroll pin with it - display state, not content).
 const dropToolOpen = (list) => (list || []).map((m) => !m ? m : {
   ...m,
-  ...(m.tools ? {tools: m.tools.map((t) => ({...t, open: undefined, _pinned: undefined}))} : {}),
-  _thinkOpen: undefined, _thinkPinned: undefined,
+  ...(m.tools ? {tools: m.tools.map((t) => ({...t, open: undefined, _touched: undefined}))} : {}),
+  _thinkOpen: undefined, _thinkTouched: undefined,
 });
 const dropToolOpenChat = (c) => ({...c, messages: dropToolOpen(c.messages)});
 
