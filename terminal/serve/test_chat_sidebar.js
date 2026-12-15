@@ -2968,6 +2968,7 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
     det87.hasAttribute = (k) => k === "data-think";
     det87.querySelector = () => body87;
     const body87 = makeEl(); body87.className = "st-collapse__body thinking"; body87._parent = det87;
+    det87.open = true;
     body87.closest = (sel) => (String(sel).includes("thinking") ? body87          // the scroll-box lookup
                                         : sel === "details" ? det87 : (sel === ".st-msg" ? el87 : null));
     bub87.querySelectorAll = () => [body87];
@@ -2980,7 +2981,8 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
     // Thinking is two rules only: the setting, and a click.  A scroll still records the touch (calls use it),
     // but for a thought it does not override the setting - "I scrolled past it" is not "keep this open", and
     // treating it as one is what produced "thinking always stays open" (2026-12-10).
-    assert.ok(!thinkOpenIn(bub87.innerHTML || "", 0), "the thought folds when the model moves on - the touched tier is inert for thinking");
+    assert.ok(thinkOpenIn(bub87.innerHTML || "", 0),
+              "a thought the reader scrolled in stays open when the model moves on - same rule as calls");
     assert.strictEqual(m87._thinkTouched[0], true, "the touch is still recorded, for the blocks that use it");
     assert.ok(!m87._thinkOpen, "and the click tier stays empty until the reader actually clicks");
     // the page's own follow - the box sitting at its end - is not the reader's interaction, and does not pin
@@ -4837,9 +4839,16 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
     // 2. for CALLS a touch beats the policy; for THINKING it deliberately does not - a thought folds when
     //    its run ends unless the reader clicks it, because scrolling past one is not a request to keep it open
     pn.s.setSettings({show: "folded"});
-    assert.strictEqual(pn.s.thinkWant(pm, {i: 0, from: 0, to: 9}, false), false,
-                       "a touched thought still follows the setting - the touched tier is inert for thinking");
+    assert.strictEqual(pn.s.thinkWant(pm, {i: 0, from: 0, to: 9}, false), true,
+                       "a touched thought stays open - one rule for thinking and calls alike");
     assert.strictEqual(pn.s.toolOpen(pm.tools[0], pm, 0, false), true, "while a touched call stays open");
+    // 2b. a block that has already folded cannot be resurrected by a wheel passing over it - the rule
+    //     is "interacted with it WHILE it is being written"
+    const closed = detFor("data-think", "1"); closed.open = false;
+    pn.s.markBlockTouched(pm, closed);
+    assert.ok(!pm._thinkTouched || pm._thinkTouched[1] === undefined,
+              "touching an already-folded block records nothing - it does not pop back open");
+
     // 3. a click still outranks the touch: closing something yourself is final for the turn
     pm._thinkOpen = {0: false};
     assert.strictEqual(pn.s.thinkWant(pm, {i: 0, from: 0, to: 9}, false), false, "a click to close wins");
@@ -4852,7 +4861,8 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
     assert.strictEqual(pn.s.thinkWant(fresh, {i: 0, from: 0, to: 1}, false), false, "untouched + 'Folded' = closed");
     pn.s.setSettings({show: "always"});
     assert.strictEqual(pn.s.thinkWant(fresh, {i: 0, from: 0, to: 1}, false), true, "untouched + 'Always' = open");
-    done.push("two-tier-open-state: click, then touched, then the setting - no geometry inference anywhere");
+    done.push("one rule for every foldable block: it folds when the model moves on, unless the reader " +
+              "interacted with it while it was open; a click on the header is authoritative either way");
   }
 
   // 136. editing a post's attachments (the fork's case 63, which was still out when the owner asked for it

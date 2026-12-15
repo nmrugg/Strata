@@ -759,7 +759,10 @@ console.log(JSON.stringify(bad));
         # thinking has two rules only: the reader's click, then the setting.  The touched tier is
         # deliberately absent here - it is for calls.  "I scrolled past a thought" is not "keep this
         # open", and treating it as one is what made thinking never fold (2026-12-10).
-        self.assertNotIn("_thinkTouched", think)
+        # one rule for every foldable block, thinking and calls alike: it folds when the model moves on from
+        # it, UNLESS the reader interacted with it while it was open (the touched flag - it replaced a
+        # geometry inference the owner's trace proved could never fire)
+        self.assertIn("if (m._thinkTouched && m._thinkTouched[r.i]) return true;", think)
         self.assertIn("if (chosen !== undefined) return !!chosen;", think)
         # the reader's own click is the first tier, and it outranks both the scroll pin and the policy
         self.assertIn("const chosen = m._thinkOpen && m._thinkOpen[r.i];", think)
@@ -849,7 +852,10 @@ console.log(JSON.stringify(bad));
         # thinking has two rules only: the reader's click, then the setting.  The touched tier is
         # deliberately absent here - it is for calls.  "I scrolled past a thought" is not "keep this
         # open", and treating it as one is what made thinking never fold (2026-12-10).
-        self.assertNotIn("_thinkTouched", think)
+        # one rule for every foldable block, thinking and calls alike: it folds when the model moves on from
+        # it, UNLESS the reader interacted with it while it was open (the touched flag - it replaced a
+        # geometry inference the owner's trace proved could never fire)
+        self.assertIn("if (m._thinkTouched && m._thinkTouched[r.i]) return true;", think)
         self.assertIn("if (chosen !== undefined) return !!chosen;", think)
         self.assertIn("const liveRun = thinkLiveRun(m, r, streaming);", self.body("thinkHtml"))
         # where the stamps come from: the run after a call in onTool, the first run in the stream loop

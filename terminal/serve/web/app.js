@@ -2692,11 +2692,11 @@ function thinkLiveRun(m, r, streaming) {
 function thinkWant(m, r, streaming) {
   const chosen = m._thinkOpen && m._thinkOpen[r.i];
   if (chosen !== undefined) return !!chosen;              // the reader clicked this block: that stands
-  // "Fold when done" = done means this thought is done: the moment the model moves on - to a tool call, or
-  // to writing the answer - the run that led to it folds.  A brief variant held every thought open until the
-  // whole turn ended, and the owner rejected it: they want the thought to close when the model stops
-  // thinking, not when the reply finishes.  So this is the run-level rule, plus one override: a click on a
-  // block stands for the turn.  (2026-12-10, final.)
+  // "Fold when done", one rule for every foldable block - thinking and calls alike: a block folds when the
+  // model moves on from it (the next bubble, or output), UNLESS the reader interacted with it while it was
+  // being written.  That is the whole rule (owner, 2026-12-10).  A click on a header is a separate,
+  // authoritative choice and is checked above.
+  if (m._thinkTouched && m._thinkTouched[r.i]) return true;
   return settings.show === "always" ? true
        : settings.show === "live" ? thinkLiveRun(m, r, streaming) : false;
 }
@@ -2963,6 +2963,9 @@ function turnFailed(m) { return !!m.error; }
 // so every interaction they made was measured as atEnd=true and the pin was deleted on the spot.  Four
 // reports, three failed fixes, and the simple model was correct all along (2026-12-10).
 function markBlockTouched(m, det) {
+  // "interacts with it WHILE it is being written": only a block that is currently open counts.  Scrolling
+  // over a thought or call that already folded must not pop it back open on the next frame.
+  if (det.open === false) return;
   if (det.hasAttribute("data-think")) {
     const i = +det.getAttribute("data-think");
     const t = (m._thinkTouched = m._thinkTouched || {});
