@@ -69,7 +69,14 @@
       } catch (e) { done(null); }
     });
   }
-  const cleanChat = (c) => ({...c, messages: cleanMessages(c.messages)});
+  // PORT (fork, HANDOFF item C4): the queue holds posts that have not been sent yet, and they carry the same
+  // attachments the messages do.  Cleaning only `messages` wrote a queued picture's full data URL into the
+  // record - about 6.7 MB of characters for a 5 MB picture, rewritten at every milestone of the turn it is
+  // waiting behind, for a post that may never be sent.  Same rule as the messages: name, preview, pointer.
+  // This runs on the way INTO the store only; the live chat keeps its bytes, because the send path reads the
+  // chat in memory and a queued post must still send without a round trip (harness case 150 pins both halves).
+  const cleanChat = (c) => ({...c, messages: cleanMessages(c.messages),
+                             ...(Array.isArray(c.queue) ? {queue: cleanMessages(c.queue)} : {})});
 
   // "today" | "yesterday" | "week" | "month" | "older", by CALENDAR days back from now - not by a count of
   // 24-hour periods (todo #sidebar-yesterday, PORT from the fork). A chat written at 23:59 yesterday and read at

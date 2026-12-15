@@ -5435,6 +5435,41 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
   }
 
 
+  // 150. the queue writes a POINTER, not its bytes (HANDOFF item C4).  cleanChat cleaned `messages` but not
+  //      `queue`, and queuePush copies the composer's entries verbatim - so queueing a 5 MB picture put ~6.7 MB
+  //      of characters into the chat record, rewritten at every milestone, for a post that has not even been
+  //      sent yet.  The record's rule is the one case 131 established for messages: a name, a preview, a
+  //      pointer into strata-att.  The LIVE queue keeps the bytes, because the send path reads the chat in
+  //      memory, not the record - stripping there would break the send, which is the trap this case guards.
+  {
+    const BIG = "data:image/png;base64," + "A".repeat(8000);
+    const health = {fetch: async (u) => (u === "health"
+      ? {ok: true, json: async () => ({status: "ok", model: "m", max_context: 4096, images: true, loaded: true})}
+      : {ok: true, json: async () => ({}), text: async () => ""})};
+    const db = makeIdb({}, {});
+    const p = run(health, {}, {}, db);
+    await wait();
+    p.s.addFiles([{name: "photo.png", type: "image/png", size: 6000, url: BIG}]);
+    await wait();
+    const [aImg] = p.s.attachments;
+    assert.ok(aImg && aImg.att, "the picture gets its pointer before it is ever queued");
+    p.s.queuePush(p.s.chat, {text: "look at this", images: [aImg], files: []}, "queue");
+    await wait();
+    const rec = Object.values(p.records)[0];
+    assert.ok(rec && ((rec.queue || []).length === 1), "the queued post is on the record");
+    const dump = JSON.stringify(rec.queue);
+    assert.ok(!dump.includes("data:image/png;base64,AAAA"),
+              "the record's queue carries no data URL: " + dump.slice(0, 160));
+    assert.strictEqual(rec.queue[0].images[0].att, aImg.att, "it carries the pointer instead");
+    assert.strictEqual(rec.queue[0].images[0].name, "photo.png", "and the name, so the row can still label it");
+    assert.ok(dump.length < 1000, `the record's queue stays small, got ${dump.length} characters`);
+    // and the live queue must still hold the bytes: a queued post sends without a round trip
+    assert.strictEqual(p.s.chat.queue[0].images[0].url, BIG, "the in-memory queue keeps the bytes it will send");
+    done.push("queue-bytes: a queued post writes its pointer into the record, not its bytes, and keeps the " +
+              "bytes in memory so the send still works");
+  }
+
+
   console.log(done.map((d) => "ok - " + d).join("\n"));
   // The scoreboard for the port: how many page functions the tests still reach for that the page does not
   // have. It shrinks as features land, and at zero this harness means what it meant before the rewrite.
