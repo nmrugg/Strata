@@ -2943,7 +2943,7 @@ function growOpenFence(bubble, html) {
   const follow = pre && nearEnd(pre, 48) && !pre._readerTouched;
   const delta = nm[1].slice(pm[1].length);
   if (delta) code.insertAdjacentHTML("beforeend", delta);   // already escaped: an open fence is never tokenised
-  if (pre && follow) pre.scrollTop = pre.scrollHeight;
+  if (pre && follow && !userScrolling()) pre.scrollTop = pre.scrollHeight;
   return true;
 }
 // The bubble is rebuilt as a string every frame that carries anything new.  It used to be written whole every
@@ -3011,6 +3011,38 @@ function growThinkingBody(bubble, html) {
   return true;
 }
 function writeBubble(bubble, html) { bubble.innerHTML = html; bubble._blocks = topBlocks(html); bubble._html = html; }
+// A stable identity for every scroll box in a bubble, so an offset is never handed to the wrong box.
+// Key = which top-level block the box sits in, and which box within that block.  The top-level block list is
+// stable across an open/close (a <details> is one block whether it is open or shut - only its CHILDREN change),
+// so this survives exactly the case that broke the old flat index.
+// If a box cannot be traced to one of the bubble's own children, it keys on ITSELF: a rebuilt node then finds
+// no entry and keeps its own position, which is safe.  Falling back to a positional index there would silently
+// restore the old shifted-offset bug.
+function scrollBoxKeys(bubble, boxes) {
+  const top = Array.from(bubble.children);
+  const seen = new Map();
+  return boxes.map((b) => {
+    let el = b;
+    while (el && el !== bubble && el.parentElement !== bubble) el = el.parentElement;
+    const owner = (el && el !== bubble) ? el : null;
+    const bi = owner === null ? -1 : top.indexOf(owner);
+    // Unplaceable: key it on the NODE, not on a position.  A rebuilt node is a different object, so it finds
+    // no entry and keeps its own scroll - the safe answer.  A positional fallback here would rebuild the very
+    // bug this function exists to fix.
+    if (bi < 0) return b;
+    const n = seen.get(bi) || 0;
+    seen.set(bi, n + 1);
+    return bi + ":" + n;
+  });
+}
+function scrollBoxSnapshot(bubble) {
+  const boxes = [...bubble.querySelectorAll(SCROLL_BOXES)];
+  const keys = scrollBoxKeys(bubble, boxes);
+  const out = new Map();
+  boxes.forEach((pre, i) => out.set(keys[i], {top: pre.scrollTop, left: pre.scrollLeft,
+                                              follow: nearEnd(pre, 48), touched: !!pre._readerTouched}));
+  return out;
+}
 function paintBubble(bubble, next) {
   const prev = bubble._html || "";
   if (next === prev) return true;                                  // nothing changed: write nothing
@@ -3363,18 +3395,20 @@ function updateAssistant(el, m, streaming) {
     // body (#thinking-follow), which now lives in the bubble and would otherwise jump on every token.
     // (the scroll capture below only matters when the bubble is actually rewritten - reusing the settled
     // blocks leaves their scroll positions exactly where the reader left them, which is the point)
-    // ONE selector list, used on both sides: the two arrays are matched by index, so capturing three kinds of
-    // box and restoring only .st-code pre would (a) never restore a tool box or a thinking body at all, and
-    // (b) hand a code block the scroll offset of whichever box happened to come first. That is what this said
-    // it did and did not do; found while driving it from serve/test_chat_sidebar.js case 30.
-    const was = [...bubble.querySelectorAll(SCROLL_BOXES)].map((pre) => {
-      const at = nearEnd(pre, 48);
-      // The follow rule only: whether to keep this box pinned to its own end while it grows.  Pinning the
-      // BLOCK open used to happen here, from this same geometry, and it is what stopped "Fold when done" ever
-      // folding - boxes the reader never touched were pinned for the rest of the turn.  That decision now
-      // belongs to the reader's own input (markBlockTouched), not to a frame that is only scrolling.
-      return {top: pre.scrollTop, left: pre.scrollLeft, follow: at};
-    });
+    // ONE selector, used on both sides: capturing three kinds of box and restoring only .st-code pre would
+    // (a) never restore a tool box or a thinking body at all, and (b) hand a code block the offset of whichever
+    // box happened to come first. That is what this used to say it did and did not do; found by driving it from
+    // serve/test_chat_sidebar.js case 30.
+    // Keyed by the box's STRUCTURAL position - which top-level block it is in, and which box within that block
+    // - not by a flat index over the whole bubble.  The flat pass used two index-matched arrays, and the number
+    // of boxes is not stable: opening a tool block adds two <pre>s (arguments and result), closing it removes
+    // them, so every box AFTER the one you clicked shifted by two and received some other box's offset.
+    // Clicking a call mid-way down a long answer wrote the chat to a place nowhere near the block - the
+    // "clicking a bubble scrolls the page somewhere strange" report (owner, 2026-12-15).  The top-level block
+    // list does not change when a block opens or closes (its markup is one <details> either way), so the block
+    // part of the key is stable, and the only boxes with no prior entry are the newly-created ones inside the
+    // block that was just opened - which correctly keep their own position.
+    const was = scrollBoxSnapshot(bubble);
     // read the geometry and apply the reader's pins first, then build the markup: the pins have to be in it
     const next = answerHtml(m);
     if (growOpenFence(bubble, next)) {
@@ -3390,13 +3424,27 @@ function updateAssistant(el, m, streaming) {
     // a new element whose scroll starts at zero, and a reader who was at the bottom of it has to be taken back
     // there.  (Found by case 30, which is exactly that follow rule.)
     const now = [...bubble.querySelectorAll(SCROLL_BOXES)];
-    for (let i = 0; i < was.length && i < now.length; i++) {
-      // A box the reader has touched is theirs, not the page's: no follow, no restore.  This is the whole
-      // bounce fix - the old pass wrote back a position captured before their scroll landed, which dragged
-      // them down and then looked like the page's own scroll.
-      if (now[i]._readerTouched) continue;
-      if (was[i].follow) now[i].scrollTop = now[i].scrollHeight;   // a new box inherits "was at the end"
-      now[i].scrollLeft = was[i].left;                             // horizontal is always carried over
+    const nowKeys = scrollBoxKeys(bubble, now);
+    for (let i = 0; i < now.length; i++) {
+      const box = now[i];
+      const prev = was.get(nowKeys[i]);
+      // "The reader owns this box" has to outlive the element.  markReaderScroll sets the flag on the node that
+      // was under the pointer, but a live block is rebuilt whenever the diff cannot grow it in place - a tool
+      // event lands, the markdown re-flows, the block count changes - and when the element goes the flag goes
+      // with it, so the follow rule comes back and drags the reader to the bottom on the next token.  That is
+      // the owner's "impossible to scroll thinking bubbles while it's thinking": the pin was real for about one
+      // frame.  The snapshot carries it across the rebuild under the box's structural key, and it is written
+      // back onto the new node so every later frame sees it too.
+      if (prev && prev.touched) box._readerTouched = true;
+      if (box._readerTouched) {
+        // their box: never follow it, and put it back where they had it if the element was rebuilt
+        if (prev) { box.scrollTop = prev.top; box.scrollLeft = prev.left; }
+        continue;
+      }
+      if (!prev) continue;                                // a new box keeps its own position
+      if (prev.follow) box.scrollTop = box.scrollHeight;  // a box at its own end follows its own text
+      else box.scrollTop = prev.top;                      // carry their place across a rebuilt element
+      box.scrollLeft = prev.left;                         // horizontal is always carried over
     }
   }
   // The bubble is only worth showing when there is something in it. Upstream's thinking lives in its own
@@ -3494,6 +3542,16 @@ function renderChat(fromRepaint) {
 // dragging the scrollbar. Now the reader's own input lets go (wheel up, a finger or a key moving up, the scrollbar), and a
 // scroll back to the bottom follows again.
 let stickToBottom = true, lastReaderInput = 0;
+// The reader had the last say for two seconds.  Everything else in this file decides *whether* the page
+// should follow its own output; this decides *when it is not allowed to try*.  Any input that moves the page -
+// a wheel, a drag of the scrollbar, a touch, PageUp/Home - stamps the clock, and while it is recent nothing
+// forces a scroll anywhere: not the chat, not a code block, not a thinking body.  The follow rules were each
+// individually reasonable and still produced a page that fought you, because a forced scroll could land one
+// frame after the one you made.  (Owner, 2026-12-15: "the bounce is still an issue... if it detects a user
+// scroll event, any forced scrolling should be disabled for like two seconds.")
+let lastUserScrollAt = 0;
+const USER_SCROLL_HOLD_MS = 2000;
+const userScrolling = () => Date.now() - lastUserScrollAt < USER_SCROLL_HOLD_MS;
 // PORT (fork): "is this scroller at the end?" for an element of your choosing - the thinking block and each
 // code block follow their own text only when the reader was already at the end of that block, not the chat.
 const nearEnd = (s, px) => s.scrollHeight - s.scrollTop - s.clientHeight < px;
@@ -3511,11 +3569,21 @@ function followAfterScroll(distance, wasFollowing, msSinceInput) {
 function scrollDown(force) {
   const s = $("chat-scroll");
   if (force) stickToBottom = true;
+  // The reader gets the last say, but only over the scrolls the page FORCES.  A follow that stickToBottom
+  // already authorised is a different thing: the reader is at the bottom and the answer is growing under them,
+  // which is what they asked for (case 50 and case 89 both pin that, and blocking it leaves a streaming answer
+  // permanently below the fold).  What has to wait is a scroll the page decides on its own behalf - renderChat
+  // ending in scrollDown(true), the turn's paint, the end-of-turn paint - because those can land one frame
+  // after the reader moved the view and read as the page fighting them.
+  if (force && userScrolling()) return;
   if (stickToBottom) s.scrollTop = s.scrollHeight;
 }
 (function watchReader() {
   const s = $("chat-scroll");
-  const touch = () => { lastReaderInput = Date.now(); };
+  // markReaderScroll stamps the same clock, but its listeners are on #chat - and dragging THIS container's
+  // scrollbar never passes through #chat. Both sides have to stamp it or the hold misses the one input the
+  // reader uses most when the page is fighting them.
+  const touch = () => { lastReaderInput = Date.now(); lastUserScrollAt = Date.now(); };
   s.addEventListener("wheel", (e) => { touch(); if (e.deltaY < 0 && s.scrollTop > 0) stickToBottom = false; }, {passive: true});
   s.addEventListener("touchmove", touch, {passive: true});
   s.addEventListener("pointerdown", touch, {passive: true});
@@ -3661,6 +3729,10 @@ $("chat").addEventListener("click", (e) => {
 // (the owner, 2026-12-10: "frantic bounce when scrolling up from the bottom while it is typing" - and then the
 // obvious fix, which is this).
 function markReaderScroll(e) {
+  // The clock that disables every forced scroll for a moment.  Stamped only by input the page cannot generate
+  // for itself (wheel, pointer, key, touch) - never by a `scroll` event, because the page's own follow rule
+  // fires one and that would be the page granting itself a stay of execution.
+  lastUserScrollAt = Date.now();
   if (!e.target || !e.target.closest) return;
   // Match the BLOCK, not the inner scroll box.  A wheel over a header, an icon, the padding around a body, or
   // the summary line is still the reader interacting with that block - and requiring the inner selector is why

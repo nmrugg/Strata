@@ -215,17 +215,25 @@ class ChatSidebar(unittest.TestCase):
         # bubble with innerHTML every frame, so the capture-and-restore happens around that rebuild instead -
         # same rule, same reason: without it a wide block cannot be read across while it streams, because the
         # browser clamps a scroll offset that no longer fits and scrollLeft falls to 0 every frame.
+        # RETARGETED 2026-12-15. These pinned the capture inside updateAssistant by its source text
+        # (`follow: at};`, `now[i].scrollLeft = was[i].left;`). Two changes moved it: the capture went into the
+        # scrollBoxSnapshot() helper, and the flat index-matched arrays were dropped - opening a tool block adds
+        # two <pre> boxes, so every box after the one clicked shifted by two and got somebody else's offset
+        # ("clicking a bubble scrolls the page somewhere strange"). The invariant was never the spelling; it is
+        # that the geometry is read BEFORE the write, and that the reader's box is never moved on their behalf.
         upd = self.body("updateAssistant")
-        self.assertIn("follow: at};", upd)                     # the decision is taken once, before the write
-        self.assertIn("const at = nearEnd(pre, 48);", upd)
-        # the reader owns a box they have touched: the follow pass skips it.  Restoring a position the page
-        # captured before their scroll landed was the "frantic bounce", and it hid their scroll from the pin.
-        self.assertIn("if (now[i]._readerTouched) continue;", upd)
-        self.assertIn("if (was[i].follow) now[i].scrollTop = now[i].scrollHeight;", upd)
-        self.assertIn("now[i].scrollLeft = was[i].left;", upd)          # horizontal is always preserved
+        snap = self.body("scrollBoxSnapshot")
+        self.assertIn("follow: nearEnd(pre, 48)", snap)        # the decision is taken in the capture
+        self.assertIn("touched: !!pre._readerTouched", snap)   # ...and carried across a rebuild, with the box
+        self.assertLess(upd.index("const was = scrollBoxSnapshot(bubble);"),
+                        upd.index("const next = answerHtml(m);"),
+                        "the scroll geometry must be read before the bubble is written")
+        self.assertIn("if (box._readerTouched) {", upd)        # their box: never followed
+        self.assertIn("box.scrollLeft = prev.left;", upd)      # horizontal is always preserved
         # a streaming tool call's argument box is rebuilt the same way and clamps the same way, so it is
         # captured by the same pass; the node harness cannot drive that path, so the wiring is pinned here
-        self.assertIn("bubble.querySelectorAll(SCROLL_BOXES)", upd)   # ONE list, used on both sides
+        self.assertIn("SCROLL_BOXES", snap)                    # ONE selector, used on both sides
+        self.assertIn("scrollBoxKeys(bubble, now)", upd)       # and the same keys on the restore side
         self.assertIn('.st-code pre, .tool-call__pre, .st-collapse__body.thinking',
                       self.js)                                     # ...and it covers all three kinds of box
 
@@ -324,13 +332,22 @@ class ChatSidebar(unittest.TestCase):
         # follow rule is the same capture-and-restore that already protects code blocks and tool argument
         # boxes, with the thinking body added to the selector. That covers every round rather than only the
         # live one, and it is one mechanism instead of three.
+        # RETARGETED 2026-12-15 with the capture/restore move into scrollBoxSnapshot() (see
+        # test_a_code_block_has_its_own_scroll_box for why the flat index-matched arrays were dropped).
         upd = self.body("updateAssistant")
-        self.assertIn("bubble.querySelectorAll(SCROLL_BOXES)", upd)
+        snap = self.body("scrollBoxSnapshot")
+        self.assertIn("SCROLL_BOXES", snap)
         self.assertIn(".st-code pre, .tool-call__pre, .st-collapse__body.thinking", self.js)
-        self.assertIn("const at = nearEnd(pre, 48);", upd)
-        self.assertIn("follow: at};", upd)
-        self.assertIn("if (now[i]._readerTouched) continue;", upd)      # a touched box is the reader's
-        self.assertIn("if (was[i].follow) now[i].scrollTop = now[i].scrollHeight;", upd)
+        self.assertIn("follow: nearEnd(pre, 48)", snap)
+        # A thinking body is the case the element-level flag cannot cover: a live thought is rebuilt whenever the
+        # diff cannot grow it in place, and the rebuilt node has no flag, so the follow rule came back and
+        # dragged the reader down a frame after they scrolled - "impossible to scroll thinking bubbles while it's
+        # thinking" (owner, 2026-12-15). The pin therefore has to travel in the SNAPSHOT, keyed by position, and
+        # be written back onto the new node. The node harness cannot show this: its stub boxes survive an
+        # innerHTML write, so it never loses the flag the way a browser does.
+        self.assertIn("touched: !!pre._readerTouched", snap)
+        self.assertIn("if (prev && prev.touched) box._readerTouched = true;", upd)
+        self.assertIn("if (box._readerTouched) {", upd)
         self.assertIn('function nearBottom() { return nearEnd($("chat-scroll"), 120); }', self.js)
 
 

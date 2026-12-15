@@ -399,7 +399,9 @@ function run(hooks, stored, seed, shared) {
     "openImageTab, thinkWant, toolOpen, chatStore, get attStore() { return attStore; }, markBlockTouched, adoptRemote, dropLocalChat, " +
     // the conversation-width setting: the clamp, and the value that actually reached the page's CSS
     "chatMaxPx, applyChatWidth, get chatWidthVar() { return document.documentElement.style._vars[\"--st-chat-max\"]; }, " +
-    "copyText, " +
+    // the scroll-box identity pass: keyed structurally, so an offset cannot land on the wrong box
+    "scrollBoxKeys, scrollBoxSnapshot, SCROLL_BOXES, copyText, " +
+    "scrollDown, get stickToBottom() { return stickToBottom; }, " +
     "queuePush, queueTake, queueWaiting, queuedEl, " +
     "openMcpForm, openMcpDelete, mcpRunsText, closeModal, get msgModal() { return msgModal; }, " +
     "resolveSys, sysRowHtml, editSysRow, renderSysCard, newChat, " +
@@ -1214,8 +1216,12 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
   // (horizontal is preserved by the same pass. The stub keeps its boxes alive across an innerHTML write, so it
   // never clamps scrollLeft the way a browser clamps an offset that no longer fits - which is the failure this
   // half protects. What can be checked here is that the page writes scrollLeft back at all.)
-  assert.ok(/now\[i\]\.scrollLeft = was\[i\]\.left;/.test(sc.s.updateAssistant.toString()),
+  assert.ok(/box\.scrollLeft = prev\.left;/.test(sc.s.updateAssistant.toString()),
             "the restore writes scrollLeft back, always, whatever the follow rule decided");
+  // (this pin used to match the source text `now[i].scrollLeft = was[i].left;`.  That indexing died with the
+  // flat capture/restore arrays: two index-matched arrays shifted when a tool block opened and handed one box's
+  // offset to another, which is the "clicking a bubble scrolls the page somewhere strange" bug.  The identity is
+  // now structural, so the name changed and the behaviour did not.)
   sbody.scrollTop = 1200 - 420 - 30;                    // 30px off the bottom: still "at" it
   sc.s.updateAssistant(sels, smsg, true);
   assert.strictEqual(sbody.scrollTop, 1200, "just off the bottom: it still follows");
@@ -5649,6 +5655,120 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
     assert.strictEqual(d.s.chatWidthVar, "1600px", "and the page keeps the width");
     done.push("width-survives-drawer: Apply replaces settings, so a key the drawer does not manage must be " +
               "carried through it rather than silently reset");
+  }
+
+  // 157. a scroll box keeps its own offset across a rebuild that shifts document order.  The capture/restore
+  //      used two index-matched arrays, but the number of boxes is not stable: opening a tool block adds two
+  //      <pre>s (arguments and result), so every box after it shifts by two and receives somebody else's
+  //      offset.  That is the "clicking a bubble scrolls the page somewhere strange" report (owner, 2026-12-15).
+  //      Driven at the level of the identity function, not through a repaint: the stub's querySelectorAll is
+  //      not a real one, so the fixture supplies the flat document-order list on both sides itself (case 30's
+  //      technique) and the test is about the keys, which is what changed.
+  {
+    const kx = run({}, {});
+    await wait();
+    const bubble = makeEl(); bubble.className = "st-bubble";
+    const mk = (cls, top, left, touched) => { const e = makeEl(); e.className = cls;
+      e.clientHeight = 100; e.scrollHeight = 900; e.scrollTop = top; e.scrollLeft = left;
+      if (touched) e._readerTouched = true; return e; };
+    // three top-level blocks of the answer, each a real child of the bubble
+    const bTool = makeEl(); bTool.className = "st-collapse tool-call";
+    const bThink = makeEl(); bThink.className = "st-collapse think";
+    const bCode = makeEl(); bCode.className = "st-code";
+    bubble.append(bTool, bThink, bCode);
+    assert.strictEqual(kx.s.SCROLL_BOXES, ".st-code pre, .tool-call__pre, .st-collapse__body.thinking");
+
+    // BEFORE the click: the tool block is closed and owns no boxes; thinking and code own one each.
+    const tBox = mk("st-collapse__body thinking", 300, 40); tBox._parent = bThink;
+    const cBox = mk("st-code-pre", 600, 70);               cBox._parent = bCode;
+    let flat = [tBox, cBox];
+    bubble.querySelectorAll = (sel) => (sel === kx.s.SCROLL_BOXES ? flat.slice() : []);
+    const before = kx.s.scrollBoxSnapshot(bubble);
+    const beforeKeys = kx.s.scrollBoxKeys(bubble, flat);
+
+    // AFTER: the tool block is open and owns two boxes AT THE FRONT, so the flat order shifted by two and
+    // every later box is a freshly built node that has lost its own offset.
+    const aBox = mk("tool-call__pre", 0, 0);               aBox._parent = bTool;
+    const rBox = mk("tool-call__pre", 0, 0);               rBox._parent = bTool;
+    const tBox2 = mk("st-collapse__body thinking", 0, 0);  tBox2._parent = bThink;
+    const cBox2 = mk("st-code-pre", 0, 0);                 cBox2._parent = bCode;
+    flat = [aBox, rBox, tBox2, cBox2];
+    const nowKeys = kx.s.scrollBoxKeys(bubble, flat);
+
+    // the structural keys of the thinking/code boxes are unchanged even though their flat positions moved 0->2
+    // and 1->3; that is the whole fix, and the old index-matched pass could not have known it
+    assert.strictEqual(beforeKeys[0], nowKeys[2], "the thinking box's key survives the shift");
+    assert.strictEqual(beforeKeys[1], nowKeys[3], "and the code box's does");
+    // compared as JSON: the page runs in a vm context, so deepStrictEqual fails on prototype identity even
+    // when every value matches (a trap this file already documents)
+    assert.strictEqual(JSON.stringify(before.get(nowKeys[2])), JSON.stringify({top: 300, left: 40, follow: false, touched: false}),
+                       "the thinking box's offset is restored to the thinking box, not to a tool box");
+    assert.strictEqual(JSON.stringify(before.get(nowKeys[3])), JSON.stringify({top: 600, left: 70, follow: false, touched: false}),
+                       "and the code box's to the code box");
+    assert.ok(!before.has(nowKeys[0]) && !before.has(nowKeys[1]),
+              "the two brand-new tool boxes have no entry, so they keep their own position");
+    // control: under the OLD flat scheme these keys would have lined up one box short - that is the bug
+    assert.notStrictEqual(beforeKeys[0], nowKeys[0],
+                          "a flat index WOULD have shifted (this is what the old code compared)");
+    // an unplaceable box keys on the node, never on a position - a positional fallback would rebuild the bug
+    const looseA = mk("st-code-pre", 11, 22), looseB = mk("st-code-pre", 0, 0);
+    const ka = kx.s.scrollBoxKeys(bubble, [looseA])[0], kb = kx.s.scrollBoxKeys(bubble, [looseB])[0];
+    assert.notStrictEqual(ka, kb, "two unplaceable boxes do not collide on a shared index");
+    // and the reader's claim travels in the snapshot, which is what lets it survive a rebuilt node
+    const owned = mk("st-collapse__body thinking", 500, 0, true); owned._parent = bThink;
+    flat = [owned];
+    const snap2 = kx.s.scrollBoxSnapshot(bubble);
+    assert.strictEqual(snap2.get(kx.s.scrollBoxKeys(bubble, flat)[0]).touched, true,
+                       "the box is recorded as the reader's, not just positioned");
+    done.push("scroll-keys: each box is identified by which block owns it, so opening a bubble and shifting " +
+              "document order still hands every offset back to the box it came from");
+  }
+
+  // 158. the reader's own scroll holds off a FORCED scroll for a moment (owner, 2026-12-15: "the bounce is still
+  //      an issue. It should listen for a user scroll event... any forced scrolling should be disabled for like
+  //      two seconds").  The follow rules were each individually reasonable and still produced a page that
+  //      fought you, because a forced scroll could land one frame after the one you made.  Two halves, and the
+  //      second one is the one that matters: a follow the reader already armed (they are AT the bottom and the
+  //      answer is growing under them) is not a fight and must keep working - cases 50 and 89 pin that.
+  {
+    const hb = run({}, {});
+    await wait();
+    const hmsg = {role: "assistant", text: "", reasoning: "one", time: Date.now()};
+    const hrow = hb.s.msgEl(hmsg, 0);
+    const hbub = hrow.querySelector(".st-bubble");
+    const hbody = makeEl(); hbody.className = "st-collapse__body thinking";
+    hbody._parent = hbub;
+    hbody.clientHeight = 420; hbody.scrollHeight = 900; hbody.scrollTop = 880;   // at its own end: follows
+    hbub.querySelectorAll = (sel) => (String(sel).includes("st-collapse__body.thinking") ? [hbody] : []);
+    // 1) at the box's end, no reader input: it follows its own text
+    hmsg.reasoning = "one " + "thought text ".repeat(60);
+    hb.s.updateAssistant(hrow, hmsg, true);
+    assert.strictEqual(hbody.scrollTop, hbody.scrollHeight, "no reader input: the box follows its own text");
+    // 2) the reader wheels inside the box: the box is theirs from here on, so no follow at all
+    hbody.scrollHeight = 2000; hbody.scrollTop = 900;
+    hb.s.el("chat")._l["wheel"]({target: hbody, deltaY: -300});
+    hmsg.reasoning += " and more thought text";
+    hb.s.updateAssistant(hrow, hmsg, true);
+    assert.strictEqual(hbody.scrollTop, 900, "a reader who scrolled in the box is not dragged");
+    // 3) the hold on a FORCED scroll, on a page with no reader input yet: renderChat ends in scrollDown(true),
+    //    and that must wait while the reader has just moved the view themselves.  This is the bounce: the page
+    //    deciding, on its own behalf, to jump to the bottom a frame after the reader scrolled up.  A second
+    //    page because part 2's wheel already stamped the clock - which is the behaviour under test, not noise.
+    const hf = run({}, {});
+    await wait();
+    const sc = hf.s.el("chat-scroll");
+    sc.scrollHeight = 6000; sc.clientHeight = 800; sc.scrollTop = 5200;      // at the bottom
+    hf.s.scrollDown(true);
+    assert.strictEqual(sc.scrollTop, 6000, "with no recent reader input, the forced follow goes to the bottom");
+    sc.scrollTop = 4000;                                                     // the reader moved up
+    sc._l["wheel"]({deltaY: -400});                                          // their own input
+    sc.scrollHeight = 6400;
+    hf.s.scrollDown(true);
+    assert.strictEqual(sc.scrollTop, 4000, "a forced scroll within the hold window is refused: " + sc.scrollTop);
+    // the follow itself stays armed - the hold refuses the move, it does not switch the follow off
+    assert.strictEqual(hf.s.stickToBottom, true, "the follow is still armed; only the forced move is held");
+    done.push("user-scroll-hold: the reader's own scroll vetoes a scroll the page forces on its own behalf, " +
+              "without switching off a follow they already asked for");
   }
 
   console.log(done.map((d) => "ok - " + d).join("\n"));
