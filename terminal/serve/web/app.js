@@ -2684,16 +2684,14 @@ function thinkLiveRun(m, r, streaming) {
 // SCROLLED INTO it (hold it open against the fold, but only while they have not clicked it), and the policy.
 // A click and a scroll used to share one field, so releasing the scroll deleted the click - a block you had
 // deliberately opened closed again the next time the wheel crossed it (2026-12-10).
+// Thinking has two rules, deliberately: the setting decides, and a click on a block overrides it for
+// the turn.  Nothing else.  It used to also stay open because the turn was still streaming, and also
+// because the reader had touched it - both added to stop "it always folds", and together they produced
+// "it never folds".  Calls keep the touched tier because there it behaves; for thoughts, scrolling past
+// a block is not a request to keep it open.  (owner, 2026-12-10)
 function thinkWant(m, r, streaming) {
   const chosen = m._thinkOpen && m._thinkOpen[r.i];
-  if (chosen !== undefined) return !!chosen;      // the reader clicked it: that stands for the turn
-  // "Fold when done" means the TURN is done, not "this round happened to end".  It used to close a run the
-  // moment the next one began, so a thought you were reading disappeared mid-answer - four reports, three
-  // attempted fixes, and the diagnostic kept showing the policy doing exactly what it was told.  Only this
-  // setting: "Folded" still keeps them shut while streaming, and "Always" still holds them open.  A click
-  // outranks all of it, above.
-  if (streaming && settings.show === "live") return true;
-  if (m._thinkTouched && m._thinkTouched[r.i]) return true;   // the reader has been in this block
+  if (chosen !== undefined) return !!chosen;              // the reader clicked this block: that stands
   return settings.show === "always" ? true
        : settings.show === "live" ? thinkLiveRun(m, r, streaming) : false;
 }
@@ -4019,6 +4017,14 @@ async function generateReply(opts = {}) {
   setBusy(!!busy);
   paintLive();
   if (frame) cancelAnimationFrame(frame);
+  if (store.get("debugfold", false) === true) {
+    for (const r of thinkRuns(m)) {
+      foldTrace(`END OF TURN - thinking ${r.i}`,
+                `open=${thinkWant(m, r, !!(busy && busy.msg === m))}  ` +
+                `click=${m._thinkOpen && m._thinkOpen[r.i]} live=${thinkLiveRun(m, r, !!(busy && busy.msg === m))} ` +
+                `busy=${!!(busy && busy.msg === m)} show=${settings.show} blocks=${thinkRuns(m).length}`);
+    }
+  }
   const fin = rowOf(m, turn.chat);
   // the turn's last chance at a frame: if this one is deferred it MUST be re-armed, because nothing else is
   // ever going to schedule it

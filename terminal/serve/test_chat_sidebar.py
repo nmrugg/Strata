@@ -756,7 +756,11 @@ console.log(JSON.stringify(bad));
         # the middle tier is "the reader touched this block during the turn" - a flag set by real input.
         # It replaced a geometry inference (atEnd / _thinkPinned) that the owner's trace proved could never
         # fire: a box whose content fits is always at its end, so every interaction read as atEnd=true.
-        self.assertIn("if (m._thinkTouched && m._thinkTouched[r.i]) return true;", think)
+        # thinking has two rules only: the reader's click, then the setting.  The touched tier is
+        # deliberately absent here - it is for calls.  "I scrolled past a thought" is not "keep this
+        # open", and treating it as one is what made thinking never fold (2026-12-10).
+        self.assertNotIn("_thinkTouched", think)
+        self.assertIn("if (chosen !== undefined) return !!chosen;", think)
         # the reader's own click is the first tier, and it outranks both the scroll pin and the policy
         self.assertIn("const chosen = m._thinkOpen && m._thinkOpen[r.i];", think)
         self.assertIn("if (chosen !== undefined) return !!chosen;", think)
@@ -842,7 +846,11 @@ console.log(JSON.stringify(bad));
         # the middle tier is "the reader touched this block during the turn" - a flag set by real input.
         # It replaced a geometry inference (atEnd / _thinkPinned) that the owner's trace proved could never
         # fire: a box whose content fits is always at its end, so every interaction read as atEnd=true.
-        self.assertIn("if (m._thinkTouched && m._thinkTouched[r.i]) return true;", think)
+        # thinking has two rules only: the reader's click, then the setting.  The touched tier is
+        # deliberately absent here - it is for calls.  "I scrolled past a thought" is not "keep this
+        # open", and treating it as one is what made thinking never fold (2026-12-10).
+        self.assertNotIn("_thinkTouched", think)
+        self.assertIn("if (chosen !== undefined) return !!chosen;", think)
         self.assertIn("const liveRun = thinkLiveRun(m, r, streaming);", self.body("thinkHtml"))
         # where the stamps come from: the run after a call in onTool, the first run in the stream loop
         self.assertIn("(m.rts = m.rts || [])[roundCuts(m).length] = (m.text || \"\").length;", self.js)
