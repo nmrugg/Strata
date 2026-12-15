@@ -49,9 +49,16 @@ async function copyText(text, btn) {
     ta.value = text; document.body.appendChild(ta); ta.select(); document.execCommand("copy"); ta.remove();
   }
   if (btn) {
+    // Not every copy button carries a sprite icon.  A button built from inline SVG (<rect/><path/>, no <use>)
+    // answers querySelector("use") with null, and this used to call setAttribute on it: the text went onto the
+    // clipboard and the page then reported "Something on the page failed" for a copy that had worked.  The icon
+    // tick is a nicety; the copy is the contract.  Harness case 154 - and note the stub's querySelector invents
+    // a node for any selector, so only a fixture that answers null reproduces it.
     const use = btn.querySelector("use");
-    use.setAttribute("href", `${SPRITE}#i-check`);
-    setTimeout(() => use.setAttribute("href", `${SPRITE}#i-copy`), 1500);
+    if (use) {
+      use.setAttribute("href", `${SPRITE}#i-check`);
+      setTimeout(() => use.setAttribute("href", `${SPRITE}#i-copy`), 1500);
+    }
   }
   toast("success", tr("toast.copied", "Copied to clipboard"), "", 1800);
 }

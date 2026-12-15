@@ -399,6 +399,7 @@ function run(hooks, stored, seed, shared) {
     "openImageTab, thinkWant, toolOpen, chatStore, get attStore() { return attStore; }, markBlockTouched, adoptRemote, dropLocalChat, " +
     // the conversation-width setting: the clamp, and the value that actually reached the page's CSS
     "chatMaxPx, applyChatWidth, get chatWidthVar() { return document.documentElement.style._vars[\"--st-chat-max\"]; }, " +
+    "copyText, " +
     "queuePush, queueTake, queueWaiting, queuedEl, " +
     "openMcpForm, openMcpDelete, mcpRunsText, closeModal, get msgModal() { return msgModal; }, " +
     "resolveSys, sysRowHtml, editSysRow, renderSysCard, newChat, " +
@@ -5571,6 +5572,32 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
     assert.strictEqual(w2.s.el("chat-max").value, "1600", "and the box says so");
     done.push("chat-width: the conversation's max width is a number the reader sets, it reaches the page's CSS, " +
               "it is clamped, and a reload keeps it");
+  }
+
+  // 154. a copy button with no icon still copies.  copyText ticked the button's <use> unconditionally.  The
+  //      other stack builds its code-block copy button from inline SVG (rect/path, no <use> at all), so
+  //      "Copy code" threw "Cannot read properties of null (reading 'setAttribute')" and the page reported a
+  //      failure instead of putting the text on the clipboard.  The icon tick is a nicety; the copy is the
+  //      contract.  An earlier fixture here hand-fed every button an <svg><use> - which is the harness
+  //      agreeing with the assumption instead of testing it.
+  {
+    const cp = run({}, {});
+    await wait();
+    // A real button whose icon is inline SVG (<rect/><path/>, no <use>) answers querySelector("use") with null.
+    // The harness stub invents a node for any selector, so a makeEl() fixture CANNOT show this - it agrees with
+    // the assumption instead of testing it. Say what the browser says.
+    const noUse = {querySelector: () => null, classList: {add() {}, remove() {}}, dataset: {}};
+    const err = await cp.s.copyText("the text to copy", noUse).then(() => null, (e) => e);
+    assert.strictEqual(err, null, "copying must not throw when the button has no <use>: " + (err && err.message));
+    assert.ok(cp.copied.includes("the text to copy"), "and the text actually reached the clipboard");
+    // and the icon case still ticks, so the fix does not quietly delete the feedback
+    const ticks = {href: "#i-copy", setAttribute(k, v) { this[k] = v; }};
+    const withUse = {querySelector: (s) => (s === "use" ? ticks : null), classList: {add() {}, remove() {}}, dataset: {}};
+    await cp.s.copyText("second", withUse);
+    assert.ok(cp.copied.includes("second"), "the icon case copies too");
+    assert.strictEqual(ticks.href, "#i-check", "and its icon still ticks to the check mark");
+    done.push("copy-no-icon: a copy button with no <use> still copies instead of throwing - the icon tick is a " +
+              "nicety, the copy is the contract");
   }
 
   console.log(done.map((d) => "ok - " + d).join("\n"));
