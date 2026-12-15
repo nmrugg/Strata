@@ -150,6 +150,27 @@ class ChatSidebar(unittest.TestCase):
             self.assertIsNotNone(m, f"app.css has no rule for {sel} - a user-bubble markdown override was lost")
             self.assertIn(want, m.group(1), f"{sel} no longer sets {want}")
 
+    def test_the_width_setting_reaches_every_column(self):
+        """Owner, 2026-12-15: "large widths don't actually increase the .st-bubble past 900."  The setting drove
+        --st-chat-max on .chat and on the composer, but .st-msg carried its own independent max-width: min(100%,
+        900px) - so the column widened and the rows refused to follow, and the control looked broken past 900.
+        One variable has to answer for every column meant to move together.
+        (CSS: the harness cannot measure layout, so this pins the rule rather than the pixels.)"""
+        css = (Path(__file__).parent / "web" / "app.css").read_text(encoding="utf-8")
+        # each rule is found by the property under test, not by the bare selector: .st-msg is declared three
+        # times (width, min-width, max-width) and a selector-shaped regex hits the first one and proves nothing
+        for sel in (".chat", ".st-composer", ".st-msg"):
+            m = re.search(re.escape(sel) + r" \{[^}]*max-width:\s*([^;]+);", css)
+            self.assertIsNotNone(m, f"app.css has no max-width on {sel}")
+            self.assertIn("var(--st-chat-max", m.group(1),
+                          f"{sel}'s max-width does not follow the conversation-width setting: {m.group(1).strip()}")
+        # a fixed max-width on a row, without the variable, is the bug returning. Checked per-rule rather than
+        # by grepping the whole file: min(100%, 1100px) is also the FALLBACK inside var(--st-chat-max, 1100px),
+        # so a whole-file search finds that string in perfectly correct code.
+        for sel in (".chat", ".st-composer", ".st-msg"):
+            m = re.search(re.escape(sel) + r" \{[^}]*max-width:\s*([^;]+);", css)
+            self.assertNotIn("900px", m.group(1), f"{sel} is capped at a fixed 900px again")
+
     def test_a_long_code_line_cannot_push_the_page_wide(self):
         # a bubble is a flex item sized to its content, so one long line in a <pre> made a user's post wider than
         # the message. The assistant bubble was capped, the user's was not. (CSS only: the harness cannot measure

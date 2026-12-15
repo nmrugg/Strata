@@ -608,6 +608,8 @@ a.st-header__brand:hover { color: var(--st-accent-text); text-decoration: none; 
   .chat-sidebar { padding: var(--st-s-3); }
 }
 
-/* a message may use the room a wide window gives the chat column (#3176 widened the column; the kit's 720px kept the messages narrow in it) */
-.st-msg { max-width: min(100%, 900px); }
+/* a message may use the room a wide window gives the chat column (#3176 widened the column; the kit's 720px kept the messages narrow in it).
+   This used to be a second, independent 900px cap: widening the conversation (Settings > Conversation width) moved .chat and the composer
+   but every row stayed at 900, so the setting looked broken past that number. One variable, one answer - the rows are the column. */
+.st-msg { max-width: min(100%, var(--st-chat-max, 1100px)); }
 .st-toast .st-btn { white-space: nowrap; }
