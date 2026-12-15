@@ -666,7 +666,13 @@ console.log(JSON.stringify(bad));
         self.assertIn('=== "true") closeDrawer(); });', self.js)                 # Escape goes the same way
         self.assertIn("function drawerDirty()", self.js)
         self.assertIn("function drawerSettings()", self.js)
-        self.assertIn("settings = drawerSettings();", self.js)      # Apply and the check read the controls once
+        self.assertIn("settings = {...settings, ...drawerSettings()};", self.js)
+        # Apply and the dirty check read the controls through the ONE drawerSettings(), so they cannot drift.
+        # This pinned the exact statement `settings = drawerSettings();` for a long time, and that spelling was
+        # the bug: the drawer manages only its own keys, so replacing settings wholesale dropped every other
+        # one - the conversation width reset to its default each time anyone pressed Apply.  The behaviour the
+        # pin could not reach is now driven instead (test_chat_sidebar.js case 156).
+        self.assertNotIn("settings = drawerSettings();", self.js)   # the wholesale replace must not come back
         self.assertNotIn('$("scrim").onclick = () => openDrawer(false);', self.js)
 
 

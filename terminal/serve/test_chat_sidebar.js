@@ -5600,6 +5600,57 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
               "nicety, the copy is the contract");
   }
 
+  // 155. typing a width must not be rewritten under the reader.  The box normalised itself on every keystroke,
+  //      so selecting all and typing "9" was clamped to 320 and the text replaced mid-entry: you could never
+  //      type a number, only fight it.  The clamp belongs on the EFFECT (the page should not go unreadably
+  //      narrow) and on commit, not on the reader's in-progress text.
+  {
+    const w = run({}, {});
+    await wait();
+    const box = w.s.el("chat-max");
+    box.value = "9";
+    box._l["input"]();
+    assert.strictEqual(box.value, "9", "the page does not overwrite what the reader is typing");
+    assert.strictEqual(w.s.chatWidthVar, "320px", "but the effect is still clamped, so the page never becomes unreadable");
+    // and a partial number on the way to a real one is not punished either: typing 1,200 one digit at a time
+    box.value = ""; box._l["input"]();
+    assert.strictEqual(box.value, "", "an empty box stays empty while you type");
+    assert.strictEqual(w.s.chatWidthVar, "100%", "an empty box reads as 0 = the whole window, not as 0px");
+    box.value = "120"; box._l["input"]();
+    box.value = "1200"; box._l["input"]();
+    assert.strictEqual(box.value, "1200", "the digits the reader typed are still there");
+    assert.strictEqual(w.s.chatWidthVar, "1200px", "and the page followed them");
+    // commit (change/blur) is where the box is normalised, once
+    box.value = "9"; box._l["input"](); box._l["change"]();
+    assert.strictEqual(box.value, "320", "committing writes back the clamped value the page is using");
+    assert.strictEqual(JSON.parse(w.stored["strata.sampling"]).chatMax, 320, "and the kept value is the real one");
+    done.push("width-box-typing: the width box never rewrites the reader's in-progress text; the clamp applies " +
+              "to the effect and, once, on commit");
+  }
+
+  // 156. the width survives the drawer.  Apply does `settings = drawerSettings()`, which replaces the whole
+  //      settings object with only the keys the drawer manages.  chatMax is a Settings-page control, not a
+  //      drawer control, so applying any drawer change silently dropped the reader's width back to the default.
+  //      (Found by reading the wiring after case 155, not by a failure: neither 153 nor 155 goes through Apply.)
+  {
+    const d = run({}, {});
+    await wait();
+    d.s.el("chat-max").value = "1600";
+    d.s.el("chat-max")._l["input"]();
+    assert.strictEqual(d.s.chatWidthVar, "1600px", "the width is set");
+    assert.strictEqual(JSON.parse(d.stored["strata.sampling"]).chatMax, 1600, "and kept");
+    // open the drawer and Apply it, changing nothing in it
+    const apply = d.s.el("s-apply").onclick;
+    assert.strictEqual(typeof apply, "function", "the drawer has an Apply button wired");
+    await apply();
+    const applied = JSON.parse(d.stored["strata.sampling"]);
+    assert.strictEqual(applied.chatMax, 1600, "Apply must not drop a key the drawer has no control for: " +
+                       JSON.stringify(applied));
+    assert.strictEqual(d.s.chatWidthVar, "1600px", "and the page keeps the width");
+    done.push("width-survives-drawer: Apply replaces settings, so a key the drawer does not manage must be " +
+              "carried through it rather than silently reset");
+  }
+
   console.log(done.map((d) => "ok - " + d).join("\n"));
   // The scoreboard for the port: how many page functions the tests still reach for that the page does not
   // have. It shrinks as features land, and at zero this harness means what it meant before the rewrite.

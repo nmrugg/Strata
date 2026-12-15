@@ -2379,16 +2379,26 @@ function chatMaxPx(v = settings.chatMax) {
 function applyChatWidth() {
   const n = chatMaxPx();
   document.documentElement.style.setProperty("--st-chat-max", n ? `${n}px` : "100%");
-  const box = $("chat-max");
-  // a real input's value is always text; assigning a number works in a browser by coercion and nowhere else,
-  // so the page says the string it means (the harness caught this, and it is the same trap as dataset.i)
-  if (box && String(box.value) !== String(settings.chatMax ?? "")) box.value = String(settings.chatMax);
 }
+// The clamp belongs on the EFFECT, never on the reader's in-progress text.  Normalising the box on every
+// keystroke made it unusable: select-all, type "9", and the page wrote 320 back over your digit - so a width
+// could not be typed at all, only fought.  "input" therefore leaves the box alone and only moves the page;
+// "change" (commit: Tab, Enter, blur) is where the box is set straight to the value actually in use, once.
+// Case 155.
 $("chat-max").addEventListener("input", () => {
   settings.chatMax = chatMaxPx($("chat-max").value);
   store.set("sampling", settings);
   applyChatWidth();
 });
+$("chat-max").addEventListener("change", () => {
+  settings.chatMax = chatMaxPx($("chat-max").value);
+  store.set("sampling", settings);
+  applyChatWidth();
+  $("chat-max").value = String(settings.chatMax);
+});
+// a real input's value is always text; assigning a number works in a browser by coercion and nowhere else,
+// so the page says the string it means (the harness caught this, and it is the same trap as dataset.i)
+$("chat-max").value = String(settings.chatMax);
 applyChatWidth();
 if (samplingUntouched(settings)) settings.temperature = DEFAULTS.temperature;
 let messages = store.get("chat", []);   // the open chat's messages (chats-ui.js: with the saved-chats list on, also that chat's own)
@@ -4497,7 +4507,11 @@ function closeDrawer() {
 $("s-apply").onclick = async () => {
   const prev = settings;
   // the list and the edit controls change the messages on the screen: not while an answer is written or something is open
-  settings = drawerSettings();
+  // Merge, not replace.  drawerSettings() returns only the keys the drawer manages, so assigning it wholesale
+  // dropped every other setting - which the drawer's dirty check already knows about ("a key in DEFAULTS that
+  // this panel has no control for would never differ") but the write did not.  The conversation width is a
+  // Settings-page control, so applying ANY drawer change silently reset it to the default (case 156).
+  settings = {...settings, ...drawerSettings()};
   store.set("sampling", settings);
   StrataMath.reset();                                  // math on or off: every answer is drawn again
   if (settings.chatList !== !!prev.chatList) await setChatList(settings.chatList, true);
