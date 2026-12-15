@@ -1097,7 +1097,10 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
   const eoel = cz.s.msgEl(eom, 0);
   assert.strictEqual(eoel.querySelector(".st-bubble").hidden, true, "no empty box for it");
   assert.strictEqual(eoel.querySelector(".st-msg__meta").hidden, false, "but the row stays");
-  assert.strictEqual(eoel.querySelector(".meta-text").textContent, "Stopped", "and says what happened");
+  // the row now leads with the time, so the reason follows it rather than standing alone
+  const eomMeta = eoel.querySelector(".meta-text").textContent;
+  assert.ok(eomMeta.endsWith("Stopped") && /\d/.test(eomMeta), "and says what happened, after the time: " + eomMeta);
+  assert.ok(eoel.querySelector(".meta-text").title.length > 0, "with the full date and time on hover");
   // an error is not output: the bubble stays hidden and the reason sits in its own block under it (the owner,
   // 2026-11-28 - upstream's error used to REPLACE the message and everything in it, todo #error-not-replace-chat)
   const em = {role: "assistant", text: "", error: "the request failed", time: Date.now()};
@@ -2565,7 +2568,9 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
   const run66 = lm66.s.send();
   await wait();
   const row66a = lm66.s.el("chat").children.find((c) => (c.className || "").includes("st-msg--assistant"));
-  assert.strictEqual(row66a.querySelector(".meta-text").textContent, "", "no stats before thinking/output starts");
+  // the row carries its time from the start; the token and context figures are what arrive later
+  const m66a = row66a.querySelector(".meta-text").textContent;
+  assert.ok(/^\d/.test(m66a) && !m66a.includes("tokens"), "no token stats before output starts, only the time: " + m66a);
   ctl66.step(); await wait(); lm66.flush();            // the content frame paints (live meta)
   const row66 = lm66.s.el("chat").children.find((c) => (c.className || "").includes("st-msg--assistant"));
   assert.ok((row66.className || "").includes("streaming"), "the streaming row is marked (its Edit button is hidden by CSS)");
@@ -4863,6 +4868,46 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
     assert.strictEqual(pn.s.thinkWant(fresh, {i: 0, from: 0, to: 1}, false), true, "untouched + 'Always' = open");
     done.push("one rule for every foldable block: it folds when the model moves on, unless the reader " +
               "interacted with it while it was open; a click on the header is authoritative either way");
+  }
+
+  // 150. an escaped pipe inside a table cell is content, not a column separator.  The owner: a row like
+  //      `| cell one \| cell two |` came out as three cells, shifting the whole table.
+  {
+    const tp = run({}, {});
+    await wait();
+    const md = tp.s.markdown("| a | b |\n| - | - |\n| cell one \\| cell two | plain |");
+    const rowsOf = (html) => [...html.matchAll(/<tr>([\s\S]*?)<\/tr>/g)]
+      .map((r) => [...r[1].matchAll(/<(?:td|th)>([\s\S]*?)<\/(?:td|th)>/g)].map((c) => c[1]));
+    const rows = rowsOf(md);
+    assert.strictEqual(rows.length, 2, "header and body - the separator row is consumed, not rendered");
+    assert.strictEqual(rows[0].length, 2, "the header has two columns");
+    assert.strictEqual(rows[1].length, 2, "the body row still has two columns, not three");
+    assert.ok(rows[1][0].includes("cell one") && rows[1][0].includes("cell two"),
+              "the escaped pipe stays inside the first cell: " + JSON.stringify(rows[1][0]));
+    assert.ok(!rows[1][0].includes("\\"), "and the backslash is consumed - the reader typed a pipe, they see a pipe");
+    // an ordinary table is unaffected
+    const plain = rowsOf(tp.s.markdown("| a | b |\n| - | - |\n| 1 | 2 |"));
+    assert.deepStrictEqual(plain[1], ["1", "2"], "a normal row still splits normally");
+    done.push("escaped-pipe-in-table: a backslash-pipe is a literal | inside the cell, not a column break");
+  }
+
+  // 151. every message row carries a time, and the full date on hover.  The model's turns had no time at all.
+  {
+    const tm3 = run({}, {});
+    await wait();
+    const when = Date.now() - 90000;
+    const aRow = tm3.s.msgEl({role: "assistant", text: "an answer", reasoning: "", time: when}, 0);
+    const uRow = tm3.s.msgEl({role: "user", text: "a question", time: when}, 1);
+    const aMeta = aRow.querySelector(".meta-text"), uMeta = uRow.querySelector(".meta-text");
+    assert.ok(/\d/.test(aMeta.textContent), "the model's row shows a time: " + aMeta.textContent);
+    // locale-dependent formatting: require a year, a clock time, and the relative age - not one shape of date
+    assert.ok(/\d{4}/.test(aMeta.title) && /\d{1,2}:\d{2}/.test(aMeta.title),
+              "with the full date on hover: " + aMeta.title);
+    assert.ok(aMeta.title.includes("min ago"), "and how long ago");
+    // the user row's meta is built as an innerHTML string, which the stub does not parse - read the markup
+    const uHtml = uRow.querySelector(".st-msg__meta").innerHTML || "";
+    assert.ok(/class="meta-text" title="[^"]*\d{4}/.test(uHtml), "the user's row carries the same hover");
+    done.push("row-times: both the model's and the reader's rows show a short time with the full date on hover");
   }
 
   // 136. editing a post's attachments (the fork's case 63, which was still out when the owner asked for it

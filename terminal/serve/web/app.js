@@ -2269,7 +2269,25 @@ function blocks(text) {
     if ((m = l.match(/^>\s?(.*)$/))) { flushPara(); flushList(); out.push(`<blockquote>${inline(m[1])}</blockquote>`); continue; }
     if (/^\s*\|.*\|\s*$/.test(l) && i + 1 < lines.length && /^\s*\|?[\s:-]+\|[\s|:-]*$/.test(lines[i + 1])) {
       flushPara(); flushList();
-      const cells = (row) => row.trim().replace(/^\||\|$/g, "").split("|").map((c) => inline(c.trim()));
+      // Split on UNESCAPED pipes only.  A cell written `cell one \| cell two` is one cell containing a
+      // literal |, not two cells - splitting on every | turned it into three columns and shifted the rest of
+      // the row.  The backslash is consumed here, after the split, because the reader typed a pipe and a
+      // pipe is what they should see.
+      const splitCells = (row) => {
+        const parts = []; let cur = "";
+        for (let k = 0; k < row.length; k++) {
+          const ch = row[k];
+          if (ch === "\\" && row[k + 1] === "|") { cur += "|"; k++; continue; }
+          if (ch === "|") { parts.push(cur); cur = ""; continue; }
+          cur += ch;
+        }
+        parts.push(cur);
+        const t = row.trim();
+        if (t.startsWith("|")) parts.shift();                       // the outer pipes are row delimiters
+        if (/[^\\]\|$/.test(t) && parts.length && parts[parts.length - 1] === "") parts.pop();
+        return parts;
+      };
+      const cells = (row) => splitCells(row.trim()).map((c) => inline(c.trim()));
       let html = `<table><thead><tr>${cells(l).map((c) => `<th>${c}</th>`).join("")}</tr></thead><tbody>`;
       i += 2;
       while (i < lines.length && /^\s*\|.*\|\s*$/.test(lines[i])) html += `<tr>${cells(lines[i++]).map((c) => `<td>${c}</td>`).join("")}</tr>`;
@@ -2358,6 +2376,18 @@ function rowOf(m, c = chat) {
   return Array.from($("chat").children).find((e) => +e.dataset.i === i) || null;
 }
 function timeStr(t) { return new Date(t).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"}); }
+// The row shows a short time; the hover carries the full date and time, because "14:32" does not say WHICH
+// 14:32 - and a long conversation spans days.  (owner, 2026-12-10)
+function timeTitle(t) {
+  const d = new Date(t);
+  if (Number.isNaN(d.getTime())) return "";
+  const day = d.toLocaleDateString([], {weekday: "short", year: "numeric", month: "short", day: "numeric"});
+  const clock = d.toLocaleTimeString([], {hour: "2-digit", minute: "2-digit", second: "2-digit"});
+  const age = Math.round((Date.now() - t) / 60000);
+  const rel = age < 1 ? "just now" : age < 60 ? `${age} min ago`
+            : age < 1440 ? `${Math.round(age / 60)} h ago` : `${Math.round(age / 1440)} days ago`;
+  return `${day} · ${clock}  (${rel})`;
+}
 
 // ------------------------------------------------------------------ the attachment viewer
 // PORT (fork, todo #edit-posts; HANDOFF-PROMPT Appendix C item 2): click a picture to enlarge it, click a text
@@ -2500,7 +2530,8 @@ function msgEl(m, i) {
     const meta = document.createElement("div");
     meta.className = "st-msg__meta";
     // a user post gets a copy button too: what the reader copied out of the page should be what the model saw
-    meta.innerHTML = `<span class="meta-text">${esc(`${tr("chat.you", "You")} · ${timeStr(m.time)}`)}</span>` +
+    meta.innerHTML = `<span class="meta-text" title="${esc(timeTitle(m.time))}">` +
+      `${esc(`${tr("chat.you", "You")} · ${timeStr(m.time)}`)}</span>` +
       `<button class="st-btn st-btn--icon" data-msg-copy aria-label="${esc(tr("post.copyMine", "Copy your message"))}" title="${esc(tr("chat.copy", "Copy"))}">${icon("copy")}</button>` +
       editBtn() + delBtn() + mdBtn(m);
     el.appendChild(meta);
@@ -3337,8 +3368,14 @@ function updateAssistant(el, m, streaming) {
       m._metaAt = Date.now();
       el.querySelector(".meta-text").textContent = liveMeta(m);
     }
-  } else el.querySelector(".meta-text").textContent =
-      m.meta || (m.stopped ? tr("chat.stopped", "Stopped") : "");
+  } else {
+    // the model's turn gets a time too - it had none, so only your own posts were dated. Short on the row,
+    // full date and relative age on hover.
+    const metaEl = el.querySelector(".meta-text");
+    metaEl.textContent = [timeStr(m.time), m.meta || "", m.stopped ? tr("chat.stopped", "Stopped") : ""]
+      .filter(Boolean).join(" · ");
+    metaEl.title = timeTitle(m.time);
+  }
   // the "(NN% context)" span: only once the turn has usage and the window is known, so it is absent while a
   // turn streams and on a stopped turn that never got a usage chunk. updateAssistant runs on reload too, so a
   // saved m.usage brings it back.
