@@ -3481,11 +3481,9 @@ function updateAssistant(el, m, streaming) {
       // frame.  The snapshot carries it across the rebuild under the box's structural key, and it is written
       // back onto the new node so every later frame sees it too.
       if (prev && prev.touched) box._readerTouched = true;
-      if (box._readerTouched) {
-        // their box: never follow it, and put it back where they had it if the element was rebuilt
-        if (prev) { box.scrollTop = prev.top; box.scrollLeft = prev.left; }
-        continue;
-      }
+      // No early continue on ownership.  It used to be unconditional here, which switched a box's follow off
+      // for the whole turn after a single wheel inside it - the other half of "I can't scroll, and it doesn't
+      // autoscroll to the bottom either".  The precedence is taken below, where the reader's own end is known.
       if (!prev) {
         // A box that appeared in THIS write has no snapshot, and it is born at scrollTop 0 however tall its
         // content is.  Tool boxes are excluded: they appear because the reader OPENED one, and they want the
@@ -3497,23 +3495,58 @@ function updateAssistant(el, m, streaming) {
           scrollTrace(`box "${box.className}" (new, not moved)`, box.scrollTop, box.scrollTop,
                       streaming ? "tool box: starts at the top by design" : "not streaming");
         }
+        // Record intent here too, or the first reader scroll on a freshly built box is ignored (the drag
+        // listener has nothing to compare against and returns early).
+        box._pageTop = box.scrollTop;
         continue;
       }
-      // A live output box follows its own text while the reader is at its end, and is put back where they
-      // left it when they are not.  The capture above read the box's CURRENT offset, which already includes
-      // any scroll the reader made between frames, so restoring prev.top is restoring their position - not
-      // the pre-scroll one.  Geometry is therefore sound here, provided the box is not born stranded at 0:
-      // see the !prev branch above, which is what was actually broken (measured in Chrome at scrollTop 0 of
-      // max 1062 on a thinking run that arrived in one frame - it could never become "at its end", so it
-      // never followed for the rest of the turn).
-      if (prev.follow) {
-        scrollTrace(`box "${box.className}"`, box.scrollTop, box.scrollHeight, "follow: was at its own end");
+      // An OUTPUT box being streamed into follows its own text until the reader takes it over.  The old rule
+      // asked the geometry "were you already at your end?" (prev.follow), which is unanswerable at birth: when
+      // the block is first built the <details> may be closed, so the body has scrollHeight 0, the snapshot
+      // records follow=false / top=0, and every later frame writes 0 back.  Measured in Chrome:
+      //   scroll: box "...thinking thinking--md" (new)  0 -> 0   (born at 0: follow its own text)
+      // that is scrollHeight 0 at that moment, while the same box measures 1482 later in the same turn - so the
+      // box never followed and the newest thought stayed out of sight.  This branch already carries an honest
+      // signal for ownership (_readerTouched, set by wheel/pointer/key/touch and carried across rebuilds in the
+      // snapshot above), so use it instead of inferring from position.  The fold rule had the same inference
+      // bug and was fixed the same way.
+      // Ownership is not permanent.  `if (_readerTouched) continue` used to win over everything, so the first
+      // wheel inside a thinking body switched its follow off for the rest of the turn - the other half of the
+      // owner's "I can't scroll, and it doesn't autoscroll to the bottom either".  The chat's own follow has
+      // always been re-armable by coming back to the bottom (followAfterScroll, FOLLOW_SLACK); a box gets the
+      // same rule: at its end it follows, away from its end the reader keeps it, and their own offset is
+      // restored across a rebuild rather than being left at 0.
+      // Ownership is not permanent, and geometry cannot decide it.  Two rules, in this order:
+      //   - the reader has taken this box over (a real wheel/drag inside it) and is NOT at its end: hold
+      //     exactly where they are;
+      //   - otherwise a streaming output box follows its own text.
+      // The old code asked only the geometry ("were you at your end at capture time?"), which cannot work for a
+      // box born at scrollTop 0 with scrollHeight 0 (the <details> is not laid out yet at the first write):
+      // captured away from its end, it never follows again - the owner's "it doesn't autoscroll to the bottom
+      // either".  Measured in Chrome: `box "…thinking thinking--md" (new)  0 -> 0` where the same box measures
+      // 1482 later in the turn.  The `!prev` branch above cannot rescue it, because the NEXT frame reads the
+      // stale geometry.  The drag listener clears ownership when the reader scrolls back to the end, which is
+      // what re-arms the follow - the same release rule the chat itself has always had.
+      const atOwnEnd = prev.follow;
+      if (box._readerTouched && !atOwnEnd) {
+        scrollTrace(`box "${box.className}"`, box.scrollTop, prev.top, "reader holds this box");
+        box.scrollTop = prev.top;
+      } else if (streaming && !isToolBox(box)) {
+        scrollTrace(`box "${box.className}"`, box.scrollTop, box.scrollHeight,
+                    atOwnEnd ? "at its own end: follow" : "streaming output box: follow");
         box.scrollTop = box.scrollHeight;
       } else {
-        scrollTrace(`box "${box.className}"`, box.scrollTop, prev.top, "restore: the reader's own offset");
-        box.scrollTop = prev.top;                      // the reader's own place, carried across a rebuild
+        scrollTrace(`box "${box.className}"`, box.scrollTop, prev.top, "restore across the rebuild");
+        box.scrollTop = prev.top;
       }
       box.scrollLeft = prev.left;                         // horizontal is always carried over
+      // Remember where WE put it, so the scroll listener can tell the reader's doing from ours.  A scrollbar
+      // drag inside a thinking body fires no wheel, no key and no touch - the one input that leaves no other
+      // trace, and exactly what a reader reaches for when the follow is fighting them.  This is why
+      // "impossible to scroll thinking bubbles" survived every wheel-based fix: the ownership flag was only
+      // ever set by inputs a drag does not produce.
+      box._pageTop = box.scrollTop;
+      box._pageLeft = box.scrollLeft;
     }
   }
   // The bubble is only worth showing when there is something in it. Upstream's thinking lives in its own
@@ -3671,6 +3704,12 @@ function scrollDown(force) {
   if (s.scrollTop !== s.scrollHeight) scrollTrace("#chat-scroll", s.scrollTop, s.scrollHeight,
       force ? "forced follow" : "follow (reader at the bottom)");
   s.scrollTop = s.scrollHeight;
+  // Record exactly where we put it, so the scroll listener below can tell our own movement from the reader's.
+  // Without this, a SCROLLBAR DRAG looks like nothing at all: dragging fires no wheel, no key and no touch, and
+  // followAfterScroll only releases the follow when a scroll arrives within INPUT_WINDOW_MS of some other input
+  // - so every pause in a drag let the page snap the view back to the bottom.  That is the "crazy bounce" the
+  // owner reported three times while every wheel-based fix tested green.
+  s._pageTop = s.scrollTop;
 }
 (function watchReader() {
   const s = $("chat-scroll");
@@ -3683,12 +3722,28 @@ function scrollDown(force) {
   s.addEventListener("pointerdown", touch, {passive: true});
   // (the wheel listener above already covers wheels over inner boxes - scroll events do not bubble, wheel
   // events do. I added a second one thinking it was missing; it was not, and case 89 already drives it.)
-  s.addEventListener("touchmove", touch, {passive: true});
   s.addEventListener("keydown", (e) => {
     touch();
     if (["PageUp", "ArrowUp", "Home"].includes(e.key) && e.target === s && s.scrollTop > 0) stickToBottom = false;
   });
   s.addEventListener("scroll", () => {
+    // A SCROLLBAR DRAG fires no wheel, no key and no touch - it is the one reader input that leaves no other
+    // trace, and dragging is precisely what a reader reaches for when the wheel is fighting them.  So the drag
+    // is detected by COMPARING AGAINST INTENT: the page records where it put the view (s._pageTop, set in
+    // scrollDown); if the offset now on screen is not that, somebody else moved it, and that somebody is the
+    // reader.  A comparison rather than a consumed flag, the way the thinking block's open state already tells
+    // our own rendering from a click - browsers queue scroll events the way they queue toggle events, so a
+    // one-shot flag mis-reads the second of two.
+    if (s._pageTop !== undefined && s.scrollTop !== s._pageTop) {
+      touch();                                     // the reader moved the view: stamp both clocks
+      if (s.scrollTop < s._pageTop) stickToBottom = false;   // upward: let go of the follow
+      scrollTrace("#chat-scroll (reader drag)", s._pageTop, s.scrollTop, "offset the page did not write");
+      s._pageTop = s.scrollTop;
+      // deliberately NOT an early return: the rule underneath still has to run, because a drag back DOWN to the
+      // bottom is the reader asking for the follow again (distance <= FOLLOW_SLACK re-arms it).  Returning here
+      // released the follow on the way down too, and the final paint then left the answer below the fold
+      // (case 50, measured 14308 !== 14908).
+    }
     stickToBottom = followAfterScroll(s.scrollHeight - s.scrollTop - s.clientHeight, stickToBottom, Date.now() - lastReaderInput);
   }, {passive: true});
 })();
@@ -3850,6 +3905,28 @@ function markReaderScroll(e) {
 for (const ev of ["wheel", "pointerdown", "keydown", "touchstart"]) {
   $("chat").addEventListener(ev, markReaderScroll, {passive: true, capture: true});
 }
+// Inside an answer box, a SCROLLBAR DRAG leaves no wheel, no key and no touch - the only trace is a scroll
+// event carrying an offset the page did not write.  Comparing against intent (box._pageTop, recorded in the
+// restore pass) is what makes a drag visible; it is the same reasoning that replaced the one-shot _auto flag
+// for the thinking block's open state, where queued events made a flag misread the page's own change as a
+// click.  Without this, "I can't scroll thinking bubbles" is unfixable by any wheel-based rule, because the
+// ownership flag was only ever set by inputs a drag does not produce.
+$("chat").addEventListener("scroll", (e) => {
+  const box = e.target;
+  if (!box || !box.classList || !box.closest || !box.closest(SCROLL_BOXES)) return;
+  if (box._pageTop === undefined || box.scrollTop === box._pageTop) return;   // ours, or nothing to compare
+  // Coming back to the end of the box is the reader asking for the follow again - the same release the chat
+  // itself has always had (followAfterScroll / FOLLOW_SLACK).  Without it, one accidental wheel inside a
+  // thought leaves it frozen where it was for the rest of the turn.
+  if (nearEnd(box, 48)) box._readerTouched = false;
+  else box._readerTouched = true;
+  lastUserScrollAt = Date.now();
+  scrollTrace(`box "${box.className}" (reader scroll)`, box._pageTop, box.scrollTop,
+              box._readerTouched ? "away from the end: the reader holds it" : "back at the end: follow resumes");
+  box._pageTop = box.scrollTop;
+  foldTrace("scroll inside a box that the page did not move",
+            box._readerTouched ? "-> the box is the reader's" : "-> back at its end, following again");
+}, {passive: true, capture: true});
 // No `toggle` listener, and that is deliberate.  The reader's open/close of a thinking block is stored on the
 // message (m._thinkOpen by round) because the element is thrown away on the next frame - but it is recorded
 // from the CLICK on the summary, like a call.  The toggle event fires for the page's own rendering: inserting

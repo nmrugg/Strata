@@ -1231,10 +1231,16 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
                      "the capture and the restore ask the same question; the two lists are matched by index");
   assert.ok(boxQueries[0].includes("st-collapse__body.thinking") && boxQueries[0].includes("tool-call__pre"),
             "and that question covers thinking bodies and tool boxes: " + boxQueries[0]);
-  sbody.scrollHeight = 1200; sbody.scrollTop = 100;      // the reader scrolled up to re-read
+  // The reader scrolled up to re-read.  Modelled the way a browser does it: the offset changes AND a scroll
+  // event fires - a bare assignment is a teleport no reader can perform, and the page now distinguishes its
+  // own writes from the reader's by comparing the offset against what it wrote (box._pageTop), which is how a
+  // scrollbar drag (no wheel, no key, no touch) becomes visible at all.
+  sbody.scrollHeight = 1200; sbody.scrollTop = 100;
+  sc.s.el("chat")._l["scroll"]({ target: sbody });
   smsg.reasoning += "more thinking\n".repeat(40);
   sc.s.updateAssistant(sels, smsg, true);
   assert.strictEqual(sbody.scrollTop, 100, "scrolled up: not yanked to the bottom");
+  assert.strictEqual(sbody._readerTouched, true, "and the drag claimed the box as the reader's");
   // (horizontal is preserved by the same pass. The stub keeps its boxes alive across an innerHTML write, so it
   // never clamps scrollLeft the way a browser clamps an offset that no longer fits - which is the failure this
   // half protects. What can be checked here is that the page writes scrollLeft back at all.)
@@ -6028,6 +6034,10 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
                          `${mode}: the second post queued rather than being dropped`);
       assert.strictEqual(nb.s.el("input").value, "", mode + ": the box was cleared");
     }
+    // and the same must hold for a turn that was FOLLOWING: the drag has to release it, which is the case the
+    // first version of this test missed by dragging only after a wheel had already let go.
+    nb.s.setSettings({...nb.s.settings, whileBusy: "queue"});
+    assert.strictEqual(nb.s.el("send-btn").disabled, false, "Send stays live for the follow case too");
     endRead164({done: true, value: undefined});
     await wait(); await wait();
     // The drain is deliberately NOT asserted here: settlePending fires an interject-mode post only if the turn
@@ -6084,6 +6094,46 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
               "full re-read (prefix reuse is all-or-nothing in q4_serve.hpp)");
     done.push("finish-no-reread: the thinking-continuation request keeps the conversation's reasoning_effort, " +
               "because the template puts that level in the system message and changing it drops the cached prefix");
+  }
+
+  // 166. a scrollbar drag inside a thinking body, and the follow re-arming.  A drag fires no wheel, no key and
+  //      no touch - the only trace is a scroll event with an offset the page did not write - which is why
+  //      "impossible to scroll thinking bubbles" survived four wheel-based fixes.  Ownership also has to be
+  //      RE-ARMABLE: it used to be sticky, so one accidental wheel inside a thought left it frozen where it was
+  //      for the rest of the turn (the other half of "I can't scroll, and it doesn't autoscroll either").
+  {
+    const dz = run({}, {});
+    await wait();
+    const dmsg = {role: "assistant", text: "", reasoning: "one", time: Date.now()};
+    const drow = dz.s.msgEl(dmsg, 0);
+    const dbox = makeEl(); dbox.className = "st-collapse__body thinking";
+    const dbub = drow.querySelector(".st-bubble");
+    dbox._parent = dbub;
+    dbub.querySelectorAll = (sel) => (String(sel).includes("st-collapse__body.thinking") ? [dbox] : []);
+    dbox.clientHeight = 420; dbox.scrollHeight = 900; dbox.scrollTop = 0;
+    dmsg.reasoning = "one " + "thought ".repeat(60);
+    dz.s.updateAssistant(drow, dmsg, true);
+    assert.strictEqual(dbox.scrollTop, 900, "a streaming box follows its own text (born at 0, ends at its end)");
+    assert.notEqual(dbox._pageTop, undefined, "and the page records where it put the box, so a later drag is visible");
+
+    // the drag: offset changes with no wheel/key/touch, only a scroll event
+    dbox.scrollTop = 300;
+    dz.s.el("chat")._l["scroll"]({ target: dbox });
+    assert.strictEqual(dbox._readerTouched, true, "the drag is recognised as the reader's, with no wheel involved");
+    dmsg.reasoning += " and more thinking";
+    dz.s.updateAssistant(drow, dmsg, true);
+    assert.strictEqual(dbox.scrollTop, 300, "the next frame leaves the reader where they dragged to");
+
+    // back to the end: the follow resumes
+    dbox.scrollTop = dbox.scrollHeight;
+    dz.s.el("chat")._l["scroll"]({ target: dbox });
+    assert.strictEqual(dbox._readerTouched, false, "scrolling back to the end gives the box back to the page");
+    dbox.scrollHeight = 1600;
+    dmsg.reasoning += " and even more thinking";
+    dz.s.updateAssistant(drow, dmsg, true);
+    assert.strictEqual(dbox.scrollTop, 1600, "and the box follows its own text again");
+    done.push("box-drag-and-rearm: a scrollbar drag inside a thinking body is detected from the offset alone " +
+              "(no wheel fires), and the follow re-arms when the reader returns to the end");
   }
 
   finished = true;      // must be the LAST thing before the report: set anywhere earlier, the hung-await guard

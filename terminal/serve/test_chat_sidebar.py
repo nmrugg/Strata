@@ -249,7 +249,10 @@ class ChatSidebar(unittest.TestCase):
         self.assertLess(upd.index("const was = scrollBoxSnapshot(bubble);"),
                         upd.index("const next = answerHtml(m);"),
                         "the scroll geometry must be read before the bubble is written")
-        self.assertIn("if (box._readerTouched) {", upd)        # their box: never followed
+        # ownership is consulted, not absolute: the reader's flag only wins while they are away from the box's
+        # own end, so a box that was scrolled once still follows later (the sticky version was half of
+        # "it doesn't autoscroll to the bottom either")
+        self.assertIn("if (box._readerTouched && !atOwnEnd) {", upd)
         self.assertIn("box.scrollLeft = prev.left;", upd)      # horizontal is always preserved
         # a streaming tool call's argument box is rebuilt the same way and clamps the same way, so it is
         # captured by the same pass; the node harness cannot drive that path, so the wiring is pinned here
@@ -368,7 +371,12 @@ class ChatSidebar(unittest.TestCase):
         # innerHTML write, so it never loses the flag the way a browser does.
         self.assertIn("touched: !!pre._readerTouched", snap)
         self.assertIn("if (prev && prev.touched) box._readerTouched = true;", upd)
-        self.assertIn("if (box._readerTouched) {", upd)
+        # RETARGETED 2026-12-16: the flag used to be absolute (`if (box._readerTouched) continue`), so one
+        # accidental wheel inside a thought left it frozen for the rest of the turn - the owner's "I can't
+        # scroll, and it doesn't autoscroll to the bottom either".  It is now consulted alongside the box's own
+        # end, and the drag listener clears it when the reader scrolls back to the end.
+        self.assertIn("if (box._readerTouched && !atOwnEnd) {", upd)
+        self.assertIn("if (nearEnd(box, 48)) box._readerTouched = false;", self.js)
         self.assertIn('function nearBottom() { return nearEnd($("chat-scroll"), 120); }', self.js)
 
 

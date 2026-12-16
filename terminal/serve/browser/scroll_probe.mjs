@@ -117,7 +117,10 @@ srv.listen(PORT, "127.0.0.1", async () => {
   let browser;
   try { browser = await chromium.launch({ executablePath: CHROME, args: ["--no-sandbox", "--disable-dev-shm-usage"] }); }
   catch (e) { console.log("chrome launch failed:", e.message); srv.close(); process.exit(1); }
-  const page = await browser.newPage();
+  const page = await browser.newPage({ viewport: { width: 1000, height: 700 } });
+  // Wide enough to look like the owner's browser, and the thinking is streamed in enough chunks that the body
+  // is genuinely taller than its 420px max-height - at four lines of thinking the box is not scrollable and
+  // every gate about scrolling it measures a box that cannot scroll.
   const errs = [];
   const traces = [];
   page.on("pageerror", (e) => errs.push("pageerror: " + e.message));
@@ -169,7 +172,16 @@ srv.listen(PORT, "127.0.0.1", async () => {
 
   // ============================ 1: the thinking body mid-stream ============================
   console.log("\n=== 1: thinking body — element identity, follow, and the reader's wheel ===");
-  let st = await startTurn([frame({ choices: [{ delta: { reasoning_content: think(70) } }] })], 40);
+  // STREAM the thinking, the way a real turn does it.  The first version sent ONE frame and then [DONE], so
+  // there was a single paint in which the <details> had no layout yet (scrollHeight 0) and no later paint to
+  // follow into - the probe then reported "the box does not follow" about its own fixture, not about the page.
+  // Few, LARGE frames: 40 tiny ones at 20ms apart take 800ms to arrive, so a measurement taken at 350ms saw a
+  // nearly empty box (scrollHeight 88) and concluded the box "does not follow" when the fixture had simply not
+  // streamed yet.
+  const thinkFrames = Array.from({ length: 8 }, (_, i) =>
+    frame({ choices: [{ delta: { reasoning_content: `paragraph ${i}. ` + "of the thought, long enough to wrap onto several lines inside a narrow bubble. " } }] }));
+  let st = await startTurn(thinkFrames, 20);
+  await page.waitForTimeout(500);
   if (need("a turn is running", st.busy, JSON.stringify(st))) {
     const box = await page.evaluate((s) => {
       const b = document.querySelector(s);
@@ -183,6 +195,9 @@ srv.listen(PORT, "127.0.0.1", async () => {
                pageTop: b._pageTop, touchedBeforeAnyWheel: b._readerTouched === true, streaming: !!busy };
     }, BODY);
     need("the thinking body exists", box.found, JSON.stringify(box));
+    // The box the owner is complaining about is the one they OPENED while the model writes, and the probe read
+    // the FIRST thinking block in the bubble - on a chat with earlier turns that is a finished block from an
+    // older message, which nothing should ever move.  Measure the live one: the last in document order.
     // where is the thinking body, really?  The scroll-box pass searches inside .st-bubble; if thinking is not
     // a descendant of it, that pass has never once seen a thinking box - which would explain both "can't
     // scroll" and "doesn't autoscroll" regardless of everything else fixed here.
@@ -264,11 +279,14 @@ srv.listen(PORT, "127.0.0.1", async () => {
   // frames but measured 174 ms into the turn, so the conversation was 175px taller than the viewport and the
   // wheel moved nothing - every bounce gate then passed vacuously while the owner was seeing a wild bounce on a
   // chat thousands of pixels long.  Seed the chat with real bulk first, and measure after it has landed.
-  const bulk = say(220);
+  // Enough content that a wheel and a drag both have somewhere to go.  An earlier version measured a total
+  // scrollable range of 175-290px, which made every bounce gate vacuous: the wheel moved nothing and the
+  // "jump over N px" threshold was larger than the page.  The gates now check the range themselves.
+  const bulk = say(1400);
   const many = [frame({ choices: [{ delta: { content: bulk + " " } }] })]
-    .concat(Array.from({ length: 90 }, () => frame({ choices: [{ delta: { content: say(8) + " " } }] })));
-  st = await startTurn(many, 14);
-  await page.waitForTimeout(700);                      // let the bulk land before measuring anything
+    .concat(Array.from({ length: 60 }, () => frame({ choices: [{ delta: { content: say(20) + " " } }] })));
+  st = await startTurn(many, 10);
+  await page.waitForTimeout(1400);                     // let the bulk land before measuring anything
   if (need("a turn is running", st.busy, JSON.stringify(st))) {
     const pre = await page.evaluate(() => { const s = document.getElementById("chat-scroll");
       return { sh: s.scrollHeight, ch: s.clientHeight, top: s.scrollTop, stick: typeof stickToBottom !== "undefined" ? stickToBottom : "n/a",
@@ -300,6 +318,40 @@ srv.listen(PORT, "127.0.0.1", async () => {
       console.log(`  samples (bounce threshold ${THRESHOLD}px):`, samples.join(","));
       console.log(`  BOUNCE JUMPS: ${jumps}`);
       need("no bounce: the view is never dragged down by more than 20% of its range", jumps === 0, `${jumps} jumps`);
+      // A SCROLLBAR DRAG: no wheel, no key, no touch - only a scroll event with an offset the page did not
+      // write.  This is the input every previous fix missed, because the harness and the probe both drove
+      // wheels, and wheels were already handled.
+      // A SCROLLBAR DRAG, taken from a page that was FOLLOWING - the first version dragged only after a wheel
+      // had already released the follow, so the gate passed without testing anything.
+      // Put the page back into the FOLLOWING state first (the reader returning to the bottom), so the drag is
+      // tested from stick=true.  The first version dragged after a wheel had already released the follow, so
+      // the gate passed without testing anything at all.
+      await page.evaluate(async () => {
+        const s = document.getElementById("chat-scroll");
+        s.scrollTop = s.scrollHeight;
+        s.dispatchEvent(new Event("scroll"));
+        await new Promise((r) => setTimeout(r, 30));
+      });
+      const beforeDrag = await page.evaluate(() => ({ top: document.getElementById("chat-scroll").scrollTop,
+        stick: typeof stickToBottom !== "undefined" ? stickToBottom : "n/a" }));
+      need("the page was following before the drag (stick=true)", beforeDrag.stick === true, JSON.stringify(beforeDrag));
+      const dragLike = await page.evaluate(async () => {
+        const s = document.getElementById("chat-scroll");
+        const b = { top: s.scrollTop, stick: typeof stickToBottom !== "undefined" ? stickToBottom : "n/a" };
+        s.scrollTop = Math.max(0, s.scrollTop - 400);              // what a drag does to the element
+        s.dispatchEvent(new Event("scroll"));                     // and the only event a drag fires
+        await new Promise((r) => setTimeout(r, 30));
+        return { b, a: { top: s.scrollTop, stick: typeof stickToBottom !== "undefined" ? stickToBottom : "n/a" } };
+      });
+      console.log("  drag-like scroll (no wheel):", JSON.stringify(dragLike));
+      need("a scrollbar drag releases the follow", dragLike.a.stick === false, JSON.stringify(dragLike));
+      // and the page must not snap it back for the next couple of seconds
+      const snapBack = [];
+      for (let i = 0; i < 8; i++) { await page.waitForTimeout(100);
+        snapBack.push(await page.evaluate(() => document.getElementById("chat-scroll").scrollTop)); }
+      const pulled = snapBack.filter((v, i) => i > 0 && v - snapBack[i - 1] > Math.max(8, RANGE * 0.2)).length;
+      console.log(`  after the drag: ${snapBack.join(",")}  pulled back: ${pulled}`);
+      need("no snap-back after a drag", pulled === 0, `${pulled} snaps`);
       // and the page's own narration of every forced scroll.  This is what tells a wrong fix apart from an
       // unreachable one: if a change does not alter these lines, the code being changed is not the code running.
       const chatMoves = traces.filter((t) => t.includes("#chat-scroll"));

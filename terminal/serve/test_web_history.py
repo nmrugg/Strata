@@ -87,9 +87,16 @@ class OffIsThePageFromBefore(unittest.TestCase):
         # whichever chat happens to be on screen (serve/web/app.js, #queue-other-chats)
         self.assertIn("settlePending(turn, cut, !m.stopped && !m.error);", self.app)
 
-    def test_sending_while_busy_parks_nothing_unless_asked(self):
-        self.assertIn('const parksWhileBusy = () => settings.whileBusy === "queue" || settings.whileBusy === "interject";', self.app)
-        self.assertIn("if (!parksWhileBusy()) return;", self.app)
+    def test_sending_while_busy_parks_the_message(self):
+        # RETARGETED 2026-12-16. This asserted the gate that made Send grey out mid-turn
+        # (parksWhileBusy only true for queue/interject), which is the fork's behaviour the merge had
+        # declined. The owner overruled that: "all that should happen is that the send button DOES NOT
+        # gray out... just like in the fork. REMEMBER we cannot lose any features." Send now stays live in
+        # every mode and the post parks; the mode decides only what happens next (wait for the turn, or
+        # cut it first). Behaviour is driven in serve/test_chat_sidebar.js case 164.
+        self.assertIn("const parksWhileBusy = () => true;", self.app)
+        self.assertIn("$('send-btn').disabled = !!panel;", self.app.replace('"', "'"))
+        self.assertNotIn('settings.whileBusy === "queue" || settings.whileBusy === "interject";', self.app)
 
 
 class NothingOnTheServer(unittest.TestCase):
