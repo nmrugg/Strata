@@ -401,6 +401,7 @@ function run(hooks, stored, seed, shared) {
     "chatMaxPx, applyChatWidth, get chatWidthVar() { return document.documentElement.style._vars[\"--st-chat-max\"]; }, " +
     // the scroll-box identity pass: keyed structurally, so an offset cannot land on the wrong box
     "scrollBoxKeys, scrollBoxSnapshot, SCROLL_BOXES, copyText, " +
+    "growThinkingBody, answerHtml, " +
     "scrollDown, get stickToBottom() { return stickToBottom; }, " +
     "queuePush, queueTake, queueWaiting, queuedEl, " +
     "openMcpForm, openMcpDelete, mcpRunsText, closeModal, get msgModal() { return msgModal; }, " +
@@ -5821,6 +5822,98 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
     assert.strictEqual(nc.s.chat.messages.length, 0, "and the new chat is still empty - nothing painted into it");
     done.push("new-chat-while-answering: New chat is not blocked by a turn that belongs to a chat - the turn " +
               "carries its own conversation and finishes in it while you work elsewhere");
+  }
+
+  // 160. a live thinking block is GROWN, never re-made - in the DEFAULT configuration.  The scroller is
+  //      .st-collapse__body.thinking (app.css:103: max-height 420px, overflow-y auto).  Rebuilding the bubble
+  //      detaches it: a scrollbar drag is attached to a dead node and stops responding, and the new element
+  //      starts at scrollTop 0.  Restoring an offset afterwards cannot fix a destroyed element, which is why the
+  //      snapshot work in 21a56c884 did not solve "impossible to scroll thinking bubbles while it's thinking".
+  //
+  //      The grow path used to require <p class="md-plain"> inside the body, so it never matched a MARKDOWN
+  //      thinking block - and markdown is the default (settings.mdtheirs: true).  The one path that preserved
+  //      the reader's element was dead unless they turned formatting off.
+  //
+  //      Driven at the function directly.  The node harness's stub does not parse innerHTML into children, so it
+  //      cannot observe element identity through updateAssistant; here the bubble answers querySelectorAll the
+  //      way a browser would, and the assertion is object identity of the scroller.
+  {
+    const gt = run({}, {});
+    await wait();
+    const gmsg = {role: "assistant", text: "", reasoning: "thinking with **bold** in it", time: Date.now()};
+    const h1 = gt.s.answerHtml(gmsg);
+    const isMd = h1.includes('class="st-collapse__body thinking thinking--md"');
+    assert.ok(isMd, "with the default settings a live thinking block renders as markdown: " + h1.slice(0, 120));
+    gmsg.reasoning += " and the thought kept growing";
+    const h2 = gt.s.answerHtml(gmsg);
+
+    // a bubble whose DOM answers for one thinking block, as a browser would after the first paint
+    const body = makeEl(); body.className = "st-collapse__body thinking thinking--md";
+    const inner = /<div class="st-collapse__body thinking thinking--md">([\s\S]*?)<\/div>/.exec(h1);
+    body.innerHTML = inner[1];
+    body._parent = null;
+    const gbul = makeEl(); gbul.className = "st-bubble"; gbul._html = h1;
+    body._parent = gbul;
+    const preview = makeEl(); preview.className = "think-preview"; preview._parent = gbul;
+    gbul.children = [body, preview];
+    gbul.querySelectorAll = (sel) => (String(sel).includes("st-collapse__body.thinking") ? [body] : []);
+    gbul.querySelector = (sel) => (String(sel).includes("think-preview") ? preview : null);
+
+    const grew = gt.s.growThinkingBody(gbul, h2);
+    assert.strictEqual(grew, true, "a growing markdown thought takes the grow path (it used to fall through " +
+                                   "to a whole-bubble rebuild)");
+    // the identity that matters: the scroller is the same element the reader is holding
+    assert.strictEqual(gbul.querySelectorAll(".st-collapse__body.thinking")[0], body,
+                       "the scroller element was not replaced");
+    assert.ok(body.innerHTML.includes("kept growing"), "and the new text is inside it");
+    assert.ok(body.innerHTML.includes("<strong>bold</strong>") || body.innerHTML.includes("bold"),
+              "still rendered as markdown, not as escaped text");
+    // per-round thinking means a bubble holds SEVERAL thinking blocks, and the live one is the LAST.  The HTML
+    // side has always matched lastMatch; the DOM side used to take the first, which would append the newest
+    // thought to a thought that finished several rounds ago.
+    // per-round thinking means a bubble holds SEVERAL thinking blocks, and the live one is the LAST.  The HTML
+    // side has always matched lastMatch; the DOM side used to take the first, which would append the newest
+    // thought to a thought that finished rounds ago.  Rounds come from the tool calls' reasoning offsets
+    // (roundCuts), so a second round needs a call between them.
+    const two = {role: "assistant", text: "", reasoning: "the first thoughtthe second one",
+                 time: Date.now(), md: false,
+                 tools: [{id: "t1", name: "read", tool: "read", at: 0, rat: 15, state: "done",
+                          result: "r", arguments: {}, ok: true}]};
+    const t1h = gt.s.answerHtml(two);
+    const nBlocks = (t1h.match(/class="st-collapse__body thinking/g) || []).length;
+    assert.strictEqual(nBlocks, 2, "two thinking rounds render two bodies: " + nBlocks);
+    two.reasoning += " and the second one kept going";
+    const t2h = gt.s.answerHtml(two);
+    const bodies = (t1h.match(/<div class="st-collapse__body thinking[^"]*">([\s\S]*?)<\/div>/g) || []).map((h) => {
+      const e = makeEl(); e.className = "st-collapse__body thinking";
+      e.innerHTML = />([\s\S]*)<\/div>$/.exec(h)[1]; return e;
+    });
+    // the plain path appends inside <p class="md-plain">, so each body needs its own real one: the harness's
+    // makeEl().querySelector INVENTS a node for any selector, which would swallow the append
+    const paras = bodies.map((b, i) => {
+      const p = makeEl(); p.className = "md-plain"; p._parent = b;
+      p.innerHTML = /<p class="md-plain">([\s\S]*?)<\/p>/.exec(b.innerHTML)[1];
+      b.querySelector = (sel) => (sel.includes("md-plain") ? p : null);
+      return p;
+    });
+    assert.strictEqual(bodies.length, 2, "both bodies parsed from the markup: " + bodies.length);
+    const g2 = makeEl(); g2.className = "st-bubble"; g2._html = t1h;
+    bodies.forEach((b) => { b._parent = g2; });
+    const prev2 = makeEl(); prev2.className = "think-preview"; prev2._parent = g2;
+    g2.children = bodies.concat([prev2]);
+    g2.querySelectorAll = (sel) => (String(sel).includes("st-collapse__body.thinking") ? bodies.slice() : []);
+    // a browser-correct querySelector: the FIRST match, which is exactly the trap
+    g2.querySelector = (sel) => (String(sel).includes("think-preview") ? prev2
+                                  : String(sel).includes("st-collapse__body.thinking") ? bodies[0] : null);
+    assert.strictEqual(gt.s.growThinkingBody(g2, t2h), true, "the growing thought takes the grow path");
+    // the stub's insertAdjacentHTML("beforeend") appends a CHILD holding the delta, so that is what to read
+    const appended = (p) => p.children.map((c) => c._html || "").join("");
+    assert.ok(appended(paras[1]).includes("kept going"), "and it landed in the LAST round's paragraph: " +
+              JSON.stringify(appended(paras[1])));
+    assert.ok(!appended(paras[0]).includes("kept going"),
+              "and not in the first round's - which is what querySelector would have done");
+    done.push("thinking-grow-default: a live MARKDOWN thinking block grows inside its own element, so the box " +
+              "the reader is scrolling is never detached - the plain-only pattern had made this path dead by default");
   }
 
   finished = true;      // must be the LAST thing before the report: set anywhere earlier, the hung-await guard

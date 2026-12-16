@@ -2980,30 +2980,71 @@ function topBlocks(html) {
 // re-made on every token, which is what "it keeps recreating the entire div" and "impossible to select
 // anything" describe (2026-12-10).  Grow the body where it stands, the same trick as an open code fence: the
 // element, its scroll and any selection in it all survive.
+// Two shapes, because thinkBody() renders thinking two ways (app.js thinkBody): plain text wrapped in
+// <p class="md-plain">, or markdown output written straight into the body.  The pattern used to require the
+// md-plain wrapper, so it never matched a MARKDOWN thinking block - and markdown is the DEFAULT
+// (settings.mdtheirs: true).  Measured: THINK_BODY.test() is true for the plain shape and false for the md
+// one.  So the one path that keeps the reader's element alive was dead in the default configuration, and every
+// frame replaced the whole bubble: the box they were dragging is destroyed mid-gesture and the new one starts at
+// 0.  That is the owner's "it's still impossible for me to scroll thinking bubbles" - and it is why the
+// snapshot fix in 21a56c884 did not help: preserving an offset does not preserve an element.
+// The md pattern captures the body's whole inner HTML and relies on the same prefix test below; a markdown
+// re-flow that is not a pure extension falls back to the rebuild, exactly as it does today.
 const THINK_BODY = /<div class="st-collapse__body thinking[^"]*"><p class="md-plain">([\s\S]*?)<\/p><\/div>/g;
+const THINK_BODY_MD = /<div class="st-collapse__body thinking thinking--md">([\s\S]*?)<\/div>/g;
 const THINK_PREVIEW = /<span class="think-preview muted">([\s\S]*?)<\/span>/g;
 function lastMatch(s, re) { const all = [...s.matchAll(re)]; return all.length ? all[all.length - 1] : null; }
+// The live thinking block is GROWN, not rebuilt, so the scroller survives.  .st-collapse__body.thinking is the
+// element with max-height and overflow-y (app.css:103). Rebuilding the bubble throws that element away, and a
+// scrollbar drag is attached to a now-detached node: it stops responding and the new element starts at scrollTop
+// 0. Restoring an offset afterwards cannot fix a destroyed element - which is why the snapshot work in
+// 21a56c884 did not solve "impossible to scroll thinking bubbles while it's thinking".
+//
+// Two shapes, because thinkBody() renders thinking two ways: plain text wrapped in <p class="md-plain">, or
+// MARKDOWN written straight into the body. The grow path used to require the md-plain wrapper, so it never
+// matched a markdown block - and markdown is the DEFAULT (settings.mdtheirs: true). Measured: THINK_BODY.test()
+// is true for the plain shape, false for the md one. So the one path that kept the reader's element alive was
+// dead in the default configuration, and every frame replaced the whole bubble.
+//
+// Rules, identical for both shapes:
+//   - nothing after the block may differ (a later block changed: a real change, fall back to the rebuild)
+//   - nothing before it may differ, except the one-line summary preview, which grows with the run
+//   - plain: the text must be a pure extension, appended into the <p>
+//   - markdown: the block's inner html may change however the parser likes, but it is swapped INSIDE the body
+//     element, because a half-written `**bold` re-flows on the next token and requiring pure growth here would
+//     put us back to rebuilding the scroller every frame
+function thinkingBlock(html, md) {
+  const la = lastMatch(html, md ? THINK_BODY_MD : THINK_BODY);
+  return la || null;
+}
 function growThinkingBody(bubble, html) {
   const prev = bubble._html || "";
   if (!prev) return false;
-  const la = lastMatch(prev, THINK_BODY), lb = lastMatch(html, THINK_BODY);
-  if (!la || !lb) return false;
-  // after the body: identical, or a later block changed and this is a real change
+  const md = prev.indexOf('class="st-collapse__body thinking thinking--md"') >= 0;
+  const la = thinkingBlock(prev, md), lb = thinkingBlock(html, md);
+  if (!la || !lb) return false;                      // no live thinking block, or its shape changed: rebuild
   if (prev.slice(la.index + la[0].length) !== html.slice(lb.index + lb[0].length)) return false;
-  if (!lb[1].startsWith(la[1])) return false;             // re-flowed (markdown changed shape), not grown
-  // before the body: the one-line preview in the summary grows with the run too, so it is allowed to differ -
-  // nothing else may. (Hidden by CSS while the block is open, and it is a single span either way.)
   const pa = prev.slice(0, la.index), pb = html.slice(0, lb.index);
   const va = lastMatch(pa, THINK_PREVIEW), vb = lastMatch(pb, THINK_PREVIEW);
   if (va && vb) {
     if (pa.slice(0, va.index) !== pb.slice(0, vb.index)) return false;
     if (pa.slice(va.index + va[0].length) !== pb.slice(vb.index + vb[0].length)) return false;
   } else if (pa !== pb) return false;
-  const body = bubble.querySelector(".st-collapse__body.thinking");
-  const para = body && body.querySelector(".md-plain");
-  if (!para) return false;
-  const delta = lb[1].slice(la[1].length);
-  if (delta) para.insertAdjacentHTML("beforeend", delta);  // already escaped; the plain body carries no tags
+  // The body element that is ALREADY on screen - this is the whole point of the function.  LAST, not first:
+  // the HTML match above is lastMatch, and with per-round thinking a bubble holds several thinking blocks -
+  // the live one is the last.  querySelector would have appended the newest thought into the FIRST block.
+  const bodies = [...bubble.querySelectorAll(".st-collapse__body.thinking")];
+  const body = bodies[bodies.length - 1];
+  if (!body) return false;
+  if (md) {
+    if (lb[1] !== la[1]) body.innerHTML = lb[1];     // swapped inside the element: the element itself survives
+  } else {
+    if (!lb[1].startsWith(la[1])) return false;      // re-flowed plain text is not expected; rebuild instead
+    const para = body.querySelector(".md-plain");
+    if (!para) return false;
+    const delta = lb[1].slice(la[1].length);
+    if (delta) para.insertAdjacentHTML("beforeend", delta);   // already escaped: the plain body carries no tags
+  }
   if (va && vb && vb[1] !== va[1]) {
     const span = bubble.querySelector(".think-preview");
     if (span) { span.innerHTML = ""; span.insertAdjacentHTML("beforeend", vb[1]); }
