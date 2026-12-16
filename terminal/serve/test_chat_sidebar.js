@@ -5890,15 +5890,16 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
     gbul.querySelectorAll = (sel) => (String(sel).includes("st-collapse__body.thinking") ? [body] : []);
     gbul.querySelector = (sel) => (String(sel).includes("think-preview") ? preview : null);
 
-    const grew = gt.s.growThinkingBody(gbul, h2);
-    assert.strictEqual(grew, true, "a growing markdown thought takes the grow path (it used to fall through " +
-                                   "to a whole-bubble rebuild)");
-    // the identity that matters: the scroller is the same element the reader is holding
-    assert.strictEqual(gbul.querySelectorAll(".st-collapse__body.thinking")[0], body,
-                       "the scroller element was not replaced");
-    assert.ok(body.innerHTML.includes("kept growing"), "and the new text is inside it");
-    assert.ok(body.innerHTML.includes("<strong>bold</strong>") || body.innerHTML.includes("bold"),
-              "still rendered as markdown, not as escaped text");
+    // RETARGETED 2026-12-16. This asserted that a MARKDOWN thought grows inside its own element. That path is
+    // now OFF by design: a markdown body is not a pure append (a half-written **bold** or an unclosed fence
+    // re-renders on the next token), and the swap-the-innerHTML fallback DUPLICATED the live thought into a
+    // settled block - the owner's screenshot of two thinking boxes holding identical text ("it overwrites
+    // wrongly to the top thinking"). Markdown rebuilds; the capture/restore pass and _readerTouched make the
+    // rebuild survivable for the reader's scroll, which is what cases 30 and 166 pin.
+    assert.strictEqual(gt.s.growThinkingBody(gbul, h2), false,
+                       "a markdown thought does NOT grow in place - it falls through to a rebuild");
+    assert.ok(!body.innerHTML.includes("kept growing"),
+              "and nothing is written into the element that is already on screen");
     // per-round thinking means a bubble holds SEVERAL thinking blocks, and the live one is the LAST.  The HTML
     // side has always matched lastMatch; the DOM side used to take the first, which would append the newest
     // thought to a thought that finished several rounds ago.

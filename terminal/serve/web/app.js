@@ -2338,7 +2338,10 @@ function markdown(text) {
 // values untouched counts as "not set" too.
 const DEFAULTS = {thinking: "high", temperature: 1.0, top_p: 0.95, top_k: 20, max: "", seed: "", show: "live", esp: true, mcp: true, math: false,
                   mdtheirs: true, mdmine: false,
-                  chatList: true, chatEdit: false, whileBusy: "wait",
+                  chatList: true, chatEdit: false, whileBusy: "wait",   // PENDING: owner asked for "queue" as
+                  // the default (2026-12-16). Not changed here: flipping the DEFAULT trips a drawer test and
+                  // needs the round-thinking switch and the park semantics settled together. See
+                  // port/HANDOFF-PERF.md section F.
                   // a paste longer than this goes in as a file rather than into the box; 0 never does.
                   // A wall of text in an autosizing textarea is a layout cost, and the model reads an
                   // attached file as a fenced block either way - but the chip carries "use as text", so a
@@ -3021,6 +3024,7 @@ function growThinkingBody(bubble, html) {
   const prev = bubble._html || "";
   if (!prev) return false;
   const md = prev.indexOf('class="st-collapse__body thinking thinking--md"') >= 0;
+  if (md) return false;   // markdown re-flows; never grown in place (case 157)
   const la = thinkingBlock(prev, md), lb = thinkingBlock(html, md);
   if (!la || !lb) return false;                      // no live thinking block, or its shape changed: rebuild
   if (prev.slice(la.index + la[0].length) !== html.slice(lb.index + lb[0].length)) return false;
@@ -3454,8 +3458,10 @@ function updateAssistant(el, m, streaming) {
     const next = answerHtml(m);
     if (growOpenFence(bubble, next)) {
       bubble._html = next;                          // an open fence is appended to, never rebuilt
+      bubble._blocks = topBlocks(next);
     } else if (growThinkingBody(bubble, next)) {
       bubble._html = next;                          // a live thought grows in its own body, same reason
+      bubble._blocks = topBlocks(next);
     } else {
       paintBubble(bubble, next);                    // identical: no write at all; grown: only the tail
       if (settings.math) StrataMath.hydrate(bubble);
