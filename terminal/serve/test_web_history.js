@@ -368,7 +368,21 @@ Object.assign(cases, {
     assert.ok(stop, "Stop is wired to the abort");
     assert.match(stop[1], /busy\.controller\.abort\(\)/, "Stop aborts the running turn");
     assert.doesNotMatch(stop[1], /fetch\(|send\(/, "and makes no request of its own");
-    assert.match(app, /reasoning_effort: finishing \? "none" : settings\.thinking/, "the finishing request has thinking off");
+    // RETARGETED 2026-12-16.  This pinned `reasoning_effort: finishing ? "none" : settings.thinking`, i.e. the
+    // finishing request forcing thinking off - and that is exactly what made it re-read the conversation: the
+    // chat template folds the effort level into the SYSTEM message, so changing it changes the head of the
+    // prompt and the engine's append-only prefix reuse (q4_serve.hpp: common >= fed) drops the whole cached
+    // prefix.  The owner: "when I press it, it re-reads. That's worthless!"  The request now keeps the
+    // conversation's own level, and the appended turn ("Do not reason again.") is what suppresses more
+    // thinking.  What must stay true is that the finishing request sends the SAME level as the conversation.
+    assert.match(app, /reasoning_effort: thinkingForFamily\(settings\.thinking\)\}/,
+                 "the finishing request keeps the conversation's thinking level, so the cached prefix survives");
+    assert.doesNotMatch(app, /reasoning_effort: finishing \? "none"/,
+                        "forcing the effort off on that one request is the re-read bug");
+    // The rest of the contract - the stopped turn riding along, with non-empty content so #843 keeps it - is
+    // driven from the request body in serve/test_chat_sidebar.js case 165.  Not pinned here by source text:
+    // an earlier version of this line asserted the exact spelling of finishMessages, and when the body it
+    // builds was corrected minutes later the pin failed for a reason that meant nothing.
   },
   the_composer_attaches_first_and_adds_the_preview_later() {
     // a checkout with CRLF line ends (Git for Windows' default, GitHub's Windows runner) must read the same as one with LF

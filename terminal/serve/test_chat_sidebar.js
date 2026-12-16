@@ -346,7 +346,7 @@ function run(hooks, stored, seed, shared) {
                // kind of page this is (a LAN address over http is not one)
                isSecureContext: hooks.secure !== false,
                open: (u) => { opened.push(u); return {}; }};
-  const confirms = [], confirmAnswer = {yes: true}, copied = [], raf = [], timers = [], fetches = [], opened = [], blobs = [];
+  const confirms = [], confirmAnswer = {yes: true}, copied = [], raf = [], timers = [], fetches = [], posts = [], opened = [], blobs = [];
   const registers = [];                                 // navigator.serviceWorker.register calls
   const answer = async () => ({ok: true, json: async () => ({}), text: async () => ""});
   // requestAnimationFrame is queued, not swallowed: a stream that never paints cannot be tested at all, and
@@ -357,7 +357,12 @@ function run(hooks, stored, seed, shared) {
     document, localStorage: {getItem: (k) => (k in stored ? stored[k] : null), setItem: (k, v) => { stored[k] = v; }},
     indexedDB: idb, location: {hash: "", pathname: "/", origin: "http://127.0.0.1"},
     history: {replaceState() {}}, matchMedia: () => ({matches: false, addEventListener() {}}),
-    fetch: (...a) => { fetches.push(a[0]); return ((hooks.fetch || answer)(...a)); },
+    fetch: (...a) => { fetches.push(a[0]);
+      // request BODIES are recorded separately from the paths: several bugs live in what the page SENDS rather
+      // than where it sends it (a thinking-continuation request that changes reasoning_effort re-reads the
+      // whole conversation, and no path-based assertion could ever see that).
+      if (a[1] && a[1].body != null) posts.push({path: String(a[0]), body: String(a[1].body)});
+      return ((hooks.fetch || answer)(...a)); },
     confirm: (m) => { confirms.push(m); return confirmAnswer.yes; },
     setTimeout: (f, ms) => { timers.push({f, ms}); return timers.length; },
     clearTimeout: (id) => { if (id) timers[id - 1] = {f: null, ms: 0}; },
@@ -417,7 +422,7 @@ function run(hooks, stored, seed, shared) {
     "chatMaxPx, applyChatWidth, get chatWidthVar() { return document.documentElement.style._vars[\"--st-chat-max\"]; }, " +
     // the scroll-box identity pass: keyed structurally, so an offset cannot land on the wrong box
     "scrollBoxKeys, scrollBoxSnapshot, SCROLL_BOXES, copyText, " +
-    "growThinkingBody, answerHtml, " +
+    "growThinkingBody, answerHtml, finishFromThinking, canFinishFromThinking, get settings() { return settings; }, " +
     "scrollDown, get stickToBottom() { return stickToBottom; }, " +
     "queuePush, queueTake, queueWaiting, queuedEl, " +
     "openMcpForm, openMcpDelete, mcpRunsText, closeModal, get msgModal() { return msgModal; }, " +
@@ -511,7 +516,7 @@ function run(hooks, stored, seed, shared) {
   const ctx = vm.createContext(Object.assign({console}, platform, env));
   vm.runInContext(source, ctx, {filename: "strata-page.js"});
   const api = {s: ctx.__api, stored, records: idb.records, calls: idb.calls, dbs: idb.dbs, blobs, win, confirms, confirmAnswer, copied,
-               fetches, timers, registers, body: document.body, opened, fireDoc: (t, ev) => (document._l[t] || []).forEach((f) => f(ev)), flush: () => { while (raf.length) raf.shift()(); }};
+               fetches, posts, timers, registers, body: document.body, opened, fireDoc: (t, ev) => (document._l[t] || []).forEach((f) => f(ev)), flush: () => { while (raf.length) raf.shift()(); }};
   return api;
 }
 
@@ -6031,6 +6036,54 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
     // fork had and the merge lost: the button stays live and the post parks instead of vanishing.
     done.push("send-never-disabled: Send stays live mid-turn in every mode and the post parks on the chat record " +
               "- the fork's behaviour, restored; nothing asserted the button's state before");
+  }
+
+  // 165. "Answer from this thinking" must not re-read the conversation.  The owner, 2026-12-16: "when I press
+  //      it, it re-reads. That's worthless!"  The request used to send reasoning_effort "none" while the rest of
+  //      the chat ran at the user's thinking level, and serve/chat_template.jinja folds the effort into the
+  //      SYSTEM message ("Reasoning effort is set to xhigh...").  Changing the effort changes the head of the
+  //      prompt, and prefix reuse is append-only (q4_serve.hpp: common >= fed) - the shared prefix collapses to
+  //      about nothing and every token is read again.  Suppressing more thinking is the appended user turn's
+  //      job ("Do not reason again."), not the flag's.  Nothing in this file looked at request bodies, which is
+  //      how it shipped.
+  {
+    closeChannels();
+    const fz = run({fetch: async (u) => (u === "health"
+      ? {ok: true, json: async () => ({status: "ok", model: "m", max_context: 4096, images: false, loaded: true})}
+      : {ok: true, json: async () => ({}), text: async () => ""})}, {});
+    await wait();
+    fz.s.setSettings({...fz.s.settings, thinking: "high"});
+    const fm = {role: "assistant", text: "", reasoning: "what it had worked out so far", time: Date.now(),
+                stopped: true};
+    fz.s.messages.push({role: "user", text: "the question", images: [], files: [], time: Date.now()});
+    fz.s.messages.push(fm);
+    assert.strictEqual(fz.s.canFinishFromThinking(fm), true, "the control is offered for a stopped, thinking-only turn");
+    fz.s.finishFromThinking(fm);
+    await wait();
+    const chatPosts = fz.posts.filter((p) => String(p.path).includes("chat/completions"));
+    assert.ok(chatPosts.length, "a request was made");
+    const body = JSON.parse(chatPosts[chatPosts.length - 1].body);
+    const want = fz.s.settings.thinking === "max" ? "high" : fz.s.settings.thinking;
+    assert.strictEqual(body.reasoning_effort, want,
+        `the finishing request must keep the conversation's thinking level, not force "none" ` +
+        `(effort is in the system message, and changing it re-reads the whole prompt): got ${body.reasoning_effort}`);
+    assert.notStrictEqual(body.reasoning_effort, "none", "explicitly: no effort change on the finish request");
+    // The thinking already done has to ride along: the engine generated it, so leaving it out makes the new
+    // prompt diverge at the assistant turn and the whole prompt is read again.  apiMessages() excluded the
+    // message because it WAS the busy turn; when finishing, that turn is history.
+    const last = body.messages[body.messages.length - 1];
+    assert.strictEqual(last.role, "user");
+    assert.match(last.content, /Do not reason again/);
+    const carried = body.messages.filter((x) => x.role === "assistant");
+    assert.ok(carried.length, "the stopped turn is in the request at all");
+    assert.ok(carried.some((x) => /worked out so far/.test(x.reasoning_content || "")),
+              "and carries the thinking the engine already generated");
+    assert.ok(carried.some((x) => String(x.content || "").trim()),
+              "and a non-empty content: an assistant turn with empty content is dropped by frontend.py's #843 " +
+              "filter, and dropping it makes the new prompt diverge before the resident state, which forces a " +
+              "full re-read (prefix reuse is all-or-nothing in q4_serve.hpp)");
+    done.push("finish-no-reread: the thinking-continuation request keeps the conversation's reasoning_effort, " +
+              "because the template puts that level in the system message and changing it drops the cached prefix");
   }
 
   finished = true;      // must be the LAST thing before the report: set anywhere earlier, the hung-await guard

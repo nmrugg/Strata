@@ -4096,7 +4096,28 @@ async function send(payload) {
 // #5508: Stop stays a plain stop. When it left thinking but no answer, the reply offers "Answer from this thinking": one new request,
 // with thinking off, that hands the model what it worked out and asks for the answer only (history.js finishTurn).
 const canFinishFromThinking = (m) => StrataHistory.canFinishFromThinking(messages, m, !!busy);
-const finishMessages = (m) => [...apiMessages(), StrataHistory.finishTurn(m.reasoning)];
+// The thinking the model already wrote has to come back in a form the prompt keeps.  Two things were making
+// the continuation re-read the whole conversation, and the owner was right that a request which re-reads
+// 500k tokens is worthless:
+//   1. it sent reasoning_effort "none", and chat_template.jinja folds the effort into the SYSTEM message
+//      ("Reasoning effort is set to xhigh..."), so the head of the prompt changed;
+//   2. an assistant turn with no content is dropped by upstream's #843 filter in serve/frontend.py, so the
+//      reasoning the engine had just generated was not in the new prompt at all.
+// Prefix reuse is all-or-nothing (engine/src/q4lite/q4_serve.hpp: the new prompt must contain the whole
+// resident state as a prefix, otherwise start = 0 and E.reset()), so either one re-reads everything.
+// Measured against the real template (four candidate shapes): only an assistant turn carrying the reasoning
+// in BOTH fields survives #843 and reproduces the resident bytes.  #843 itself is upstream's contract, with
+// 11 tests pinning it - not ours to change.
+const finishMessages = (m) => {
+  const thought = m.reasoning || "";
+  const asst = assistantMessages(m)[0];
+  // A non-empty content is what keeps the turn from being dropped.  It is deliberately a single character
+  // rather than the thinking again: everything after the resident prefix is read fresh, so duplicating a
+  // 20,000-token thought to satisfy the filter would cost more than it saves.  The reasoning itself rides in
+  // reasoning_content, which is where the template renders it and what makes the bytes match the resident ones.
+  if (asst && thought && !String(asst.content || "").trim()) asst.content = "\u2026";
+  return [...apiMessages(), asst, StrataHistory.finishTurn(thought)];
+};
 function finishFromThinking(m) {
   if (!canFinishFromThinking(m)) return;
   clearUndo();
@@ -4133,9 +4154,19 @@ async function generateReply(opts = {}) {
                   // "Idle" for a quarter of a minute into a turn. The turn asks for its own poll. It goes
                   // through schedulePoll, so it cannot fork a second chain.
 
+  // The finishing request keeps the conversation's OWN thinking setting.  It used to send reasoning_effort
+  // "none", and that re-read the whole conversation - the owner, 2026-12-16: "there's a button that says
+  // 'Answer from this thinking' but when I press it, it re-reads. That's worthless!"  The reason is in the
+  // chat template (serve/chat_template.jinja): reasoning_effort selects a `reasoning_instructions` sentence
+  // that is folded into the SYSTEM message (xhigh/medium/low get different text, and off gets none).  The
+  // system message is the first thing in the prompt, so changing the effort changes the head of the prompt,
+  // and prefix reuse is append-only (engine/src/q4lite/q4_serve.hpp: common >= fed) - the common prefix
+  // collapses to ~0 and every token is read again.  On a 500k-token chat that is four minutes to ask for the
+  // answer alone.
+  // Suppressing further thinking is the appended user turn's job - finishTurn already ends with "Do not
+  // reason again." - not the effort flag's.
   const body = {model: health.model, messages: finishing ? finishMessages(m) : apiMessages(), stream: true,
-                reasoning_effort: finishing ? "none" : settings.thinking};
-  if (!finishing) body.reasoning_effort = thinkingForFamily(settings.thinking);
+                reasoning_effort: thinkingForFamily(settings.thinking)};
   if (!(settings.temperature > 0)) {
     body.temperature = 0;
   } else if (!samplingUntouched(settings)) {
