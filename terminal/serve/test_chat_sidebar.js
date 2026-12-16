@@ -127,9 +127,25 @@ function makeEl() {
     // the bare tag is what makes that branch of the click handler reachable from a test at all - without it
     // the handler returns null for every tool click and a dead tool block ships green.
     closest(sel) {
+      // A comma list is ONE query with several alternatives, and the page asks exactly that:
+      // box.closest(SCROLL_BOXES) = ".st-code pre, .tool-call__pre, .st-collapse__body.thinking".
+      // Matching only the whole string answered null for every scroll box, which made the reader-owns-this-box
+      // path unreachable from a test - and made a correct product fix look like a regression.
+      const alts = String(sel).split(",").map((s) => s.trim()).filter(Boolean);
+      if (alts.length > 1) {
+        for (const a of alts) { const hit = this.closest(a); if (hit) return hit; }
+        return null;
+      }
       const one = (n, s) => {
         const cls = /^\.([\w-]+)$/.exec(s), attr = /^\[([\w-]+)\]$/.exec(s), tag = /^([a-z][\w-]*)$/i.exec(s);
         if (cls) return n.className.split(/\s+/).includes(cls[1]);
+        // a compound class selector: ".st-collapse__body.thinking" is BOTH classes on one element, which is
+        // how the page names its scroll boxes (SCROLL_BOXES).  Without this, closest(SCROLL_BOXES) answered
+        // null for every box, so the reader-owns-this-box flag could never be set from a test and the whole
+        // scroll-box path was invisible here - which is how a follow-rule fix read as a regression.
+        const comp = /^\.((?:[\w-]+\.?)+)$/.exec(s);
+        if (comp && comp[1].includes("."))
+          return comp[1].split(".").filter(Boolean).every((c) => n.className.split(/\s+/).includes(c));
         if (attr) return attr[1] in n.dataset || attr[1] in n.attrs;
         if (tag) return (n.tagName || "").toUpperCase() === tag[1].toUpperCase();
         return false;
