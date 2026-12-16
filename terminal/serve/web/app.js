@@ -3466,6 +3466,10 @@ function updateAssistant(el, m, streaming) {
     // there.  (Found by case 30, which is exactly that follow rule.)
     const now = [...bubble.querySelectorAll(SCROLL_BOXES)];
     const nowKeys = scrollBoxKeys(bubble, now);
+    // A tool block's arguments/result box: it appeared because the reader OPENED the block, so it starts at the
+    // top by choice.  Never force it to the bottom - the result can be 20,000 characters and its first screen
+    // is the arguments the reader wanted.  Matched on ancestors: the <pre> inside .st-code carries no class.
+    const isToolBox = (b) => !!(b.closest && b.closest(".tool-call"));
     for (let i = 0; i < now.length; i++) {
       const box = now[i];
       const prev = was.get(nowKeys[i]);
@@ -3482,9 +3486,33 @@ function updateAssistant(el, m, streaming) {
         if (prev) { box.scrollTop = prev.top; box.scrollLeft = prev.left; }
         continue;
       }
-      if (!prev) continue;                                // a new box keeps its own position
-      if (prev.follow) box.scrollTop = box.scrollHeight;  // a box at its own end follows its own text
-      else box.scrollTop = prev.top;                      // carry their place across a rebuilt element
+      if (!prev) {
+        // A box that appeared in THIS write has no snapshot, and it is born at scrollTop 0 however tall its
+        // content is.  Tool boxes are excluded: they appear because the reader OPENED one, and they want the
+        // top of a possibly 20,000-character result, not the bottom.
+        if (streaming && !isToolBox(box)) {
+          scrollTrace(`box "${box.className}" (new)`, box.scrollTop, box.scrollHeight, "born at 0: follow its own text");
+          box.scrollTop = box.scrollHeight;
+        } else {
+          scrollTrace(`box "${box.className}" (new, not moved)`, box.scrollTop, box.scrollTop,
+                      streaming ? "tool box: starts at the top by design" : "not streaming");
+        }
+        continue;
+      }
+      // A live output box follows its own text while the reader is at its end, and is put back where they
+      // left it when they are not.  The capture above read the box's CURRENT offset, which already includes
+      // any scroll the reader made between frames, so restoring prev.top is restoring their position - not
+      // the pre-scroll one.  Geometry is therefore sound here, provided the box is not born stranded at 0:
+      // see the !prev branch above, which is what was actually broken (measured in Chrome at scrollTop 0 of
+      // max 1062 on a thinking run that arrived in one frame - it could never become "at its end", so it
+      // never followed for the rest of the turn).
+      if (prev.follow) {
+        scrollTrace(`box "${box.className}"`, box.scrollTop, box.scrollHeight, "follow: was at its own end");
+        box.scrollTop = box.scrollHeight;
+      } else {
+        scrollTrace(`box "${box.className}"`, box.scrollTop, prev.top, "restore: the reader's own offset");
+        box.scrollTop = prev.top;                      // the reader's own place, carried across a rebuild
+      }
       box.scrollLeft = prev.left;                         // horizontal is always carried over
     }
   }
@@ -3593,6 +3621,21 @@ let stickToBottom = true, lastReaderInput = 0;
 let lastUserScrollAt = 0;
 const USER_SCROLL_HOLD_MS = 2000;
 const userScrolling = () => Date.now() - lastUserScrollAt < USER_SCROLL_HOLD_MS;
+// SCROLL DEBUGGING.  The scroll rules have now been "fixed" several times while the owner kept seeing the
+// bounce, because every fix was reasoned about from the source and none was watched in a browser.  So the page
+// narrates its own scroll decisions, the same way strata.debugfold narrates the fold decisions: every time it
+// moves a scroller it says which box, from where to where, and which rule allowed it.
+//   localStorage.setItem("strata.debugscroll","true")   (then reload)
+// If a fix does not change what this prints, the fix is not on the path being taken - which is the only way to
+// stop guessing.  serve/browser/scroll_probe.mjs reads the same log from Chrome.
+// Read the value the way strata.debugfold does: store.get JSON-parses, so "true" comes back as the BOOLEAN
+// true.  Comparing it to the string "true" made this gate never fire, and a probe run then reported "nothing
+// printed" as if no rule had moved the box - a wrong conclusion drawn from a broken switch.
+const scrollDebugEnabled = () => store.get("debugscroll", false) === true || /[?&]debugscroll/.test(location.search);
+const scrollTrace = (what, from, to, why) => {
+  if (!scrollDebugEnabled()) return;
+  console.log(`scroll: ${what}  ${from} -> ${to}   (${why})`);
+};
 // PORT (fork): "is this scroller at the end?" for an element of your choosing - the thinking block and each
 // code block follow their own text only when the reader was already at the end of that block, not the chat.
 const nearEnd = (s, px) => s.scrollHeight - s.scrollTop - s.clientHeight < px;
@@ -3620,7 +3663,14 @@ function scrollDown(force) {
   // bottom anyway.  That is the bounce the owner reported twice: the hold stopped one scroll and nothing else.
   if (force && userScrolling()) return;
   if (force) stickToBottom = true;
-  if (stickToBottom) s.scrollTop = s.scrollHeight;
+  // The chat's own follow.  The only veto here is on the FORCED calls (see the check above): a follow that
+  // stickToBottom already authorised is the reader sitting at the bottom while the answer grows under them,
+  // which is what they asked for by being there - cases 50 and 89 pin it, and a blanket veto leaves a streaming
+  // answer permanently below the fold (measured: 1790 !== 2200 when content grew under a reader at the bottom).
+  if (!stickToBottom) { scrollTrace("#chat-scroll (not moved)", s.scrollTop, s.scrollTop, "stickToBottom=false"); return; }
+  if (s.scrollTop !== s.scrollHeight) scrollTrace("#chat-scroll", s.scrollTop, s.scrollHeight,
+      force ? "forced follow" : "follow (reader at the bottom)");
+  s.scrollTop = s.scrollHeight;
 }
 (function watchReader() {
   const s = $("chat-scroll");
@@ -3910,8 +3960,13 @@ function assistantMessages(m, keep = keepThinking()) {
 
 function busyHint() {
   const mode = settings.whileBusy;
-  return mode === "queue" ? tr("composer.hintQueue", "Enter sends when the answer is done")
-       : mode === "interject" ? tr("composer.hintInterject", "Enter stops the answer here and sends now") : "";
+  // "wait" used to return "": Send goes grey mid-turn with no explanation, so it reads as a broken page rather
+  // than a choice - and the setting that changes it is three clicks away in a drawer nothing points at.
+  // Measured in Chrome (serve/browser/scroll_probe.mjs, gate 3): disabled=true, opacity .45,
+  // cursor not-allowed, hint "".  Probe gate failure, now fixed.
+  return mode === "queue" ? tr("composer.hintQueue", "Enter queues this message; it sends when the answer is done")
+       : mode === "interject" ? tr("composer.hintInterject", "Enter stops the answer here and sends now")
+       : tr("composer.hintWait", "Waiting for the answer. To send while it writes, choose \"Send after\" under the sampling and thinking button.");
 }
 // While an answer is written, Send is off ("wait", as always) or parks the message ("queue", "interject": Chat settings)
 const parksWhileBusy = () => settings.whileBusy === "queue" || settings.whileBusy === "interject";
@@ -3926,7 +3981,28 @@ function setBusy(on) {
   $("stop-btn").hidden = !(on || queueWaiting(chat));   // a chat holding only queued posts still has something to stop
   renderSidebar();          // PORT (fork): the list shows which conversations are answering, so it follows
                            //                       turn start and end, not only the poll
-  $("send-btn").disabled = (on && !parksWhileBusy()) || !!panel;
+  const parks = parksWhileBusy();
+  $("send-btn").disabled = (on && !parks) || !!panel;
+  // The button has to SHOW what pressing it will do.  It used to look identical in every mode - same icon,
+  // same label - so "queue" was invisible: the owner asked "why is there no queue button?" twice.  In "wait"
+  // it greys out with no explanation; in "queue"/"interject" it stays live and now carries the mark of what
+  // will happen (a clock for "when this is done", the send arrow otherwise) plus a matching aria-label, which
+  // is also what a screen reader and the harness can assert on.
+  const iconUse = $("send-btn").querySelector("use");
+  if (on && parks) {
+    const interject = settings.whileBusy === "interject";
+    if (iconUse) iconUse.setAttribute("href", `${SPRITE}#${interject ? "i-bolt" : "i-clock"}`);
+    $("send-btn").setAttribute("aria-label", interject
+      ? tr("composer.sendNow", "Interrupt and send now")
+      : tr("composer.sendQueue", "Queue: sends when the answer is done"));
+    $("send-btn").title = $("send-btn").getAttribute("aria-label");
+    $("send-btn").classList.add("st-btn--queue");
+  } else {
+    if (iconUse) iconUse.setAttribute("href", `${SPRITE}#i-send`);
+    $("send-btn").setAttribute("aria-label", tr("composer.send", "Send"));
+    $("send-btn").title = "";
+    $("send-btn").classList.remove("st-btn--queue");
+  }
   $("input").disabled = !!panel;
   $("composer-hint").textContent = panel ? tr("composer.finishOpen", "Save or cancel what is open above to continue")
                                          : on ? busyHint() : tr("composer.newline", "Shift+Enter: new line");

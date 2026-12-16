@@ -100,7 +100,13 @@ main { flex: 1; min-height: 0; display: flex; }
 .att-viewer__note { margin: 0; font: 500 var(--st-fs-sm) var(--st-font); color: var(--st-ink-soft); }
 .tool-image img[data-tool-img] { cursor: zoom-in; }
 .st-msg .st-collapse { width: 100%; }
-.st-collapse__body.thinking { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 420px; overflow-y: auto; }
+.st-collapse__body.thinking { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 420px; overflow-y: auto;
+                             /* scroll chaining, measured in Chrome by serve/browser/scroll_probe.mjs: a wheel over
+                                an inner box that still has room ALSO moves #chat-scroll.  So one notch while
+                                reading a thought scrolled the thought AND threw the conversation elsewhere at the
+                                same time - which the owner experienced as the page fighting them.  contain stops
+                                the hand-off without touching the box's own scrolling. */
+                             overscroll-behavior: contain; }
 /* once a thinking run has settled it goes through the same markdown as the answer, and markdown writes block
    elements - pre-wrap would turn the generator's own newlines into blank lines (2026-12-10; the plain case
    keeps the rule above) */
@@ -145,6 +151,9 @@ main { flex: 1; min-height: 0; display: flex; }
 .st-composer { max-width: min(100%, var(--st-chat-max, 1100px)); margin: 0 auto; }
 .st-composer textarea { max-height: 40vh; }
 .st-btn--send { width: 42px; padding: 0; }
+/* queued send: the button stays live but says so - a clock instead of the arrow, and a ring around it.
+   Without this, "queue" mode is indistinguishable from "send" and the reader cannot tell what Enter does. */
+.st-btn--queue { box-shadow: inset 0 0 0 2px var(--st-accent-text); }
 [dir="rtl"] .st-btn--send .st-icon { transform: scaleX(-1); }   /* #6060: the send arrow points the way the text runs */
 .composer-hint { font-size: var(--st-fs-xs); color: var(--st-ink-muted); margin-right: var(--st-s-2); font-variant-numeric: tabular-nums; }
 .attachments { display: flex; flex-wrap: wrap; gap: var(--st-s-2); padding: 2px 4px 0; }
