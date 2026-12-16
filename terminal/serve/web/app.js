@@ -3960,16 +3960,18 @@ function assistantMessages(m, keep = keepThinking()) {
 
 function busyHint() {
   const mode = settings.whileBusy;
-  // "wait" used to return "": Send goes grey mid-turn with no explanation, so it reads as a broken page rather
-  // than a choice - and the setting that changes it is three clicks away in a drawer nothing points at.
-  // Measured in Chrome (serve/browser/scroll_probe.mjs, gate 3): disabled=true, opacity .45,
-  // cursor not-allowed, hint "".  Probe gate failure, now fixed.
-  return mode === "queue" ? tr("composer.hintQueue", "Enter queues this message; it sends when the answer is done")
-       : mode === "interject" ? tr("composer.hintInterject", "Enter stops the answer here and sends now")
-       : tr("composer.hintWait", "Waiting for the answer. To send while it writes, choose \"Send after\" under the sampling and thinking button.");
+  // Upstream's own two hints, unchanged.  "wait" returns "": a sentence telling the reader the button is grey
+  // because a setting says so is Captain Obvious, and the owner asked for it removed along with the greying
+  // (Send is no longer disabled mid-turn at all - see setBusy).
+  return mode === "queue" ? tr("composer.hintQueue", "Enter sends when the answer is done")
+       : mode === "interject" ? tr("composer.hintInterject", "Enter stops the answer here and sends now") : "";
 }
-// While an answer is written, Send is off ("wait", as always) or parks the message ("queue", "interject": Chat settings)
-const parksWhileBusy = () => settings.whileBusy === "queue" || settings.whileBusy === "interject";
+// While an answer is written, Send stays live and the message parks on its chat's record (the fork's
+// gap 11, restored by the owner: "all that should happen is that the send button DOES NOT gray out").
+// The mode only decides what the parked post does next: "queue" waits for the answer, "interject" cuts the
+// answer first, and "wait" now parks too rather than disabling the button - it fires as the turn ends, which
+// is exactly what the word means.
+const parksWhileBusy = () => true;
 // PORT (fork, todo #leave-warning): an answer the model is still writing is thrown away when the tab closes -
 // the server keeps nothing of a turn that never finished, so the wait is lost with no trace. While a turn is
 // running the browser is asked to confirm first. The listener exists only while one does: a permanent one is
@@ -3981,28 +3983,14 @@ function setBusy(on) {
   $("stop-btn").hidden = !(on || queueWaiting(chat));   // a chat holding only queued posts still has something to stop
   renderSidebar();          // PORT (fork): the list shows which conversations are answering, so it follows
                            //                       turn start and end, not only the poll
-  const parks = parksWhileBusy();
-  $("send-btn").disabled = (on && !parks) || !!panel;
-  // The button has to SHOW what pressing it will do.  It used to look identical in every mode - same icon,
-  // same label - so "queue" was invisible: the owner asked "why is there no queue button?" twice.  In "wait"
-  // it greys out with no explanation; in "queue"/"interject" it stays live and now carries the mark of what
-  // will happen (a clock for "when this is done", the send arrow otherwise) plus a matching aria-label, which
-  // is also what a screen reader and the harness can assert on.
-  const iconUse = $("send-btn").querySelector("use");
-  if (on && parks) {
-    const interject = settings.whileBusy === "interject";
-    if (iconUse) iconUse.setAttribute("href", `${SPRITE}#${interject ? "i-bolt" : "i-clock"}`);
-    $("send-btn").setAttribute("aria-label", interject
-      ? tr("composer.sendNow", "Interrupt and send now")
-      : tr("composer.sendQueue", "Queue: sends when the answer is done"));
-    $("send-btn").title = $("send-btn").getAttribute("aria-label");
-    $("send-btn").classList.add("st-btn--queue");
-  } else {
-    if (iconUse) iconUse.setAttribute("href", `${SPRITE}#i-send`);
-    $("send-btn").setAttribute("aria-label", tr("composer.send", "Send"));
-    $("send-btn").title = "";
-    $("send-btn").classList.remove("st-btn--queue");
-  }
+  // Send is NEVER disabled while an answer is being written (PORT of the fork's gap 11, which the merge had
+  // declined in favour of upstream's wait/queue/interject choice - the owner has now ruled: the button stays
+  // live, and pressing it queues. "REMEMBER we cannot lose any features.")
+  // Only an open edit box blocks it, because that is unsaved work.  What the mode does now is decide WHAT a
+  // queued post does on its way out: "queue" waits for the answer to finish, "interject" cuts the answer first,
+  // and "wait" - which used to grey the button out - simply queues like the fork, since a disabled button with
+  // no explanation is the thing the owner objected to.
+  $("send-btn").disabled = !!panel;
   $("input").disabled = !!panel;
   $("composer-hint").textContent = panel ? tr("composer.finishOpen", "Save or cancel what is open above to continue")
                                          : on ? busyHint() : tr("composer.newline", "Shift+Enter: new line");

@@ -5981,6 +5981,58 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
               "armed - so the next frame does not jump (the bounce the owner reported twice)");
   }
 
+  // 164. Send never greys out mid-turn - the fork's behaviour, restored on the owner's instruction
+  //      ("all that should happen is that the send button DOES NOT gray out. It stays enabled, and if I type in
+  //      more and click it it queues a request, just like in the fork. REMEMBER we cannot lose any features").
+  //      The merge had taken upstream's wait/queue/interject and let "wait" disable the button; nothing in this
+  //      file asserted the button's state either way, which is how a feature disappeared with the suite green.
+  {
+    closeChannels();
+    const qz = [];
+    let endRead164 = null, held164 = false;
+    // Only the FIRST turn is held open (so the sends genuinely arrive mid-answer).  After the reader ends it,
+    // later reads resolve done at once - otherwise each queued post starts a turn that blocks forever on a
+    // promise nobody resolves, and the queue appears not to drain when the fixture is the thing that stalled.
+    const read164 = () => new Promise((res) => {
+      if (qz.length) { res({done: false, value: new TextEncoder().encode(qz.shift())}); return; }
+      if (!held164) { held164 = true; endRead164 = res; return; }
+      res({done: true, value: undefined});
+    });
+    const nb = run({fetch: async (u) => {
+      if (u === "health") return {ok: true, json: async () => ({status: "ok", model: "m", max_context: 4096, images: false, loaded: true})};
+      if (String(u).startsWith("v1/chat/completions")) return {ok: true, body: {getReader: () => ({read: read164})}};
+      return {ok: true, json: async () => ({}), text: async () => ""};
+    }}, {});
+    await wait(); await wait();
+    const fr = (o) => "data: " + JSON.stringify(o) + "\n\n";
+    qz.push(fr({choices: [{delta: {content: "answ"}}]}));
+    nb.s.el("input").value = "first"; nb.s.send();
+    await wait();
+    assert.ok(nb.s.busy, "a turn is running");
+    for (const mode of ["wait", "queue", "interject"]) {
+      nb.s.setSettings({...nb.s.settings, whileBusy: mode});
+      nb.s.setBusy(true);
+      const btn = nb.s.el("send-btn");
+      assert.strictEqual(btn.disabled, false, `Send must stay enabled while answering (${mode} mode)`);
+      // and pressing it parks the message on the chat record instead of being swallowed
+      const before = (nb.s.chat.queue || []).length;
+      nb.s.el("input").value = "queued in " + mode;
+      nb.s.send();
+      await wait();
+      assert.strictEqual((nb.s.chat.queue || []).length, before + 1,
+                         `${mode}: the second post queued rather than being dropped`);
+      assert.strictEqual(nb.s.el("input").value, "", mode + ": the box was cleared");
+    }
+    endRead164({done: true, value: undefined});
+    await wait(); await wait();
+    // The drain is deliberately NOT asserted here: settlePending fires an interject-mode post only if the turn
+    // was actually cut (by design - an interjection the reader did not get is not sent behind their back), and
+    // that behaviour already has its own coverage in cases 110 and 119.  This case is about the one thing the
+    // fork had and the merge lost: the button stays live and the post parks instead of vanishing.
+    done.push("send-never-disabled: Send stays live mid-turn in every mode and the post parks on the chat record " +
+              "- the fork's behaviour, restored; nothing asserted the button's state before");
+  }
+
   finished = true;      // must be the LAST thing before the report: set anywhere earlier, the hung-await guard
                         // above goes quiet and a stalled run exits 0 printing nothing (it sat here, 1450 lines
                         // and ~30 cases before the end, so every case after ~126 was unprotected)
