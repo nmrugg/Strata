@@ -390,7 +390,14 @@ function openChat(id) {
   showChat(c);
 }
 function startChat() {
-  if (busy) { stillWriting(); return; }
+  // No busy guard, and that is deliberate (owner, 2026-12-15: "clicking New Chat in a currently running chat
+  // shows 'Still writing / Stop the answer first'. That's nonsensical - I can create a new chat by clicking on
+  // a different chat and then clicking New Chat").  Both halves of that are true, and the contradiction was in
+  // the code: openChat() allows switching mid-turn on purpose (#switch-while-running, because a turn carries
+  // its own chat and resolves its row every frame), while this guard still refused as if a turn belonged to the
+  // screen.  So switching away then pressing New chat worked, and pressing it directly did not.
+  // A turn in the chat you are leaving is untouched by opening a new one; the answer keeps streaming and lands
+  // in its own conversation (harness case 159).
   if (!guardEdit()) return;
   if (!messages.length && !chat.parent) { $("input").focus(); return; }          // already a fresh chat
   releasePending();

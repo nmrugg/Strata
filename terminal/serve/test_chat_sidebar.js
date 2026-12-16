@@ -4373,8 +4373,6 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
     done.push("dead-store: a chat record the browser refuses to write ends the turn normally and leaves the chat usable");
   }
 
-  finished = true;
-
   // 127. the drawer's two markdown switches, driven rather than pinned as text: the model's messages are
   // formatted by default and mine are not, and turning either one on cannot turn a typed tag into markup.
   {
@@ -5771,6 +5769,63 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
               "without switching off a follow they already asked for");
   }
 
+  // 159. New chat while an answer is writing.  The owner, 2026-12-15: "clicking New chat in a currently running
+  //      chat shows 'Still writing / Stop the answer first'. That's nonsensical - I can create a new chat by
+  //      clicking on a different chat and then clicking New chat."  Both halves are true and the contradiction is
+  //      in the code: openChat() allows switching mid-turn on purpose (#switch-while-running, because a turn
+  //      carries its own chat and resolves its row every frame), while this guard refused as though a turn
+  //      belonged to the screen.  Switch away and press New chat: you get a chat.  Press it directly: a toast.
+  //
+  // The turn has to be provably STILL RUNNING at the click, and the stream has to be left open deliberately:
+  // a non-blocking reader drains the whole stream during the first await, the turn ends, busy goes null and the
+  // case passes with the guard still in place.  That is exactly how the first version of this case was vacuous.
+  {
+    closeChannels();
+    let resolveRead159 = null;
+    let reads159 = 0;
+    // one frame, then the next read blocks forever: the turn cannot end, so busy is certainly set
+    const read159 = () => new Promise((res) => {
+      reads159++;
+      if (reads159 === 1) res({done: false, value: new TextEncoder().encode(
+        "data: " + JSON.stringify({choices: [{delta: {content: "half an "}}]}) + "\n\n")});
+      else resolveRead159 = res;                     // held: only the test ends this stream
+    });
+    const nc = run({fetch: async (u) => {
+      if (u === "health") return {ok: true, json: async () => ({status: "ok", model: "m", max_context: 4096, images: false, loaded: true})};
+      if (String(u).startsWith("v1/chat/completions")) return {ok: true, body: {getReader: () => ({read: read159})}};
+      return {ok: true, json: async () => ({}), text: async () => ""};
+    }}, {});
+    await wait(); await wait();
+    nc.s.el("input").value = "the first question";
+    const turnA = nc.s.send().catch(() => {});       // never awaited: it stays open by design
+    await wait();                                    // frame one lands, the second read is now held by us
+    const chatA = nc.s.chat;
+    assert.ok(resolveRead159, "the stream is still open (the page is waiting on the next read)");
+    assert.strictEqual(chatA.messages.find((m) => m.role === "assistant").text, "half an ",
+                       "chat A is mid-answer");
+    // the reported symptom, with the turn demonstrably running
+    nc.s.startChat();
+    await wait();
+    assert.ok(!/Still writing/.test(warnTitle(nc.s)), "New chat must not refuse mid-answer: " + warnTitle(nc.s));
+    assert.notStrictEqual(nc.s.chat, chatA, "New chat left the answering chat for a blank one");
+    assert.strictEqual(nc.s.chat.messages.length, 0, "the new conversation is empty");
+    assert.ok(nc.s.chats.includes(chatA), "chat A is still in the list");
+    // and A finishes in A, not in the chat now on screen
+    resolveRead159({done: false, value: new TextEncoder().encode(
+      "data: " + JSON.stringify({choices: [{delta: {content: "answer"}}]}) + "\n\n")});
+    await wait();
+    resolveRead159({done: true, value: undefined});
+    await turnA;
+    assert.strictEqual(chatA.messages.find((m) => m.role === "assistant").text, "half an answer",
+                       "A's answer completed on A");
+    assert.strictEqual(nc.s.chat.messages.length, 0, "and the new chat is still empty - nothing painted into it");
+    done.push("new-chat-while-answering: New chat is not blocked by a turn that belongs to a chat - the turn " +
+              "carries its own conversation and finishes in it while you work elsewhere");
+  }
+
+  finished = true;      // must be the LAST thing before the report: set anywhere earlier, the hung-await guard
+                        // above goes quiet and a stalled run exits 0 printing nothing (it sat here, 1450 lines
+                        // and ~30 cases before the end, so every case after ~126 was unprotected)
   console.log(done.map((d) => "ok - " + d).join("\n"));
   // The scoreboard for the port: how many page functions the tests still reach for that the page does not
   // have. It shrinks as features land, and at zero this harness means what it meant before the rewrite.
