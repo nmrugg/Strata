@@ -5764,10 +5764,14 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
     sc.scrollHeight = 6400;
     hf.s.scrollDown(true);
     assert.strictEqual(sc.scrollTop, 4000, "a forced scroll within the hold window is refused: " + sc.scrollTop);
-    // the follow itself stays armed - the hold refuses the move, it does not switch the follow off
-    assert.strictEqual(hf.s.stickToBottom, true, "the follow is still armed; only the forced move is held");
+    // RETARGETED, and it was pinning the bug: this used to assert `stickToBottom === true` - "the hold refuses
+    // the move, it does not switch the follow off".  Leaving the follow armed is precisely what produced the
+    // bounce the owner then reported twice: the veto stopped one call and the next ordinary frame jumped.
+    // Case 162 owns the full sequence.
+    assert.strictEqual(hf.s.stickToBottom, false,
+                       "a forced scroll refused during the hold must not leave the follow armed");
     done.push("user-scroll-hold: the reader's own scroll vetoes a scroll the page forces on its own behalf, " +
-              "without switching off a follow they already asked for");
+              "and does not leave the follow armed behind it");
   }
 
   // 159. New chat while an answer is writing.  The owner, 2026-12-15: "clicking New chat in a currently running
@@ -5914,6 +5918,51 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
               "and not in the first round's - which is what querySelector would have done");
     done.push("thinking-grow-default: a live MARKDOWN thinking block grows inside its own element, so the box " +
               "the reader is scrolling is never detached - the plain-only pattern had made this path dead by default");
+  }
+
+  // 162. the hold has to veto the RE-ARM too, or it vetoes one frame and loses the next.  Owner, 2026-12-15
+  //      (second report): "I still bounce when scrolling. Remember user scrolling should disable auto scrolling
+  //      temporarily."  The first version set stickToBottom = true and THEN returned when the reader had just
+  //      scrolled - leaving the follow armed, so the next frame's ordinary scrollDown() (no force) jumped to
+  //      the bottom anyway.  One blocked call, then the bounce the owner was seeing.
+  {
+    closeChannels();
+    const hl = run({}, {});
+    await wait();
+    const sc = hl.s.el("chat-scroll");
+    sc.scrollHeight = 6000; sc.clientHeight = 800; sc.scrollTop = 5200;
+    hl.s.scrollDown(true);
+    assert.strictEqual(sc.scrollTop, 6000, "with no recent reader input the forced follow goes to the bottom");
+    // the reader takes over
+    sc._l["wheel"]({deltaY: -400});
+    sc.scrollTop = 3000;
+    sc._l["scroll"]();
+    await wait();
+    assert.strictEqual(hl.s.stickToBottom, false, "a wheel up lets go of the follow");
+    // content grows under them; the follow stays off
+    sc.scrollHeight = 7000;
+    hl.s.scrollDown();
+    assert.strictEqual(sc.scrollTop, 3000, "a grown answer does not drag a reader who scrolled up");
+    // and now the case the old ordering got wrong: a FORCED scroll during the hold must not re-arm the follow
+    hl.s.scrollDown(true);
+    assert.strictEqual(sc.scrollTop, 3000, "the forced scroll during the hold is refused: " + sc.scrollTop);
+    assert.strictEqual(hl.s.stickToBottom, false,
+        "and it must NOT re-arm the follow while the reader holds the view - re-arming here is what made the " +
+        "next ordinary frame jump, which is the reported bounce");
+    // the next frame's ordinary follow, still within the hold, stays refused
+    sc.scrollHeight = 7600;
+    hl.s.scrollDown();
+    assert.strictEqual(sc.scrollTop, 3000, "the next frame does not jump either");
+    // coming back to the bottom re-arms legitimately, through the reader's own scroll
+    sc.scrollTop = 7600 - 800;
+    sc._l["scroll"]();
+    await wait();
+    assert.strictEqual(hl.s.stickToBottom, true, "back at the bottom on their own: the follow re-arms");
+    sc.scrollHeight = 8200;
+    hl.s.scrollDown();
+    assert.strictEqual(sc.scrollTop, 8200, "and now the page follows, as asked");
+    done.push("hold-vetoes-rearm: a forced scroll refused during the reader's hold does not leave the follow " +
+              "armed - so the next frame does not jump (the bounce the owner reported twice)");
   }
 
   finished = true;      // must be the LAST thing before the report: set anywhere earlier, the hung-await guard

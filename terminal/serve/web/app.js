@@ -3609,14 +3609,17 @@ function followAfterScroll(distance, wasFollowing, msSinceInput) {
 }
 function scrollDown(force) {
   const s = $("chat-scroll");
-  if (force) stickToBottom = true;
-  // The reader gets the last say, but only over the scrolls the page FORCES.  A follow that stickToBottom
-  // already authorised is a different thing: the reader is at the bottom and the answer is growing under them,
-  // which is what they asked for (case 50 and case 89 both pin that, and blocking it leaves a streaming answer
-  // permanently below the fold).  What has to wait is a scroll the page decides on its own behalf - renderChat
-  // ending in scrollDown(true), the turn's paint, the end-of-turn paint - because those can land one frame
-  // after the reader moved the view and read as the page fighting them.
+  // The reader gets the last say over scrolls the page forces on its own behalf (renderChat ending in
+  // scrollDown(true), a turn's paint, the end-of-turn paint): those can land a frame after the reader moved
+  // the view and read as the page fighting them.  A follow stickToBottom already authorised is different - the
+  // reader is at the bottom and the answer is growing under them, which is what they asked for (cases 50 and
+  // 89 pin that, and blocking it leaves a streaming answer permanently below the fold).
+  //
+  // The re-arm has to be INSIDE the veto, not before it.  Setting stickToBottom = true and then returning
+  // leaves the follow armed, so the very next frame - which calls scrollDown() with no force - jumps to the
+  // bottom anyway.  That is the bounce the owner reported twice: the hold stopped one scroll and nothing else.
   if (force && userScrolling()) return;
+  if (force) stickToBottom = true;
   if (stickToBottom) s.scrollTop = s.scrollHeight;
 }
 (function watchReader() {
