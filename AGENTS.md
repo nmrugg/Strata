@@ -81,6 +81,13 @@ Source setup does not make an unsupported model or backend compatible. Strata's 
   through for weeks. See [CONTRIBUTING.md](.github/CONTRIBUTING.md#run-the-whole-check-before-you-merge) for the Windows and macOS side.
 - Keep the docs' style: plain words, short sentences, written for non-technical users first. Give measured numbers
   with what they were measured on. Make no claim without a measurement.
+- **Do not add interface text that narrates a state the reader can already see.** A disabled button does not need a
+  sentence explaining that it is disabled — fix the control instead of annotating it. Write text only where it carries
+  something the interface cannot show: a failure reason, a cost, a consequence. ([LESSONS.md](LESSONS.md), 2026-12-16.)
+- A behaviour the fork had is not dropped because upstream offers something different unless the owner agrees, and the
+  drop is recorded where the next reader will find it. Tests have to assert the behaviour, not just the surrounding
+  code: several features went missing with the suite green because nothing looked at the one property that mattered
+  (a button's `disabled`, a request's body).
 
 ## Contributing a change or report
 
