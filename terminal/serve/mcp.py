@@ -7,9 +7,16 @@ Streamable HTTP transport, JSON-RPC POSTed, answered as JSON or as an event stre
 the standard library only; no MCP SDK is needed.
 
 The run config can also name `"mcp_aliases"`: pairs of tool names, `"what the model wrote": "what it meant"`.  A
-misspelling is ordinary work for these models - `easyMCP__fs_run_cmd` for `easyCMP__run_cmd`, `run_cmd` for
-`easyCMP__run_cmd` - and an alias is cheaper than watching the model rediscover the right name.  An alias is tried
+misspelling is ordinary work for these models - `easyMCP__fs_run_cmd` for `easyMCP__run_cmd` (there is no such tool
+as `fs_run_cmd`), `run_cmd` for `easyMCP__run_cmd` with the server's name left off - and an alias is cheaper than
+watching the model rediscover the right name.  An alias is tried
 ONLY for a name that routes to nothing (see `McpHub.resolve`), so a real tool is never shadowed by one.
+An alias whose TARGET names no server in the config repairs nothing at all - worth knowing, because the label in
+these configs is a typo: the tool server's own name is `easyMCP` (its package.json says so), every run config on
+this box called it `easyCMP` (54 of them in the old fork tree alone, and the name is in the repo since the
+2026-10-23 docs commit), and the alias table had grown to map the CORRECT spelling back to the wrong one.  Check
+an alias's target against `"mcp_servers"` before believing the alias does anything - serve/test_alias_names.py
+does, and it is what caught this.
 
 `McpHub` owns every configured server: it starts them in the background when the server starts, offers their tools to
 the model as OpenAI function tools named `<server>__<tool>` (two servers may both have a `search`), and routes a call
@@ -616,7 +623,7 @@ class McpHub:
         self._routes: dict[str, tuple[McpServer, str]] = {}
         # todo #mcp-tool-alias: {"what the model wrote": "what it meant"}, as the run config's "mcp_aliases".
         # Both sides are names the MODEL sees ("server__tool"); an alias alone may name one, so a bare
-        # "run_cmd" can point at "easyCMP__run_cmd".  Never consulted for a name that routes (resolve), so a
+        # "run_cmd" can point at "easyMCP__run_cmd".  Never consulted for a name that routes (resolve), so a
         # real tool cannot be shadowed by one.
         self.aliases = {str(a): str(t) for a, t in (aliases or {}).items()}
 

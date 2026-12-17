@@ -12,7 +12,7 @@
 
 - Pick which tools a conversation can use, from a wrench panel next to the composer or a Settings tab; add, change and remove servers without editing a config file.
 - A conversation keeps the tool list it started with, so a reload doesn't change what it sends. Switches apply at once, with Undo, and the cost of changing them is named in tokens before you pay it.
-- Map a misspelled tool name to the right one from Settings — `easyMCP__fs_run_cmd = easyCMP__run_cmd`, or a bare `run_cmd`. An alias is only tried for a name that matches no tool, so it can never hide one, and adding or removing aliases costs a conversation nothing.
+- Map a misspelled tool name to the right one from Settings — `easyMCP__fs_run_cmd = easyMCP__run_cmd`, or a bare `run_cmd`. The target has to be a tool the server actually offers, or the alias hides nothing and fixes nothing. An alias is only tried for a name that matches no tool, so it can never hide one, and adding or removing aliases costs a conversation nothing.
 
 ## Turns, thinking and tool calls
 

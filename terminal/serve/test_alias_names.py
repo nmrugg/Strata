@@ -1,17 +1,26 @@
 """The owner's real alias table, driven through the parser and the MCP hub.
 
-  easyMCP__fs_run_cmd = easyCMP__run_cmd
-  fs_write            = easyCMP__fs_write
-  run_cmd             = easyCMP__run_cmd
+  easyCMP__run_cmd      = easyMCP__run_cmd      # the label the configs used; see the naming note below
+  easyMCP__fs_run_cmd   = easyMCP__run_cmd      # there is no fs_run_cmd in either spelling
+  run_cmd               = easyMCP__run_cmd      # the model leaves the server's name off
+  fs_write              = easyMCP__fs_write
 
 Why a test file and not a probe in /tmp: these tests were written three times in /tmp and lost,
 and the scroll probe taught the value of keeping the instrument in the repo.
 
-Two questions, both measured:
+Three questions, all measured:
   1. does each alias resolve to a real tool, and does the CALL carry the model's name while the
      RESULT names the tool that answered?
   2. does any of it work under the DEFAULT undeclared_tool_calls setting?  (It does not - which is
      the reason a made-up or misspelled name ends the turn with nothing on screen.)
+  3. does every alias in the configs on this box point at a server that config actually declares?
+     This is the one that was missing.  The configs called the tool server `easyCMP` for as long as
+     the name has been in the repo (its own name is `easyMCP`: /programs/easy-mcp/package.json), and
+     the table was written the other way round - it mapped the model's CORRECT `easyMCP__run_cmd` onto
+     the typo, and mapped `run_cmd` onto `easyCMP__run_cmd`, a tool that exists only while the typo is
+     the label.  An alias only ever fires for a name that routes to nothing, so an alias whose TARGET
+     is not offered repairs nothing: it turns a repairable mistake into an unrepairable one.  The
+     config check (ConfiguredAliasTargets) is what makes that state fail a test instead of a chat.
 """
 from __future__ import annotations
 
@@ -21,10 +30,18 @@ import unittest
 from serve.mcp import McpHub
 from serve.test_mcp import AliasLoop, LoopFixture, PLAIN_ANSWER, call_script
 
-# the owner's table, verbatim, against the tool names this hub really offers
-OWNER_ALIASES = {"easyMCP__fs_run_cmd": "easyCMP__run_cmd",
-                 "fs_write": "easyCMP__fs_write",
-                 "run_cmd": "easyCMP__run_cmd"}
+# the owner's table, verbatim, against the tool names this hub really offers.
+# SERVER is the label the run config gives the tool server, and it is what the model sees as the tool
+# prefix (serve/mcp.py: name = f"{server}__{tool}").  It used to be "easyCMP", a typo for the server's
+# own name; "easyCMP__run_cmd" stays in the table as an ALIAS KEY so the conversations already full of
+# that name keep working after the label is corrected.
+SERVER = "easyMCP"
+RETIRED = "easyCMP"
+OWNER_ALIASES = {"easyCMP__run_cmd": "easyMCP__run_cmd",
+                 "easyCMP__fs_run_cmd": "easyMCP__run_cmd",
+                 "easyMCP__fs_run_cmd": "easyMCP__run_cmd",
+                 "fs_write": "easyMCP__fs_write",
+                 "run_cmd": "easyMCP__run_cmd"}
 
 
 class ResolveWithoutATurn(unittest.TestCase):
@@ -40,28 +57,60 @@ class ResolveWithoutATurn(unittest.TestCase):
         return h
 
     def test_the_alias_table_is_self_consistent(self):
-        # the easyMCP / easyCMP spelling differs in every entry, which is intentional: the model writes
-        # easyMCP..., the hub's server is easyCMP.  Asserted so a future edit does not "fix" one side
-        # and quietly break the mapping.
+        # The TARGET of every alias must name the server the config declares, or the alias repairs a
+        # mistake with a bigger one.  This test used to assert the opposite ("the model writes easyMCP...,
+        # the hub's server is easyCMP") because the configs' label was itself a typo for the server's name;
+        # the label is fixed, so the check now points the way it always should have.
         for alias, target in OWNER_ALIASES.items():
-            self.assertTrue(alias.split("__")[0] == "easyMCP" or "__" not in alias,
-                            f"{alias!r}: an alias key the model writes")
-            self.assertTrue(target.startswith("easyCMP__"),
+            self.assertTrue(target.startswith(SERVER + "__"),
                             f"{alias!r} -> {target!r}: the target must name the real server")
+            self.assertNotEqual(alias, target, f"{alias!r}: an alias to itself is dead weight")
+        # and the retired label still has a path, so a conversation written while the typo was live keeps
+        # calling its tools instead of thrashing (todo #mcp-tool-alias, and the LESSONS entry on it)
+        self.assertIn(f"{RETIRED}__run_cmd", OWNER_ALIASES,
+                      "the name old conversations carry must still resolve")
+
+    def test_an_alias_that_names_a_real_tool_is_dead_weight(self):
+        # resolve() tries the name exactly, ALWAYS, so a key that IS an offered tool can never fire.
+        offered = [f"{SERVER}__run_cmd", f"{SERVER}__fs_write"]
+        for alias in OWNER_ALIASES:
+            self.assertNotIn(alias, offered,
+                             f"{alias!r} is an offered tool: it is a tool list entry, not an alias")
 
     def test_every_alias_points_at_a_tool_that_exists(self):
-        offered = ["easyCMP__run_cmd", "easyCMP__fs_write"]
+        offered = [f"{SERVER}__run_cmd", f"{SERVER}__fs_write"]
         for alias, target in OWNER_ALIASES.items():
             self.assertIn(target, offered,
                           f"alias {alias!r} points at {target!r}, which is not an offered tool")
 
+    def test_the_real_configs_every_alias_target_is_a_server_they_declare(self):
+        """The check that would have caught the typo label: read every run config in port/ and insist that
+        each mcp_aliases target names a server that SAME config declares in mcp_servers.  A config whose
+        alias table points at an undeclared server is not forgiving a misspelling, it is inventing one."""
+        import glob
+        import json
+        from pathlib import Path
+        here = Path(__file__).resolve().parents[2]          # the worktree root, which holds port/
+        seen = 0
+        for cfg_path in sorted(glob.glob(str(here / "port" / "*.json"))):
+            cfg = json.loads(Path(cfg_path).read_text(encoding="utf-8"))
+            declared = set((cfg.get("mcp_servers") or {}).keys())
+            for alias, target in (cfg.get("mcp_aliases") or {}).items():
+                seen += 1
+                self.assertIn("__", target, f"{cfg_path}: alias {alias!r} targets the bare {target!r}")
+                self.assertIn(target.split("__", 1)[0], declared,
+                              f"{cfg_path}: alias {alias!r} -> {target!r}, but this config declares "
+                              f"{sorted(declared)}. The target can never resolve.")
+        self.assertGreater(seen, 0, "no aliases found to check - the glob is wrong, not the configs")
+
     def test_the_real_table_resolves_against_the_real_tool_names(self):
-        """All three of the owner's aliases, with their actual targets.  resolve() is pure lookup,
+        """Every entry of the owner's table, with its actual target.  resolve() is pure lookup,
         so this needs no fixture server and tests exactly what is configured."""
-        h = self.hub(["easyCMP__run_cmd", "easyCMP__fs_write"])
-        want = {"easyMCP__fs_run_cmd": ("easyCMP__run_cmd", "run_cmd"),
-                "fs_write": ("easyCMP__fs_write", "fs_write"),
-                "run_cmd": ("easyCMP__run_cmd", "run_cmd")}
+        h = self.hub([f"{SERVER}__run_cmd", f"{SERVER}__fs_write"])
+        want = {"easyMCP__fs_run_cmd": (f"{SERVER}__run_cmd", "run_cmd"),
+                "easyCMP__run_cmd": (f"{SERVER}__run_cmd", "run_cmd"),      # the retired label still works
+                "fs_write": (f"{SERVER}__fs_write", "fs_write"),
+                "run_cmd": (f"{SERVER}__run_cmd", "run_cmd")}
         for alias, (target, own_name) in want.items():
             server, tool, used = h.resolve(alias)
             self.assertIsNotNone(server, f"{alias!r} routed to no server")
@@ -69,7 +118,7 @@ class ResolveWithoutATurn(unittest.TestCase):
             self.assertEqual(used, alias, f"{alias!r} should be reported as the alias that led there")
 
     def test_each_alias_resolves_to_the_real_tool(self):
-        h = self.hub(["easyCMP__run_cmd", "easyCMP__fs_write"])
+        h = self.hub([f"{SERVER}__run_cmd", f"{SERVER}__fs_write"])
         for alias, target in OWNER_ALIASES.items():
             server, tool, used = h.resolve(alias)
             self.assertIsNotNone(server, f"{alias!r} resolved to no server")
@@ -78,15 +127,15 @@ class ResolveWithoutATurn(unittest.TestCase):
             self.assertEqual(used, alias, f"{alias!r} should be reported as the alias that led there")
 
     def test_a_real_tool_name_is_tried_first_and_never_shadowed(self):
-        # an alias maps run_cmd -> easyCMP__run_cmd; a call naming a real tool must still hit that tool
-        h = self.hub(["easyCMP__run_cmd", "easyCMP__fs_write"])
-        server, tool, used = h.resolve("easyCMP__run_cmd")
+        # an alias maps run_cmd -> easyMCP__run_cmd; a call naming a real tool must still hit that tool
+        h = self.hub([f"{SERVER}__run_cmd", f"{SERVER}__fs_write"])
+        server, tool, used = h.resolve(f"{SERVER}__run_cmd")
         self.assertEqual(used, "", "a declared name is answered directly, not through an alias")
         self.assertEqual(tool, "run_cmd")
 
     def test_an_unaliased_unknown_name_routes_to_nothing(self):
-        h = self.hub(["easyCMP__run_cmd"])
-        server, tool, used = h.resolve("easyCMP__nothing_at_all")
+        h = self.hub([f"{SERVER}__run_cmd"])
+        server, tool, used = h.resolve(f"{SERVER}__nothing_at_all")
         self.assertIsNone(server)
         self.assertEqual(used, "", "no alias could help")
 
@@ -96,8 +145,8 @@ class EachAliasInALiveTurn(AliasLoop):
     actual aliases (that is what the model writes); the targets point at the fixture hub's real
     tools, since that is the only hub this fixture can actually call."""
     undeclared = "call"
-    FIXTURE_TARGETS = {"easyMCP__fs_run_cmd": "fake__echo", "fs_write": "fake__echo",
-                       "run_cmd": "fake__echo"}
+    FIXTURE_TARGETS = {"easyMCP__fs_run_cmd": "fake__echo", "easyCMP__run_cmd": "fake__echo",
+                       "fs_write": "fake__echo", "run_cmd": "fake__echo"}
 
     def _run_one(self, wrong_name):
         self.hub.aliases = dict(self.FIXTURE_TARGETS)
@@ -129,6 +178,13 @@ class EachAliasInALiveTurn(AliasLoop):
 
     def test_easyMCP__fs_run_cmd_is_recovered(self):
         self._assert_recovered("easyMCP__fs_run_cmd")
+
+    def test_the_retired_label_is_recovered(self):
+        # every conversation written before the label was fixed names its tools easyCMP__run_cmd.  The
+        # model repeats what its own history shows, so the old name has to keep answering, not just the
+        # new one - and the hub answers under the name the model wrote, so the block on screen still
+        # matches the record.
+        self._assert_recovered("easyCMP__run_cmd")
 
     def test_fs_write_is_recovered(self):
         self._assert_recovered("fs_write")

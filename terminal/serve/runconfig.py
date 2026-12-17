@@ -178,8 +178,10 @@ def mcp_entries(cfg: dict) -> dict:
 def mcp_aliases(cfg: dict) -> dict:
     """What the config says about the tool-name aliases (todo #mcp-tool-alias), as written: {"the name the model
     writes": "the tool it means"}.  {} when the config names none.  Read whole rather than per-server because
-    an alias is not part of a server entry: "run_cmd" -> "easyCMP__run_cmd" says nothing about which server
-    `easyCMP` is, and one pair can point across two of them."""
+    an alias is not part of a server entry: "run_cmd" -> "easyMCP__run_cmd" says nothing about which server
+    `easyMCP` is, and one pair can point across two of them.  Which is why serve/test_alias_names.py checks
+    every target's prefix against the config's own "mcp_servers" keys: an alias aimed at a server the config
+    does not declare repairs nothing."""
     block = cfg.get("mcp_aliases")
     if not isinstance(block, dict):
         return {}
