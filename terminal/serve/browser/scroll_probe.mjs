@@ -390,6 +390,119 @@ srv.listen(PORT, "127.0.0.1", async () => {
     }
   }
 
+  // ============================ 4: a click that opens or closes a block ============================
+  // The owner, 2026-12-16: "when I click on a bubble to open or close it the page scrolls to a seemingly random
+  // location. It should not do that. I don't think there is any need to scroll at all."  The node harness cannot
+  // see this: its stub lays nothing out, so a <details> that opens changes no height and fires no real scroll.
+  // What is measured here is the only thing a reader feels: did the page or the box move, and which rule said so.
+  console.log("\n=== 4: clicking a block open/closed — nothing may move ===");
+  // stop whatever earlier sections left running: a stream the stub is still holding open keeps `busy` true,
+  // and every later send then queues behind it instead of answering - which is how this section once measured
+  // one block on a chat it thought had three.
+  await page.evaluate(() => document.getElementById("stop-btn").click());
+  await page.waitForTimeout(600);
+  const cleared = await page.evaluate(() => ({busy: !!busy, turns: turns.length}));
+  need("the page is idle before the click measurements", cleared.busy === false && cleared.turns === 0, JSON.stringify(cleared));
+  // Several COMPLETED turns, each with a long thought and a long answer, so the document is thousands of pixels
+  // tall.  That matters: on a short chat closing a block leaves nothing to scroll at all, and the browser's clamp
+  // (not the page) moves the view - which is not the bug and must not be measured as if it were.
+  for (let n = 0; n < 3; n++) {
+    const fullTurn = [
+      ...Array.from({ length: 6 }, (_, i) => frame({choices: [{delta: {reasoning_content: `thought ${i}: ` + think(8) + "\n"}}]})),
+      ...Array.from({ length: 4 }, () => frame({choices: [{delta: {content: say(8) + " "}}]})),
+    ];
+    await drive({script: fullTurn, holdOpen: false, gapMs: 20});
+    await page.evaluate(() => { document.getElementById("input").value = "probe click"; send(); });
+    await page.waitForTimeout(900);
+  }
+  const turnDone = await page.evaluate(() => ({busy: !!busy, msgs: messages.length,
+    think: document.querySelectorAll(".st-msg .st-collapse.think").length,
+    tool: document.querySelectorAll(".st-msg .st-collapse.tool-call").length}));
+  console.log("  the finished turns:", JSON.stringify(turnDone));
+  need("turns finished (nothing busy)", turnDone.busy === false, JSON.stringify(turnDone));
+  need("there are thinking blocks to click", turnDone.think > 0, JSON.stringify(turnDone));
+
+  const clickCase = async (label, sel, which) => {
+    // where the reader is: mid-page, not at the bottom, so a jump would be obvious
+    // put the block in the viewport FIRST.  locator().click() scrolls into view by itself, and on a long chat
+    // that auto-scroll is a 1,250 px move of the page's own - the first version of this measurement read it as
+    // the bug and reported a jump that no reader ever saw.
+    await page.locator(sel).nth(which).locator("summary").first().scrollIntoViewIfNeeded();
+    await page.waitForTimeout(150);
+    const before = await page.evaluate(({s, n}) => {
+      const sc = document.getElementById("chat-scroll");
+      const det = document.querySelectorAll(s)[n], sum = det && det.querySelector("summary");
+      const body = det && det.querySelector(".st-collapse__body, .tool-call__pre");
+      return {page: sc.scrollTop, range: sc.scrollHeight - sc.clientHeight, stick: stickToBottom,
+              open: !!(det && det.open), boxTop: body ? body.scrollTop : null,
+              boxMax: body ? body.scrollHeight - body.clientHeight : null, has: !!sum};
+    }, {s: sel, n: which});
+    if (!need(`${label}: there is a summary to click`, before.has, JSON.stringify(before))) return;
+    need(`${label}: the page is tall enough that a jump would be visible`, before.range > 800, JSON.stringify(before));
+    const mark = traces.length;
+    await page.locator(sel).nth(which).locator("summary").first().click();
+    await page.waitForTimeout(150);
+    const after = await page.evaluate(({s, n}) => {
+      const sc = document.getElementById("chat-scroll");
+      const det = document.querySelectorAll(s)[n], body = det && det.querySelector(".st-collapse__body, .tool-call__pre");
+      return {page: sc.scrollTop, stick: stickToBottom, open: !!(det && det.open),
+              boxTop: body ? body.scrollTop : null, range: sc.scrollHeight - sc.clientHeight};
+    }, {s: sel, n: which});
+    const moved = after.page - before.page;
+    console.log(`  ${label}: page ${before.page} -> ${after.page} (${moved >= 0 ? "+" : ""}${moved} px), ` +
+                `document ${before.range} -> ${after.range} px of scroll, open ${before.open} -> ${after.open}, ` +
+                `stick ${before.stick} -> ${after.stick}, box ${before.boxTop} -> ${after.boxTop} (box max ${before.boxMax})`);
+    const fresh = traces.slice(mark);
+    console.log(`  scroll trace since the click (${fresh.length} lines):`);
+    fresh.slice(0, 8).forEach((t) => console.log("    " + t));
+    // the reader still had room to be where they were: over half the document is left above and below them, so a
+    // clamp cannot explain the movement
+    need(`${label}: the page moved by at most a few px`, Math.abs(moved) <= 4, `${moved} px`);
+    need(`${label}: the block's own box did not move`, before.boxTop === after.boxTop,
+         `${before.boxTop} -> ${after.boxTop}`);
+  };
+  // the SECOND block, so there is real content above it as well as below: a header hold has something to hold
+  await clickCase("finished thought, block 2 of 3", "#chat .st-collapse.think", 1);
+  await clickCase("same block closed again", "#chat .st-collapse.think", 1);
+
+  // the case the owner is actually in: the model is still writing, they open its thought to read the beginning
+  // of it, and the follow rule has been dragging that box to its END every frame (measured before the fix:
+  // box 0 -> 172, "(at its own end: follow)", because a box that was closed a moment ago has scrollHeight 0 and
+  // the geometry test answers "yes, you were already at the end").
+  const liveFrames = Array.from({ length: 30 }, (_, i) =>
+    frame({choices: [{delta: {reasoning_content: `live thought ${i}: ` + think(4) + "\n"}}]}));
+  st = await startTurn(liveFrames, 60);
+  await page.waitForTimeout(500);
+  const liveN = await page.evaluate(() => document.querySelectorAll("#chat .st-collapse.think").length - 1);
+  if (need("a turn is running for the live click", st.busy === true, JSON.stringify(st))) {
+    const lsel = "#chat .st-collapse.think";
+    await page.locator(lsel).nth(liveN).locator("summary").first().scrollIntoViewIfNeeded();
+    await page.waitForTimeout(120);
+    const l0 = await page.evaluate(({s, n}) => {
+      const sc = document.getElementById("chat-scroll");
+      const det = document.querySelectorAll(s)[n], b = det && det.querySelector(".st-collapse__body.thinking");
+      return {page: sc.scrollTop, open: !!(det && det.open), boxTop: b ? b.scrollTop : null,
+              boxMax: b ? b.scrollHeight - b.clientHeight : null, touched: b ? !!b._readerTouched : null};
+    }, {s: lsel, n: liveN});
+    const lmark = traces.length;
+    await page.locator(lsel).nth(liveN).locator("summary").first().click();
+    await page.waitForTimeout(400);                                // several frames of the live turn land
+    const l1 = await page.evaluate(({s, n}) => {
+      const sc = document.getElementById("chat-scroll");
+      const det = document.querySelectorAll(s)[n], b = det && det.querySelector(".st-collapse__body.thinking");
+      return {page: sc.scrollTop, open: !!(det && det.open), boxTop: b ? b.scrollTop : null,
+              boxMax: b ? b.scrollHeight - b.clientHeight : null};
+    }, {s: lsel, n: liveN});
+    console.log(`  LIVE click: page ${l0.page} -> ${l1.page} (${l1.page - l0.page >= 0 ? "+" : ""}${l1.page - l0.page} px), ` +
+                `open ${l0.open} -> ${l1.open}, box ${l0.boxTop} -> ${l1.boxTop} (box max now ${l1.boxMax})`);
+    traces.slice(lmark).slice(0, 6).forEach((t) => console.log("    " + t));
+    need("a click on a LIVE block does not drag its own box to its end", l0.boxTop === l1.boxTop,
+         `box ${l0.boxTop} -> ${l1.boxTop}`);
+    need("a click on a live block does not move the page", Math.abs(l1.page - l0.page) <= 4, `${l1.page - l0.page} px`);
+    await page.evaluate(() => document.getElementById("stop-btn").click());
+    await page.waitForTimeout(300);
+  }
+
   console.log("\n404s served:", missing.size ? [...missing] : "none");
   console.log("page errors:", errs.length ? errs.slice(0, 8) : "none");
   console.log(`\nGATE FAILURES: ${failures}`);

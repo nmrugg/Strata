@@ -148,9 +148,12 @@ class SpriteInlined(Server):
         # extra rows.  The conversation-width setting (a label, one sentence, one number input - 394 bytes) took
         # it to 55,884 -> 56,278 on 2026-12-15; the ceiling had only 116 bytes of headroom left, which is why it
         # is raised here rather than the markup squeezed under it.  No new symbol joined the 38 already inlined.
+        # The drawer's round-thinking switch (#drawer-mcpthink - a label, a three-way segment, two sentences, and
+        # the row that hides when the server has no tools) took it to 57,508 on 2026-12-16: a control the owner
+        # asked back, and the one knob that decides whether a long tool turn fits the context window at all.
         # The assertions above this one - no "c2pa:manifest", no "<metadata", exactly 38 symbols -
         # are what actually detect the blob; this number only catches a jump of the manifest's order of magnitude.
-        self.assertLess(len(html.encode()), 57000, "the page stayed a sane size")
+        self.assertLess(len(html.encode()), 58000, "the page stayed a sane size")
 
     def test_the_symbols_come_before_the_first_use(self):
         code, _, body = get(self.conn, "/")

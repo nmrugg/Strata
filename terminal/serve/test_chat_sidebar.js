@@ -80,7 +80,16 @@ function makeEl() {
       for (const c of (n._parentMade || [])) if (!(c in n._parent._made)) n._parent._made[c] = n;
       return n;
     },
-    querySelectorAll(sel) { return this.children.filter((c) => c.className.includes(sel.slice(1))); },
+    querySelectorAll(sel) {
+      // the page asks with a comma list (SCROLL_BOXES = ".st-code pre, .tool-call__pre,
+      // .st-collapse__body.thinking"), and a compound class means BOTH classes on one element.  Matching the
+      // whole string answered nothing for every list, so holdClickBoxes and the capture pass were invisible to
+      // a test while working in the browser - the same trap closest() already documents above.
+      const alts = String(sel).split(",").map((s) => s.trim()).filter(Boolean);
+      const hit = (c, alt) => alt.replace(/^\./, "").split(/\s+/).pop().split(".")
+        .every((p) => p && c.className.includes(p));
+      return this.children.filter((c) => alts.some((a) => hit(c, a)));
+    },
     // the page reads a node it built with innerHTML; the stub hands back a place to write into.  The LAST token
     // is what the page's selectors target (".st-collapse think" asks for the think element, not the collapse),
     // and the same selector asked for twice must give the same node or identity cannot be tested at all
@@ -5726,10 +5735,11 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
     assert.strictEqual(beforeKeys[0], nowKeys[2], "the thinking box's key survives the shift");
     assert.strictEqual(beforeKeys[1], nowKeys[3], "and the code box's does");
     // compared as JSON: the page runs in a vm context, so deepStrictEqual fails on prototype identity even
-    // when every value matches (a trap this file already documents)
-    assert.strictEqual(JSON.stringify(before.get(nowKeys[2])), JSON.stringify({top: 300, left: 40, follow: false, touched: false}),
+    // when every value matches (a trap this file already documents).  `held` joined the snapshot for case 168:
+    // a box the reader opened or closed by CLICK is theirs, and that has to survive the rebuild like `touched`.
+    assert.strictEqual(JSON.stringify(before.get(nowKeys[2])), JSON.stringify({top: 300, left: 40, follow: false, touched: false, held: false}),
                        "the thinking box's offset is restored to the thinking box, not to a tool box");
-    assert.strictEqual(JSON.stringify(before.get(nowKeys[3])), JSON.stringify({top: 600, left: 70, follow: false, touched: false}),
+    assert.strictEqual(JSON.stringify(before.get(nowKeys[3])), JSON.stringify({top: 600, left: 70, follow: false, touched: false, held: false}),
                        "and the code box's to the code box");
     assert.ok(!before.has(nowKeys[0]) && !before.has(nowKeys[1]),
               "the two brand-new tool boxes have no entry, so they keep their own position");
@@ -6135,6 +6145,138 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
     assert.strictEqual(dbox.scrollTop, 1600, "and the box follows its own text again");
     done.push("box-drag-and-rearm: a scrollbar drag inside a thinking body is detected from the offset alone " +
               "(no wheel fires), and the follow re-arms when the reader returns to the end");
+  }
+
+  // 167. the drawer's round-thinking switch (todo #drawer-mcpthink).  The merge dropped it in favour of the
+  //      run-config key alone ("the owner sets it in the config"); on 2026-12-16 that key cost a real
+  //      conversation its whole context window - 485,781 tokens in the engine, 1,054,201 once every round's
+  //      thinking went back into the rebuilt prompt - and there was nothing on the page to turn it down.
+  //      Three choices, and the default sends NOTHING, so the server's config still decides for a page that
+  //      never opens the drawer.  What has to hold is that one answer reaches both rebuilds: strata_mcp_thinking
+  //      to serve/server.py's run_with_mcp, and keepThinking() to assistantMessages() here.  If they disagree by
+  //      one token the engine's checkpoint stops matching and the chat re-reads from the first tool round.
+  {
+    const ktFetch = (keep) => ({fetch: async (url) => {
+      if (String(url).split("?")[0] === "mcp")
+        return {ok: true, json: async () => ({servers: [{name: "a", transport: "stdio", status: "ready", error: null,
+            info: {}, tools: [{name: "a__run_cmd", tool: "run_cmd", enabled: true, description: ""}]}],
+            tools: 1, keep_round_thinking: keep})};
+      if (String(url).includes("chat/completions"))
+        return {ok: true, body: {getReader: () => ({read: async () => ({done: true})})}};
+      return {ok: true, json: async () => ({}), text: async () => ""};
+    }});
+    const ktMsg = () => ({role: "assistant", text: "beforeafter", time: Date.now(),
+                          reasoning: "the thought that led to the call\n\nthe thought before the answer",
+                          tools: [{id: "c1", name: "x", state: "done", at: 6, rat: 30, result: "r", round: 0}]});
+    const ktBody = (s) => JSON.parse(s.posts.filter((p) => String(p.path).includes("chat/completions")).pop().body);
+    const ktSend = async (s) => {
+      s.s.messages.push({role: "user", text: "go on", images: [], files: [], time: Date.now()});
+      s.s.el("input").value = "go on";
+      s.s.send();
+      await wait();
+      return ktBody(s);
+    };
+
+    // the server keeps it and the page says nothing: thinking goes back, and no field is sent at all
+    const sv = run(ktFetch(true), {});
+    await wait();
+    assert.strictEqual(sv.s.mcpInfo.keep_round_thinking, true, "the page read the server's own answer");
+    const sm = ktMsg();
+    assert.ok(JSON.stringify(sv.s.assistantMessages(sm)).includes("reasoning_content"),
+              "as the server, and the server keeps: the replay carries each round's thinking");
+    const bServer = await ktSend(sv);
+    assert.strictEqual(bServer.strata_mcp, true, "the turn is an MCP turn");
+    assert.strictEqual("strata_mcp_thinking" in bServer, false, "As the server sends NO field: the run config stands");
+
+    // Drop: the same conversation goes back WITHOUT the thinking, and the server is told so
+    sv.s.setSettings({...sv.s.settings, mcpthink: "drop"});
+    assert.ok(!JSON.stringify(sv.s.assistantMessages(sm)).includes("reasoning_content"),
+              "dropped: no reasoning_content in the replay - this is what keeps a long tool turn inside the window");
+    const bDrop = await ktSend(sv);
+    assert.strictEqual(bDrop.strata_mcp_thinking, false, "and the server is told to drop it too, so both rebuilds agree");
+
+    // Keep against a server that drops: the switch overrides in the other direction as well, which is the
+    // control that proves the switch bites rather than merely mirroring the config
+    const kp = run(ktFetch(false), {});
+    await wait();
+    const km = ktMsg();
+    assert.ok(!JSON.stringify(kp.s.assistantMessages(km)).includes("reasoning_content"), "server drops, page says nothing: no thinking");
+    kp.s.setSettings({...kp.s.settings, mcpthink: "keep"});
+    assert.ok(JSON.stringify(kp.s.assistantMessages(km)).includes("reasoning_content"),
+              "keep overrides a server that drops - prefix reuse is what that buys");
+    const bKeep = await ktSend(kp);
+    assert.strictEqual(bKeep.strata_mcp_thinking, true, "and the same answer reaches run_with_mcp");
+
+    // the drawer itself: three options, the default is the first, and Apply is what writes it
+    const dw = run(ktFetch(true), {});
+    await wait();
+    const seg = dw.s.el("s-mcpthink");
+    seg.children = ["", "drop", "keep"].map((v) => { const e = makeEl(); e.dataset.v = v; e._parent = seg; return e; });
+    dw.s.loadDrawer(dw.s.settings);
+    assert.deepStrictEqual(seg.children.map((b) => b.attrs["aria-checked"]), ["true", "false", "false"],
+                           "a fresh browser opens the drawer on As the server, not on either override");
+    assert.strictEqual(dw.s.drawerDirty(), false, "and nothing has changed yet");
+    for (const b of seg.children) b.setAttribute("aria-checked", String(b.dataset.v === "drop"));
+    assert.strictEqual(dw.s.drawerDirty(), true, "moving it is an unapplied change, so the discard warning fires");
+    assert.strictEqual(dw.s.drawerSettings().mcpthink, "drop", "drawerSettings reads the control");
+    await dw.s.el("s-apply").onclick();
+    assert.strictEqual(JSON.parse(dw.stored["strata.sampling"]).mcpthink, "drop", "Apply writes the word");
+    assert.strictEqual(dw.s.el("mcp-think-row").hidden, false, "the row shows when the server has tools");
+    done.push("mcpthink-switch: the drawer decides whether a tool round's thinking goes back, all three ways bite " +
+              "(as the server sends no field at all), and the page's own replay changes with it - the knob that " +
+              "stands between a long agent turn and a 400 from the context window");
+  }
+
+  // 168. a click that opens or closes a block moves NOTHING of the page's own doing.  The owner, 2026-12-16:
+  //      "when I click on a bubble to open or close it the page scrolls to a seemingly random location. It
+  //      should not do that. I don't think there is any need to scroll at all."  Measured in Chrome by
+  //      serve/browser/scroll_probe.mjs, which is where the second half of it (the document collapsing under
+  //      the reader and the browser clamping the container) is visible at all - the stub lays nothing out.
+  //      What the stub CAN see is the first half: updateAssistant's restore pass dragging the block's own
+  //      scroll box to its END on the frame the reader clicked, because the follow rule asks the geometry
+  //      "were you at your end?", and a box that was closed a moment ago measures scrollHeight 0 and always
+  //      answers yes.  The same doctrine the fold rule settled: the click is authoritative, the geometry is not.
+  {
+    const op = run({}, {});
+    await wait();
+    const om = {role: "assistant", text: "", reasoning: "a thought worth opening", time: Date.now()};
+    op.s.messages.push({role: "user", text: "the question", images: [], files: [], time: Date.now()});
+    op.s.messages.push(om);
+    const orow = op.s.msgEl(om, 1);
+    op.s.el("chat").appendChild(orow);
+    op.s.runTurnFor(om);                                  // streaming: the follow rule is armed
+    const obub = orow.querySelector(".st-bubble");
+    obub._parent = orow;
+    const odet = makeEl(); odet.tagName = "DETAILS"; odet.className = "st-collapse think";
+    odet.dataset.think = "0"; odet.open = true;
+    const osum = makeEl(); osum.tagName = "SUMMARY"; odet.appendChild(osum);
+    const obody = makeEl(); obody.className = "st-collapse__body thinking";
+    obody.clientHeight = 420; obody.scrollHeight = 1400; obody.scrollTop = 700;   // the reader is part-way down
+    odet.appendChild(obody);
+    obub.appendChild(odet);
+    obub.querySelectorAll = (sel) => (String(sel).includes("st-collapse__body.thinking") ? [obody] : []);
+    // a frame first, so the box is in the snapshot the way a live block always is
+    om.reasoning += " and more";
+    op.s.updateAssistant(orow, om, true);
+    assert.strictEqual(obody.scrollTop, 1400, "control: an untouched streaming box follows its own text");
+    obody.scrollTop = 700;
+    op.s.el("chat")._l["click"]({target: osum, preventDefault() {}});
+    assert.strictEqual(om._thinkOpen[0], false, "the click closed the block");
+    assert.strictEqual(obody.scrollTop, 700, "and the box stayed where the reader had it - the click moved nothing");
+    op.s.el("chat")._l["click"]({target: osum, preventDefault() {}});
+    assert.strictEqual(om._thinkOpen[0], true, "the next click opened it again");
+    assert.strictEqual(obody.scrollTop, 700, "and still nothing moved");
+    // ownership has to be re-armable, or this becomes the old "I cannot scroll a thinking box" wearing a new hat:
+    // a scroll INSIDE the box is the reader taking it over, and at its end the follow comes back
+    obody.scrollTop = 1400;
+    op.s.el("chat")._l["scroll"]({target: obody});
+    assert.strictEqual(obody._clickHeld, undefined, "their own scroll inside the box releases the click hold");
+    assert.strictEqual(obody._readerTouched, false, "and at the end of the box the box is the page's again");
+    om.reasoning += " and yet more";
+    op.s.updateAssistant(orow, om, true);
+    assert.strictEqual(obody.scrollTop, obody.scrollHeight, "so the live thought follows its text again");
+    done.push("click-no-scroll: opening or closing a block moves nothing - the box the reader clicked keeps the " +
+              "offset they left it at, and their own scroll inside it hands the box back to the page");
   }
 
   finished = true;      // must be the LAST thing before the report: set anywhere earlier, the hung-await guard

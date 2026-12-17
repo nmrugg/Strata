@@ -405,6 +405,17 @@
     <div class="toggle-row" id="mcp-row" hidden><span><span data-i18n="drawer.mcp">Use tools from MCP servers</span><br><span class="muted small"
       id="mcp-row-sub">the model may call them while it answers</span></span>
       <button class="st-toggle" id="s-mcp" role="switch" aria-checked="true" aria-label="Use tools from MCP servers" data-i18n-label="drawer.mcp"></button></div>
+    <!-- PORT (fork, todo #drawer-mcpthink): the round-thinking switch, back on the page - it is what decides how
+      big a tool turn gets.  "As the server" sends nothing, so the run config still decides by default. -->
+    <div class="st-field" id="mcp-think-row" hidden>
+      <label class="st-label" for="s-mcpthink"><span data-i18n="drawer.mcpThinking">Keep a tool round's thinking</span></label>
+      <div class="seg seg--3" id="s-mcpthink" role="radiogroup" aria-label="Keep a tool round's thinking" data-i18n-label="drawer.mcpThinking">
+        <button type="button" role="radio" data-v="" data-i18n="drawer.mcpThinkServer">As the server</button><button type="button" role="radio" data-v="drop" data-i18n="drawer.mcpThinkDrop">Drop</button>
+        <button type="button" role="radio" data-v="keep" data-i18n="drawer.mcpThinkKeep">Keep</button>
+      </div>
+      <span class="muted small" data-i18n="drawer.mcpThinkingNote">kept: the model reads its own reasoning from each round again, so it stops re-reading the conversation; on a long tool turn that thinking fills the window. dropped: the window stays small and each round reads it all again</span>
+      <span class="muted small" id="o-mcpthink"></span>
+    </div>
     <div class="toggle-row" id="esp-row" hidden><span>Experimental speed projection<br><span class="muted small">the
       engine's control vector; off = the stock model. Switching reads the chat again once</span></span>
       <button class="st-toggle" id="s-esp" role="switch" aria-checked="true" aria-label="Experimental speed projection"></button></div>

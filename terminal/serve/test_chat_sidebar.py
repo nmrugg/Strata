@@ -946,6 +946,43 @@ console.log(JSON.stringify(bad));
         # display only: m.rts holds numbers, never text, so the replay cannot change - the byte-for-byte
         # tripwire is case 33/45 of serve/test_chat_sidebar.js, which compares the replayed turns to a literal
 
+    def test_the_round_thinking_switch_is_a_drawer_control(self):
+        """todo #drawer-mcpthink: whether a tool round's THINKING goes back into the prompt is the one decision
+        that decides how big an agent turn gets.  The merge took the page's switch out and left only the run
+        config's mcp_keep_round_thinking; on 2026-12-16 that key cost a live conversation its whole context
+        window (485,781 tokens in the engine, 1,054,201 once every round's thinking was replayed), and there was
+        nothing on the page to turn it down.  The owner asked for the switch back.
+
+        Three words, not a switch: "As the server" sends no field at all, so the config keeps deciding for
+        anyone who never opens the drawer.  The behaviour side - the field in the request, and the page's own
+        replay changing with it - is driven in test_chat_sidebar.js case 167; this pins the wiring the stub
+        cannot drive (the markup, the locale strings, the migration of the fork's old boolean)."""
+        for el in ("mcp-think-row", "s-mcpthink", "o-mcpthink"):
+            self.assertIn(f'id="{el}"', self.html)
+        for v in ('data-v=""', 'data-v="drop"', 'data-v="keep"'):
+            self.assertIn(v, self.html)                               # three choices, one of them "ask"
+        self.assertIn('mcp-think-row" hidden', self.html)             # no tools on this server: no tool switch
+        self.assertIn('for (const b of $("s-mcpthink").children) b.onclick', self.js)   # in the wiring list
+        self.assertIn('mcpthink: segValue("s-mcpthink") || ""', self.body("drawerSettings"))
+        self.assertIn('for (const b of $("s-mcpthink").children) b.setAttribute("aria-checked"', self.body("loadDrawer"))
+        self.assertIn('$("mcp-think-row").hidden = !list.length;', self.body("renderMcp"))
+        # the request and the page's rebuild read the SAME answer, or run_with_mcp and assistantMessages
+        # tokenize the round differently and the engine's checkpoint stops matching
+        self.assertIn('if (settings.mcpthink) body.strata_mcp_thinking = settings.mcpthink === "keep";', self.js)
+        self.assertIn('const keepThinking = () => settings.mcpthink === "keep" ? true', self.js)
+        self.assertIn('settings.mcpthink === "drop" ? false', self.js)
+        self.assertIn(': mcpInfo.keep_round_thinking === true;', self.js)
+        # the fork's frontend stored a BOOLEAN under this name, so real browsers still have mcpthink: false.
+        # Nobody chose it - it was that frontend's default - so it migrates to "ask the server" rather than
+        # silently deciding (and silently undoing the prefix-reuse fix).
+        self.assertIn('const migrateThinkReplay = (s) => ({...s, mcpthink: s.mcpthink === "keep"', self.js)
+        self.assertIn("settings = migrateThinkReplay(settings);", self.js)
+        # every label the new rows carry is in en.json, not only in the inline fallback
+        loc = json.loads((Path(__file__).parent / "web" / "locales" / "en.json").read_text(encoding="utf-8"))
+        for key in ("drawer.mcpThinking", "drawer.mcpThinkingNote", "drawer.mcpThinkServer",
+                    "drawer.mcpThinkDrop", "drawer.mcpThinkKeep", "drawer.mcpThinkAtServer"):
+            self.assertIn(key, loc)
+
     def test_the_single_chat_mode_and_its_migration(self):
         """DROPPED FEATURE, KEPT MODE (owner's decision): the fork removed single-chat mode entirely
         (todo #drop-single-chat). Upstream keeps it behind the drawer's chatList switch, default off, and the

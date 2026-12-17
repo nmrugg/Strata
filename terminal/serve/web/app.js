@@ -1913,6 +1913,7 @@ function renderMcp() {
   const list = mcpServers();
   $("mcp-card").hidden = !list.length;
   $("mcp-row").hidden = !list.length;
+  $("mcp-think-row").hidden = !list.length;      // the switch is about tool rounds: no tools, no switch
   const ready = list.filter((s) => s.status === "ready" || s.status === "stopped");
   $("mcp-sum").textContent = list.length ? `${fmt(mcpInfo.tools)} tools · ${ready.length} of ${list.length} servers connected` : "";
   $("mcp-row-sub").textContent = mcpInfo.tools ? `${fmt(mcpInfo.tools)} tools from ${ready.map((s) => s.name).join(", ")}; the model calls them when it decides to`
@@ -2347,6 +2348,9 @@ const DEFAULTS = {thinking: "high", temperature: 1.0, top_p: 0.95, top_k: 20, ma
                   // attached file as a fenced block either way - but the chip carries "use as text", so a
                   // reader who wants it in the box can still have it.
                   pasteAttach: 2000,
+                  // "" = send nothing and let the run config's mcp_keep_round_thinking decide; "keep"/"drop"
+                  // override it for this browser (todo #2100, and the drawer switch that goes with it).
+                  mcpthink: "",
                   // how wide the conversation and the composer may get, in pixels; 0 fills the window
                   chatMax: 1100};
 // PORT (fork, #drawer-one-fold-switch): one control for a question the page used to answer with four
@@ -2368,7 +2372,12 @@ function samplingUntouched(s) {
   const t = +s.temperature;
   return (t === DEFAULTS.temperature || t === OLD_DEFAULT_TEMPERATURE) && +s.top_p === DEFAULTS.top_p && +s.top_k === DEFAULTS.top_k;
 }
+// The fork's frontend kept this as a BOOLEAN (its DEFAULTS said mcpthink: false), so nearly every browser that
+// ever used the old page has one in stored settings.  A value nobody chose is not a choice: an old true/false
+// maps to "" (ask the server), which is what the merged line's default is.  Only the three words count.
+const migrateThinkReplay = (s) => ({...s, mcpthink: s.mcpthink === "keep" || s.mcpthink === "drop" ? s.mcpthink : ""});
 let settings = migrateShow({...DEFAULTS, ...store.get("sampling", {})});   // old stored fold settings keep their meaning
+settings = migrateThinkReplay(settings);
 // PORT (fork): the reading measure.  Upstream pins the conversation at 1100px, and on a wide window that is
 // wrong in both directions at once - too narrow for a table or a wide tool result, too wide to follow a long
 // answer across.  It is a number the reader sets, not a switch, and it drives the composer's column too so the
@@ -3085,7 +3094,8 @@ function scrollBoxSnapshot(bubble) {
   const keys = scrollBoxKeys(bubble, boxes);
   const out = new Map();
   boxes.forEach((pre, i) => out.set(keys[i], {top: pre.scrollTop, left: pre.scrollLeft,
-                                              follow: nearEnd(pre, 48), touched: !!pre._readerTouched}));
+                                              follow: nearEnd(pre, 48), touched: !!pre._readerTouched,
+                                              held: !!pre._clickHeld}));
   return out;
 }
 function paintBubble(bubble, next) {
@@ -3113,6 +3123,40 @@ function turnFailed(m) { return !!m.error; }
 // its end?"), which the owner's trace showed could never work: a box whose content fits is always at its end,
 // so every interaction they made was measured as atEnd=true and the pin was deleted on the spot.  Four
 // reports, three failed fixes, and the simple model was correct all along (2026-12-10).
+// A click on a block's header is a request about LAYOUT, not about scrolling.  Two things followed from
+// treating it as anything else, both measured in Chrome with serve/browser/scroll_probe.mjs (the node harness
+// lays nothing out, so it cannot see either) after the owner's report of 2026-12-16: "when I click on a bubble
+// to open or close it the page scrolls to a seemingly random location. It should not do that."
+//   1. the restore pass in updateAssistant forced the block's own scroll box to its END - a CLOSED box has
+//      scrollHeight 0, which its geometry test reads as "already at its end, so follow the text"; and
+//   2. closing a tall block above the reader shortens the document, the browser clamps the container's offset,
+//      and the reader loses their place (measured: the page fell 249 px).
+// The fix is the same doctrine the fold rule already uses: the click is authoritative, the geometry is not.
+// The block's boxes become the reader's, and the header they pressed stays under the eye.
+function holdClickBoxes(det) {
+  if (!det || !det.querySelectorAll) return;
+  for (const bx of det.querySelectorAll(SCROLL_BOXES)) bx._clickHeld = true;
+}
+// Called before the re-render; returns the settling step that runs after it.  `el` is the ROW, which
+// updateAssistant edits in place - its own header is a fresh element by then, so it is found again by
+// selector rather than held.
+function holdClickedHeader(el, sel) {
+  const first = el.querySelector(sel);
+  if (!first || typeof first.getBoundingClientRect !== "function") return () => {};
+  const before = first.getBoundingClientRect().top;
+  return () => {
+    const now = el.querySelector(sel);
+    if (!now || typeof now.getBoundingClientRect !== "function") return;
+    const delta = now.getBoundingClientRect().top - before;
+    if (Math.abs(delta) < 3) return;                    // a rounding change: leave the page alone
+    const s = $("chat-scroll");
+    if (!s) return;
+    scrollTrace("#chat-scroll", s.scrollTop, s.scrollTop + delta, "the header you clicked stays put");
+    s.scrollTop += delta;
+    s._pageTop = s.scrollTop;                           // ours, so the drag detector does not read it as the reader's
+    stickToBottom = false;                              // and a page the reader is reading is not following
+  };
+}
 function markBlockTouched(m, det) {
   // "interacts with it WHILE it is being written": only a block that is currently open counts.  Scrolling
   // over a thought or call that already folded must not pop it back open on the next frame.
@@ -3261,6 +3305,8 @@ async function runInspector() {
   const body = {model: health.model, messages: apiMessages(), stream: false,
                 reasoning_effort: thinkingForFamily(settings.thinking),
                 strata_mcp: settings.mcp !== false && mcpInfo.tools > 0};
+  // measured with the switch in force, so the figure is the prompt the composer would actually send
+  if (body.strata_mcp && settings.mcpthink) body.strata_mcp_thinking = settings.mcpthink === "keep";
   const btn = $("insp-run");
   btn.disabled = true;
   facts($("insp-sum"), [[tr("insp.prompt", "The prompt"), tr("insp.measuring", "measuring")]]);
@@ -3487,6 +3533,9 @@ function updateAssistant(el, m, streaming) {
       // frame.  The snapshot carries it across the rebuild under the box's structural key, and it is written
       // back onto the new node so every later frame sees it too.
       if (prev && prev.touched) box._readerTouched = true;
+      // The reader's own click on this block's header outlives the element, same as the touch flag above: the
+      // bubble is rewritten under them and the new box would otherwise be at the mercy of the follow rule.
+      if (prev && prev.held) box._clickHeld = true;
       // No early continue on ownership.  It used to be unconditional here, which switched a box's follow off
       // for the whole turn after a single wheel inside it - the other half of "I can't scroll, and it doesn't
       // autoscroll to the bottom either".  The precedence is taken below, where the reader's own end is known.
@@ -3494,7 +3543,7 @@ function updateAssistant(el, m, streaming) {
         // A box that appeared in THIS write has no snapshot, and it is born at scrollTop 0 however tall its
         // content is.  Tool boxes are excluded: they appear because the reader OPENED one, and they want the
         // top of a possibly 20,000-character result, not the bottom.
-        if (streaming && !isToolBox(box)) {
+        if (streaming && !isToolBox(box) && !box._clickHeld) {
           scrollTrace(`box "${box.className}" (new)`, box.scrollTop, box.scrollHeight, "born at 0: follow its own text");
           box.scrollTop = box.scrollHeight;
         } else {
@@ -3534,7 +3583,14 @@ function updateAssistant(el, m, streaming) {
       // stale geometry.  The drag listener clears ownership when the reader scrolls back to the end, which is
       // what re-arms the follow - the same release rule the chat itself has always had.
       const atOwnEnd = prev.follow;
-      if (box._readerTouched && !atOwnEnd) {
+      if (box._clickHeld) {
+        // The reader pressed this block's header a moment ago.  Nothing about this frame is the page's business:
+        // not the follow (a closed box measures scrollHeight 0, which the geometry tier reads as "at its end",
+        // and the thought was dragged to its bottom before they had read a word of it), and not the restore of
+        // some other box.  Their offset, exactly as they left it.
+        scrollTrace(`box "${box.className}"`, box.scrollTop, prev.top, "the reader just opened or closed this block");
+        box.scrollTop = prev.top;
+      } else if (box._readerTouched && !atOwnEnd) {
         scrollTrace(`box "${box.className}"`, box.scrollTop, prev.top, "reader holds this box");
         box.scrollTop = prev.top;
       } else if (streaming && !isToolBox(box)) {
@@ -3853,7 +3909,10 @@ $("chat").addEventListener("click", (e) => {
     const streaming = !!(busy && busy.msg === m);
     (m._thinkOpen = m._thinkOpen || {})[i] = !thinkWant(m, r, streaming);
     foldTrace(`CLICK on thinking ${i}`, `-> open=${m._thinkOpen[i]}  (was streaming=${streaming} show=${settings.show})`);
+    holdClickBoxes(det);
+    const settleThink = holdClickedHeader(el, `.st-collapse.think[data-think="${i}"] > summary`);
     updateAssistant(el, m, streaming);
+    settleThink();
     foldDebug("thinking run " + i, m._thinkOpen[i], (m._thinkTouched || {})[i], r && thinkLiveRun(m, r, streaming),
               settings.show, (m._thinkOpen[i] !== undefined ? m._thinkOpen[i]
                 : (m._thinkTouched || {})[i] ? true
@@ -3872,7 +3931,11 @@ $("chat").addEventListener("click", (e) => {
     const k = +sum.parentElement.dataset.tool;
     t.open = !toolOpen(t, m, k, !!(busy && busy.msg === m));
     foldTrace(`CLICK on call ${k}`, `-> open=${t.open}`);
+    const detT = sum.closest("details") || sum.parentElement;
+    holdClickBoxes(detT);
+    const settleCall = holdClickedHeader(el, `.st-collapse.tool-call[data-tool="${k}"] > summary`);
     updateAssistant(el, m, !!busy && busy.msg === m);
+    settleCall();
     foldDebug("call " + (t.tool || t.name), t.open, t._touched, toolLive(t), settings.show, t.open);
   }
 });
@@ -3906,6 +3969,7 @@ function markReaderScroll(e) {
   const box = e.target.closest(SCROLL_BOXES);
   if (!box) { foldTrace(`input ${e.type}`, "not inside a scroll box - auto-scroll still allowed"); return; }
   box._readerTouched = true;             // this box is the reader's: no auto-scroll, no restore
+  delete box._clickHeld;                 // and their hand is now ON the box, which outranks the header click
   foldTrace(`input ${e.type} on a scroll box`, "-> _readerTouched=true: the page will not move this box again");
 }
 for (const ev of ["wheel", "pointerdown", "keydown", "touchstart"]) {
@@ -3926,6 +3990,7 @@ $("chat").addEventListener("scroll", (e) => {
   // thought leaves it frozen where it was for the rest of the turn.
   if (nearEnd(box, 48)) box._readerTouched = false;
   else box._readerTouched = true;
+  delete box._clickHeld;          // a scroll inside the box is the reader taking it over, from any input
   lastUserScrollAt = Date.now();
   scrollTrace(`box "${box.className}" (reader scroll)`, box._pageTop, box.scrollTop,
               box._readerTouched ? "away from the end: the reader holds it" : "back at the end: follow resumes");
@@ -3993,7 +4058,13 @@ function apiMessages() {
 // before it - for a chat's first answer, the whole conversation. t.rat is the reasoning length when the call
 // started, which is where the round's thinking ends; the run after the LAST call is the thinking that led to the
 // answer, and the engine decoded that too. Off, the prompt stays exactly as small as it was.
-const keepThinking = () => mcpInfo.keep_round_thinking === true;
+// What is in force is the drawer's switch, and "As the server" is what sends no switch at all: the run config's
+// mcp_keep_round_thinking then decides, exactly as it did before this control existed.  The two rebuilds - the
+// loop in serve/server.py and assistantMessages() here - have to agree on the answer, or the round's tokens go
+// back in a different shape from the ones the engine holds and the chat re-reads from the first tool round.
+const keepThinking = () => settings.mcpthink === "keep" ? true
+                        : settings.mcpthink === "drop" ? false
+                        : mcpInfo.keep_round_thinking === true;
 function assistantMessages(m, keep = keepThinking()) {
   const ran = (m.tools || []).filter((t) => t.round != null && t.result != null && t.state !== "skipped");
   // #1392: a turn with no answer text (only reasoning, a stop before the first content token, or an error) still goes
@@ -4265,6 +4336,10 @@ async function generateReply(opts = {}) {
   if (settings.mcp !== false && mcpInfo.tools > 0) {
     body.strata_mcp = true;
     body.strata_mcp_args = true;                     // the arguments as they are written, not "(being written)"
+    // the drawer's switch wins over the run config; "" sends no field at all, so the server's own default stands.
+    // serve/server.py's mcp_keep_thinking() reads it, and assistantMessages() uses keepThinking() for the replay,
+    // so both rebuilds of this turn agree on whether the round's thinking is in the prompt.
+    if (settings.mcpthink) body.strata_mcp_thinking = settings.mcpthink === "keep";
   }   // this server may run MCP tools for it
   // the conversation has now sent with the current tool list, so it has paid any re-read the last switch
   // cost - the note under the switches goes quiet on its own rather than needing a clear button
@@ -4699,6 +4774,8 @@ function loadDrawer(s = settings) {
   $("s-esp").setAttribute("aria-checked", String(s.esp !== false));
   $("esp-row").hidden = !projectionLoaded();
   $("s-mcp").setAttribute("aria-checked", String(s.mcp !== false));
+  // "" (as the server) is one of the three buttons, so an absent/undefined setting reads as it
+  for (const b of $("s-mcpthink").children) b.setAttribute("aria-checked", String(b.dataset.v === (s.mcpthink || "")));
   $("s-share").setAttribute("aria-checked", String(sharedOn));
   $("s-list").setAttribute("aria-checked", String(!!s.chatList));
   $("s-edit").setAttribute("aria-checked", String(!!s.chatEdit));
@@ -4760,11 +4837,19 @@ function outputs() {
   $("o-busy").textContent = {wait: tr("drawer.busyWaitNote", "Send is off until the answer is done, as before."),
     queue: tr("drawer.busyQueueNote", "Your message waits and goes as soon as the answer is done."),
     interject: tr("drawer.busyInterjectNote", "The answer stops where it is (what is written stays) and your message goes at once. A tool that is running finishes first.")}[busyMode] || "";
+  // "As the server" is a choice whose answer the control cannot show, so the answer goes here: what this server's
+  // run config has.  It is the figure the owner needs when a chat stops fitting in the window.
+  const kt = segValue("s-mcpthink") || "";
+  $("o-mcpthink").textContent = kt ? ""
+    : mcpInfo.keep_round_thinking === true ? tr("drawer.mcpThinkAtServer", "the server's own setting: kept")
+    : tr("drawer.mcpThinkOffServer", "the server's own setting: dropped");
   for (const id of ["s-topp", "s-topk"]) $(id).disabled = t === 0;
 }
 for (const b of $("s-thinking").children) b.onclick = () => { for (const x of $("s-thinking").children) x.setAttribute("aria-checked", String(x === b)); outputs(); };
 for (const b of $("s-show").children) b.onclick = () => { for (const x of $("s-show").children) x.setAttribute("aria-checked", String(x === b)); outputs(); };
 for (const b of $("s-busy").children) b.onclick = () => { for (const x of $("s-busy").children) x.setAttribute("aria-checked", String(x === b)); outputs(); };
+// the round-thinking switch: three choices, and the answer for "As the server" is printed by outputs()
+for (const b of $("s-mcpthink").children) b.onclick = () => { for (const x of $("s-mcpthink").children) x.setAttribute("aria-checked", String(x === b)); outputs(); };
 for (const id of ["s-temp", "s-topp", "s-topk"]) $(id).oninput = outputs;
 // the list of switches that flip on click.  Both markdown switches were missing from it - clicking them did
 // nothing at all, because nothing was wired (the owner, 2026-12-10).  Anything added to the drawer has to be
@@ -4785,6 +4870,7 @@ function drawerSettings() {
           chatList: locked ? !!settings.chatList : checked("s-list"),
           chatEdit: locked ? !!settings.chatEdit : checked("s-edit"),
           whileBusy: segValue("s-busy") || "wait",
+          mcpthink: segValue("s-mcpthink") || "",
           pasteAttach: Math.max(0, Math.round(Number($("s-paste").value)) || 0)};
 }
 // Only keys the drawer actually manages are compared: a key in DEFAULTS that this panel has no control for
