@@ -6279,6 +6279,64 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
               "offset they left it at, and their own scroll inside it hands the box back to the page");
   }
 
+  // 169. a failure while the request is being PREPARED must end the turn, not brick the chat.  The owner,
+  //      2026-12-16, on the conversation that had just been refused for the context window: "I go to my last
+  //      message (that didn't get sent), click Edit, then click Submit, and nothing happens. The spinner shows
+  //      up, but the engine stays idle and the server logs nothing. If I try the same thing, editing a response
+  //      in this chat, it works."  That is the shape of a turn pushed onto `turns` and never retired: `busy`
+  //      stays set for THAT chat, so every later composer Send parks in its queue unread, Edit->Submit returns
+  //      in silence at send()'s own `if (turnIn(chatId)) return;`, and no request is ever made - an idle engine
+  //      and an empty log, exactly as reported.  The retire (`turns.splice`) sat after the catch, so it only ran
+  //      when the FETCH failed; building the request - the tool list read back from GET /mcp, apiMessages over a
+  //      record the page cannot read, a store write on the way out - was outside the try.  The fork had already
+  //      fixed the sibling of this bug ("a failed turn keeps what it produced, and stops holding its queue
+  //      hostage", legacy-fork ab592450b); the merge kept the request half and lost the preparation half.
+  {
+    const good = {servers: [{name: "a", transport: "stdio", status: "ready", error: null, info: {},
+        tools: [{name: "a__run_cmd", tool: "run_cmd", enabled: true, description: ""}]}], tools: 1,
+        keep_round_thinking: false};
+    const bad = {servers: [{name: "a", transport: "stdio", status: "ready", error: null, info: {}, tools: 5}],
+        tools: 1, keep_round_thinking: false};        // a server answer whose tool list is not a list
+    let mcpDoc = good;
+    const bf = run({fetch: async (url) => {
+      if (String(url).split("?")[0] === "mcp") return {ok: true, json: async () => mcpDoc};
+      if (String(url).includes("chat/completions"))
+        return {ok: true, body: {getReader: () => ({read: async () => ({done: true})})}};
+      return {ok: true, json: async () => ({}), text: async () => ""};
+    }}, {});
+    await wait();
+    bf.s.messages.push({role: "user", text: "the question", images: [], files: [], time: Date.now()});
+    bf.s.messages.push({role: "assistant", text: "an answer that ran a tool", time: Date.now(),
+                        tools: [{id: "c8", name: "x", state: "done", at: 4, rat: 0, round: 0, result: "r",
+                                 arguments: {cmd: "ls"}}]});
+    // the bad answer arrives AFTER the boot, so the only throw left in the air is the one inside the turn
+    mcpDoc = bad;
+    try { await bf.s.loadMcp(); } catch (e) { /* the card could not be drawn - not what this case is about */ }
+    bf.s.el("input").value = "and now this";
+    // awaited and caught: with the tool list still unreadable the row's own redraw throws as well, and that
+    // rejection belongs to this turn's promise, not to the page
+    try { await bf.s.send(); } catch (e) { /* the same bad answer, seen twice */ }
+    await wait(); await wait();
+    const asst = bf.s.messages[bf.s.messages.length - 1];
+    assert.strictEqual(asst.role, "assistant", "the answer row exists to carry the failure");
+    assert.ok(/is not a function/.test(String(asst.error || "")),
+              `the row says why it failed instead of showing nothing: got ${JSON.stringify(asst.error)}`);
+    assert.strictEqual(bf.s.turns.length, 0, `the turn is retired, not left holding the chat: ${bf.s.turns.length}`);
+    assert.strictEqual(bf.s.busy, null, "and the chat is not stuck busy");
+    // recoverable: the answer reads well again (as it does once the record or the server's answer is fixed) and
+    // the next Send goes out.  Before the fix the chat was gone for the rest of the page's life.
+    mcpDoc = good;
+    await bf.s.loadMcp();
+    const posts = () => bf.posts.filter((p) => String(p.path).includes("chat/completions")).length;
+    const before = posts();
+    bf.s.el("input").value = "now it should go";
+    try { await bf.s.send(); } catch (e) { /* nothing should throw here; the assertion below decides */ }
+    await wait(); await wait();
+    assert.ok(posts() > before, "the retry reaches the server once the chat can be read again");
+    done.push("failed-turn-retires: a throw while the request is being built ends the turn and says why, instead " +
+              "of leaving the chat spinning on a phantom turn that swallows every later Send and Edit");
+  }
+
   finished = true;      // must be the LAST thing before the report: set anywhere earlier, the hung-await guard
                         // above goes quiet and a stalled run exits 0 printing nothing (it sat here, 1450 lines
                         // and ~30 cases before the end, so every case after ~126 was unprotected)

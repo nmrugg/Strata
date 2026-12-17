@@ -250,6 +250,34 @@ function spark(id, values, max) {
   svg.querySelector(".line").setAttribute("d", line);
   svg.querySelector(".area").setAttribute("d", `${line}L100,32L0,32Z`);
 }
+// A PCIe link that retrains itself down is not a fact about the wiring, it is a fact about this minute - and
+// until now the only place it appeared was a tooltip nobody opens.  The owner, 2026-12-16: "my system
+// downthrottles the pcie speed often... I want Strata to show a warning message when that occurs."  So the
+// Monitor says it out loud when the link falls below the speed it trained at: ONCE per change, not once per
+// poll (the Monitor asks every second, and a warning that fires sixty times a minute is noise, not news).
+// Nothing new is read from the machine - the figures are already in /metrics (gpu_pcie_gen / gpu_pcie_gen_max,
+// gpu_pcie_width / gpu_pcie_width_max, and gpu_pcie_bottleneck naming the weakest card); the page only has to
+// notice the change.  It shows on the Monitor, which is the tab that asks for the hardware figures; the Chat
+// tab's poll is lite and carries none.  English literals, not tr(): serve/test_web_monitor_windows.py refuses
+// a catalog key in a Monitor tooltip, and the cards' own labels are literals too.
+let pcieSlowSeen = null;
+function pcieAlert(slow, full) {
+  if (!slow) {
+    if (!pcieSlowSeen) return;                      // never warned: nothing to un-say
+    pcieSlowSeen = null;
+    toast("success", "The PCIe link is back up",
+          `Gen${full.gen || "?"}${full.width ? ` x${full.width}` : ""}, the speed it trained at.`, 5000);
+    return;
+  }
+  const key = `${slow.gen}/${slow.gen_max}/${slow.width}/${slow.width_max}`;
+  if (pcieSlowSeen === key) return;                 // this exact shortfall has already been said
+  pcieSlowSeen = key;
+  toast("warn", "The PCIe link is running slow",
+        `It is at Gen${slow.gen || "?"} x${slow.width || "?"}; it trained at Gen${slow.gen_max || "?"} ` +
+        `x${slow.width_max || "?"}. A long prompt reads the model's experts across that link, so prefill and the ` +
+        "first answer are slower by about that factor. It often recovers on its own; if it stays down, check the " +
+        "slot, any riser, and the board's PCIe power-saving setting.", 9000);
+}
 function setMetric(key, value, unit, sub, why) {
   $(`mv-${key}`).innerHTML = value == null ? "–" : `${esc(value)}${unit ? `<small>${esc(unit)}</small>` : ""}`;
   $(`ms-${key}`).textContent = sub || "";
@@ -1445,12 +1473,32 @@ function renderMonitor(live, hw, st, eng, h, last, requests, totals, kept) {
   const width = one.width ? `x${one.width}` + (one.width_max > one.width ? ` of x${one.width_max}` : "") : "";
   const rx = hw.gpu_pcie_rx_mb == null ? ""
            : `${fmt(hw.gpu_pcie_rx_mb, hw.gpu_pcie_rx_mb < 10 ? 1 : 0)} MB/s`;
+  // A link below the speed it trained at: the board retrained it down (Gen1 of Gen4), or the card sits in a
+  // narrower slot than it can use (x4 of x16).  Both are facts about THIS minute, not about the wiring, and
+  // both are felt in exactly one place - prefill reads the experts across that link, so a long prompt and the
+  // first answer are slower by about that factor.  This box does it on its own: see port/HANDOFF-PERF.md
+  // section E, and /metrics reports gpu_pcie_gen 1 against gpu_pcie_gen_max 4 while the card is working.
+  const slowLink = (one.gen && one.gen_max && one.gen < one.gen_max) ||
+                   (one.width && one.width_max && one.width < one.width_max);
   setMetric("pcie", gen ? `Gen${gen}` : null, width,
             multi ? `${per(link)}${rx ? ` · ${rx} total` : ""}`
                   : rx === "" ? (unread(gen || null) ? "not available" : "") : `to GPU ${rx}` +
-                  (hw.gpu_pcie_gen && gen && hw.gpu_pcie_gen < gen ? ` · idle Gen${hw.gpu_pcie_gen}` : ""),
-            unread(gen || null) ? st.gpu_note : "");
+                  (slowLink ? ` · ${one.gen < one.gen_max ? `running at Gen${one.gen} of Gen${one.gen_max}`
+                                                         : `running at x${one.width} of x${one.width_max}`}`
+                            : (hw.gpu_pcie_gen && gen && hw.gpu_pcie_gen < gen ? ` · idle Gen${hw.gpu_pcie_gen}` : "")),
+            unread(gen || null) ? st.gpu_note
+                                : slowLink ? ("The link is below the speed it trained at. Prefill reads the model's experts " +
+                                              "across it, so a long prompt and the first answer are slower by about that factor - " +
+                                              "it is the link, not the model. Check the slot, any riser, and the board's PCIe " +
+                                              "power-saving setting.")
+                                : "");
+  const sparkCard = $("sp-pcie");          // not `spark`: that name is the module's sparkline drawer, used below
+  if (sparkCard) sparkCard.dataset.tone = slowLink ? "warn" : "info";
   spark("sp-pcie", h.gpu_pcie_rx_mb);
+  // below the sparkline on purpose: serve/test_web_monitor_notes.py runs the card's own lines through a small
+  // stub, and the toast is not part of that card
+  pcieAlert(slowLink ? {gen: one.gen, gen_max: one.gen_max, width: one.width, width_max: one.width_max} : null,
+            {gen, width: one.width});
   setMetric("cpu", hw.cpu == null ? null : fmt(hw.cpu), "%", st.threads ? `${st.cores ? `${st.cores} cores · ` : ""}${st.threads} threads` : "");
   spark("sp-cpu", h.cpu, 100);
   if (hw.disk_read_mb == null) {
@@ -4307,6 +4355,29 @@ async function generateReply(opts = {}) {
   pollNow();      // PORT (fork, todo #poll-on-enter): idle polling is 15 s, so the pill used to be able to read
                   // "Idle" for a quarter of a minute into a turn. The turn asks for its own poll. It goes
                   // through schedulePoll, so it cannot fork a second chain.
+  // declared OUTSIDE the try: the row's bookkeeping after the catch reads them (the meta line, the last frame)
+  let firstAt = null, thinkStart = null, usage = null, frame = 0;
+  // Everything from here to the fetch is inside the same try as the fetch.  It used to start at the fetch, and
+  // that gap is what bricked a chat: building the request (apiMessages over a record the page cannot read, the
+  // tool list read back from GET /mcp, a store write on the way out) can throw, and a throw that lands after
+  // turns.push but before the try left the turn in `turns` forever.  The owner, 2026-12-16, on the conversation
+  // the context window had just refused: "I click Edit, then Submit, and nothing happens. The spinner shows up,
+  // but the engine stays idle and the server logs nothing."  With the turn never retired, that chat's busy flag
+  // never cleared, so every later Send parked in its queue unread and Edit->Submit returned in silence at
+  // send()'s own `if (turnIn(chatId)) return;`.  The fork fixed this shape for a failed REQUEST
+  // (legacy-fork ab592450b, "stops holding its queue hostage"); this is the preparation half of the same rule.
+  let quiet = null;
+  const armQuiet = () => { if (quiet) clearTimeout(quiet); quiet = setTimeout(fireQuiet, TURN_QUIET_S * 1000); };
+  function fireQuiet() {
+    // re-arm through armQuiet, which clears the id that just fired - otherwise a fired timer is still counted
+    // as pending, and a turn that has been quiet through two tools looks like it has two timers watching it
+    if ((m.tools || []).some((t) => t.state === "running" || t.state === "writing")) { armQuiet(); return; }
+    quiet = null;
+    turn.lost = m.lost = `the server said nothing for ${TURN_QUIET_S} s`;
+    controller.abort();
+  }
+  const clearQuiet = () => { if (quiet) { clearTimeout(quiet); quiet = null; } };
+  try {
 
   // The finishing request keeps the conversation's OWN thinking setting.  It used to send reasoning_effort
   // "none", and that re-read the whole conversation - the owner, 2026-12-16: "there's a button that says
@@ -4345,24 +4416,12 @@ async function generateReply(opts = {}) {
   // cost - the note under the switches goes quiet on its own rather than needing a clear button
   mcpPaid.set(chatId, mcpSignature());
 
-  let firstAt = null, thinkStart = null, usage = null, frame = 0;
   // PORT (fork, item stream-goes-silent): a connection that stops answering never resolves reader.read(), and
   // the chat waits behind a turn that cannot end - Stop cannot help, because the abort only fires when the read
   // comes back. A healthy stream is never silent: the server sends a keep-alive while a request waits its turn
   // and while a tool argument is held back, and tokens in between. So TURN_QUIET_S with no byte at all means
   // the connection is dead, and the turn has to be given up on with a reason the reader can act on. The one
   // normal silence is a tool the server is running: that re-arms the timer instead of ending the turn.
-  let quiet = null;
-  const armQuiet = () => { if (quiet) clearTimeout(quiet); quiet = setTimeout(fireQuiet, TURN_QUIET_S * 1000); };
-  function fireQuiet() {
-    // re-arm through armQuiet, which clears the id that just fired - otherwise a fired timer is still counted
-    // as pending, and a turn that has been quiet through two tools looks like it has two timers watching it
-    if ((m.tools || []).some((t) => t.state === "running" || t.state === "writing")) { armQuiet(); return; }
-    quiet = null;
-    turn.lost = m.lost = `the server said nothing for ${TURN_QUIET_S} s`;
-    controller.abort();
-  }
-  const clearQuiet = () => { if (quiet) { clearTimeout(quiet); quiet = null; } };
   // PORT (fork, item crash-recovers-last-turn): the record is written at the milestones, not only when the
   // answer ends, so a server that goes away mid-turn leaves a chat that can be resumed instead of one that
   // never asked. One write per milestone (the first token, each tool result), not one per chunk.
@@ -4376,7 +4435,6 @@ async function generateReply(opts = {}) {
     if (updateAssistant(el, m, true)) clearDeferredPaint(m); else deferPaint(m, turn.chat);
     scrollDown();
   };
-  try {
     const r = await fetch("v1/chat/completions", {method: "POST", headers: headers(true), body: JSON.stringify(body),
                                                    signal: controller.signal});
     if (!r.ok) {
@@ -4457,7 +4515,12 @@ async function generateReply(opts = {}) {
     }
     else { m.error = e.message || String(e); toast("error", tr("toast.requestFailed", "The request failed"), m.error, 6000); }
   }
-  const cut = turn.cut;         // this turn's own flag, for the same reason: `busy` may belong to another
+  // From here on is bookkeeping for the row.  It runs inside a try whose finally ALWAYS retires the turn: the
+  // meta line, the tool states and the debug dump can each throw on an odd record, and a throw anywhere in here
+  // used to leave the turn in `turns` - the chat's spinner forever, and every later Send parked behind it.
+  let cut;
+  try {
+  cut = turn.cut;               // this turn's own flag, for the same reason: `busy` may belong to another
   //                                     chat by now, or be null because this one already ended
   if (cut) m.interrupted = true;
   if (thinkStart && m.thinkSecs == null) m.thinkSecs = (performance.now() - thinkStart) / 1000;
@@ -4485,10 +4548,14 @@ async function generateReply(opts = {}) {
   if (ran) m.meta = `${m.meta ? `${m.meta} · ` : ""}${tr("chat.toolCalls", {one: "{n} tool call", other: "{n} tool calls"}, {n: ran})}`;
   if (m.limit) m.meta = `${m.meta || ""} · ${tr("chat.toolLimit", "stopped at the limit of {n} tool rounds (mcp.max_rounds)", {n: m.limit})}`;
   if (m.fromThinking) m.meta = `${m.meta ? `${m.meta} · ` : ""}${tr("chat.fromStoppedThinking", "answer from the stopped thinking")}`;
-  // the turn is over: retire it, and let `busy` follow whichever chat is on screen now (it may not be this one)
-  turns.splice(turns.indexOf(turn), 1);
-  rebindBusy();
-  setBusy(!!busy);
+  } finally {
+    // the turn is over: retire it, and let `busy` follow whichever chat is on screen now (it may not be this
+    // one).  In the FINALLY, so it happens even when the bookkeeping above threw: a turn left in `turns` keeps
+    // its chat spinning forever, parks every later Send in its queue, and makes Edit->Submit return in silence.
+    turns.splice(turns.indexOf(turn), 1);
+    rebindBusy();
+    setBusy(!!busy);
+  }
   paintLive();
   if (frame) cancelAnimationFrame(frame);
   if (store.get("debugfold", false) === true) {

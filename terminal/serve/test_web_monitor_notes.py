@@ -33,7 +33,7 @@ def gpu_cards_block(text: str) -> str:
 
 STUBS = """
 const els = {};
-const $ = (id) => (els[id] ||= {id, textContent: "", innerHTML: "", title: ""});
+const $ = (id) => (els[id] ||= {id, textContent: "", innerHTML: "", title: "", dataset: {}});
 const esc = (s) => String(s);
 const fmt = (n, d = 0) => (n == null ? "–" : Number(n).toFixed(d));
 const gb = (b, d = 1) => (b == null ? "–" : fmt(b / 1073741824, d));
@@ -75,6 +75,25 @@ class GpuNote(unittest.TestCase):
         self.assertEqual(cards["pcie"][2], "")
         quiet = self.cards({"gpu_temp": None, "gpu_power": None, "gpus": [{"index": 0}]}, {"gpu_name": "Some GPU"})
         self.assertEqual(quiet["temp"], ["–", "", ""], "no note: nothing invented")
+
+    def test_a_link_below_its_trained_speed_is_named_on_the_card(self):
+        """The PCIe link on a lot of boards retrains itself down (this box does it: gpu_pcie_gen 1 against
+        gpu_pcie_gen_max 4), and the one minute it happens is the minute a long prompt looks slow, because
+        prefill reads the experts across that link.  The card has said the number it trained at; now it says the
+        number it is AT, and the tooltip carries the consequence.  The owner, 2026-12-16: "my system
+        downthrottles the pcie speed often... I want Strata to show a warning message when that occurs."  The
+        toast itself - once per change, not per poll - is driven in test_chat_sidebar.js case 170."""
+        slow = {"gpu_util": 99, "gpu_temp": 60, "gpu_power": 259, "gpu_pcie_gen": 1, "gpu_pcie_gen_max": 4,
+                "gpu_pcie_width": 16, "gpu_pcie_width_max": 16, "gpu_pcie_rx_mb": 3491.4, "gpus": [{"index": 0}]}
+        cards = self.cards(slow, {"gpu_name": "NVIDIA GeForce RTX 3090 Ti"})
+        self.assertEqual(cards["pcie"][0], "Gen4<small>x16</small>", "the big number stays the link the card can reach")
+        self.assertIn("running at Gen1 of Gen4", cards["pcie"][1], "and the line says what it is doing now")
+        self.assertIn("experts", cards["pcie"][2], "the tooltip carries the cost, not just the number")
+        narrow = dict(slow, gpu_pcie_gen=4, gpu_pcie_gen_max=4, gpu_pcie_width=4, gpu_pcie_width_max=16)
+        cards = self.cards(narrow, {"gpu_name": "NVIDIA GeForce RTX 3090 Ti"})
+        self.assertIn("x4 of x16", cards["pcie"][0], "a card running narrower than its slot says both numbers")
+        self.assertIn("running at x4 of x16", cards["pcie"][1], "and says it in words on the line as well")
+        self.assertIn("link", cards["pcie"][2], "with the reason in the tooltip")
 
     def test_about_shows_the_reason_beside_a_named_gpu(self):
         app = (WEB / "app.js").read_text(encoding="utf-8")
