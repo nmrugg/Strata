@@ -131,3 +131,8 @@ node_modules/
 
 # scratch folder of local audit scripts (never committed)
 _tmp_audit/
+# Local engine builds and their outputs on this box (copied out of the retired worktree on 2026-12-22):
+# binaries never enter git, and neither does the run config's own .bak rotation or the local data dir.
+/engine/strata-vision
+/data/
+port/*.bak
