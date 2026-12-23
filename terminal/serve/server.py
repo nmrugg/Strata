@@ -693,6 +693,12 @@ class ConvCacheLog:
     INK_DISK_ON = re.compile(r"\[ink-serve\] conversation cache on: .*?, (\d+) conversation file\(s\), ([\d.]+) of ([\d.]+) MiB")
     INK_DISK_WRITE = re.compile(r"\[ink-serve\] slot \d+: conversation of (\d+) tokens written to the conversation cache \([\d.]+ MiB, [\d.]+ s; (\d+) file\(s\), ([\d.]+) of ([\d.]+) MiB\)")
     INK_DISK_READ = re.compile(r"\[ink-serve\] slot \d+: conversation of (\d+) tokens read from the conversation cache")
+    # The Qwen host announces its own SSD tier (engine/src/program/generate.cpp): where it lives, its cap, and with
+    # --conversation-spill-persist how many conversations it adopted at start. Only the inkling host's disk lines were
+    # parsed, so on a box whose engine had just printed "SSD tier in /d2/…, up to 32768 MiB" the card said
+    # disk_on: false, disk_cap_mib: 0 - which sent the owner checking a tier that was on the whole time (2026-12-23).
+    SSD_TIER = re.compile(r"conversation cache: SSD tier in (\S+), up to ([\d.]+) MiB"
+                          r"(?:, kept across restarts: (\d+) conversations? adopted from the last run, ([\d.]+) MiB)?")
 
     def __init__(self):
         self.key, self.pos = None, 0
@@ -703,7 +709,8 @@ class ConvCacheLog:
         self.after_write = False                        # the line before was a conversation file write: the RAM-park line that follows is the same park
         self.state = {"parked": 0, "bytes": 0, "evictions": 0, "parks": 0, "restores": 0, "last_event": None,
                       "last_tokens": None, "last_at": None, "refused": {}, "refused_total": 0, "last_refused": None,
-                      "disk_on": False, "disk_files": 0, "disk_mib": 0.0, "disk_cap_mib": 0.0, "disk_writes": 0, "disk_reads": 0}
+                      "disk_on": False, "disk_files": 0, "disk_mib": 0.0, "disk_cap_mib": 0.0, "disk_writes": 0, "disk_reads": 0,
+                      "disk_dir": None, "disk_adopted": 0, "disk_adopted_mib": 0.0}
 
     def poll(self, path, start) -> dict:
         """The state after the log's new lines; `start` is where the engine's current run began in it.  One poll at a
@@ -787,6 +794,14 @@ class ConvCacheLog:
             if "conversation cache:" not in line:
                 if self.CLEARED.fullmatch(line):
                     self.state["parked"] = self.state["bytes"] = 0
+                continue
+            m = self.SSD_TIER.search(line)
+            if m:
+                st = self.state
+                st["disk_on"], st["disk_dir"], st["disk_cap_mib"] = True, m.group(1), float(m.group(2))
+                if m.group(3) is not None:
+                    st["disk_adopted"], st["disk_adopted_mib"] = int(m.group(3)), float(m.group(4))
+                st["last_event"], st["last_at"] = "disk tier on", now
                 continue
             m = self.EVENT.search(line)
             if m:

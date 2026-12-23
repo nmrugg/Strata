@@ -63,5 +63,51 @@ class InklingCard(unittest.TestCase):
         self.assertEqual(view["budget_mib"], 8192)
 
 
+class QwenHostTier(unittest.TestCase):
+    """The Qwen host announces its own SSD tier; the card read it as "off" until 2026-12-23.
+
+    Both lines below are verbatim from this box's engine log (the first is the old default, sized to a quarter
+    of a nearly full `/`; the second is what `--conversation-spill-dir /d2 … --conversation-spill-mib 32768
+    --conversation-spill-persist` prints). The card used to answer `disk_on: false, disk_cap_mib: 0` for both,
+    because only `[ink-serve]` disk lines were parsed — which is exactly how the owner ended up checking a tier
+    that had been on the whole time."""
+    TIER_PLAIN = ("strata serve: conversation cache: SSD tier in /programs/Strata-data/conversation-spill/"
+                  "385937-d407da2118d430e3, up to 5436 MiB\n")
+    TIER_PERSIST = ("strata serve: conversation cache: SSD tier in /d2/storage/llm/conversation-spill/"
+                    "fp-9eaf9fae0fc37518, up to 32768 MiB, kept across restarts: 0 conversations adopted from "
+                    "the last run, 0 MiB\n")
+    TIER_ADOPTED = ("strata serve: conversation cache: SSD tier in /d2/storage/llm/conversation-spill/"
+                    "fp-9eaf9fae0fc37518, up to 32768 MiB, kept across restarts: 2 conversations adopted from "
+                    "the last run, 13338.4 MiB\n")
+    PARKED = ("strata serve: conversation cache: parked 138575 tokens in 981.1 ms; parked=1 bytes=2944977304 "
+              "evictions=0 snapshot_bytes=2944977304 reused_kv_bytes=0\n")
+
+    def test_the_announcement_turns_the_disk_layer_on(self):
+        st = poll(self.TIER_PLAIN)
+        self.assertTrue(st["disk_on"], "an announced tier IS the disk layer being on")
+        self.assertEqual(st["disk_cap_mib"], 5436.0)
+        self.assertTrue(st["disk_dir"].endswith("385937-d407da2118d430e3"))
+        self.assertEqual(st["last_event"], "disk tier on")
+
+    def test_persistence_reports_what_came_back_from_the_last_run(self):
+        st = poll(self.TIER_PERSIST)
+        self.assertEqual((st["disk_cap_mib"], st["disk_adopted"], st["disk_adopted_mib"]), (32768.0, 0, 0.0))
+        st = poll(self.TIER_ADOPTED)
+        self.assertEqual((st["disk_adopted"], st["disk_adopted_mib"]), (2, 13338.4),
+                         "a resumed conversation is the whole point of --conversation-spill-persist")
+
+    def test_the_card_says_on_from_the_tier_alone(self):
+        """`enabled` came from the budget or an inkling disk line; a Qwen engine that spills to disk was reported
+        off. The tier line must be enough even when the engine's INFO carries no cache budget at all."""
+        view = conversation_cache_view({}, [], {}, poll(self.TIER_PLAIN))
+        self.assertTrue(view["enabled"])
+        self.assertEqual((view["disk_cap_mib"], view["disk_dir"]), (5436.0, view["disk_dir"]))
+
+    def test_a_park_after_the_tier_line_still_counts(self):
+        st = poll(self.TIER_PERSIST, self.PARKED)
+        self.assertEqual((st["parks"], st["parked"], st["bytes"], st["last_tokens"]), (1, 1, 2944977304, 138575))
+        self.assertEqual(st["disk_cap_mib"], 32768.0, "and the tier fields survive the later line")
+
+
 if __name__ == "__main__":
     unittest.main()
