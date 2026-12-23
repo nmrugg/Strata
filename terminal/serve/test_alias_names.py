@@ -218,5 +218,66 @@ class AliasesUnderUpstreamsDefault(LoopFixture):
                          "expected NO mcp events under undeclared_tool_calls='text'")
 
 
+class AliasedCallStreams(unittest.TestCase):
+    """An aliased tool name must still stream its arguments as they are written.
+
+    The symptom (owner, 2026-12-23): "when writing tool calls it just shows a bare `{` and then pauses until
+    the entire thing is finished. It's supposed to stream." The hub resolves `easyCMP__run_cmd` when the call
+    RUNS, but the parser reads the declared properties of the name written in the markup to decide HOW to stream
+    the value. With no schema for that name it takes the `raw` path, which by design holds the whole value until
+    the call closes (#5493: it may be written again later, and its type is unknown) - hence "{" and then a pause.
+    `arg_schemas` (set by Service.teach_call_aliases from the live hub) teaches the parser the types. Types only:
+    acceptance is a separate question, and the second test below is the tripwire that keeps it that way."""
+    TOOLS = [{"name": "easyMCP__run_cmd", "parameters": {"type": "object",
+                                                         "properties": {"cmd": {"type": "string"}}}}]
+    VALUE = "ls -la /programs/Strata/terminal/serve step-one step-two step-three step-four step-five"
+    CALL = ("<tool_call>\n<function=%s>\n<parameter=cmd>\n" + VALUE +
+            "\n</parameter>\n</function>\n</tool_call>")
+
+    def pieces(self, written, aliased: bool, deferred: bool = True) -> list[tuple[str, str]]:
+        from serve.frontend import OutputParser
+        p = OutputParser(thinking=False, tools=self.TOOLS, recover=True, stream_tools=True, deferred=deferred)
+        if aliased:
+            # exactly what Service.teach_call_aliases builds from the hub's pairs
+            p.arg_schemas = {a: p.schemas[t] for a, t in {"easyCMP__run_cmd": "easyMCP__run_cmd"}.items()
+                             if a not in p.schemas and t in p.schemas}
+        text = self.CALL % written
+        out = []
+        for i in range(0, len(text), 9):
+            out += p.feed(text[i:i + 9])
+        out += p.finish()
+        return [(e.kind, e.text or "") for e in out if e.kind in ("tool_args", "tool_call", "content")]
+
+    def test_a_declared_name_streams(self):
+        got = [t for k, t in self.pieces("easyMCP__run_cmd", aliased=False) if k == "tool_args"]
+        self.assertGreater(len(got), 4, f"a declared tool streams piece by piece, got {got}")
+        self.assertIn("step-three", "".join(got))
+
+    def test_an_aliased_name_streams_once_the_parser_knows_the_types(self):
+        without = [t for k, t in self.pieces("easyCMP__run_cmd", aliased=False) if k == "tool_args"]
+        self.assertLessEqual(len(without), 2,
+                             f"control: with no schema the value is one block at the close, got {without}")
+        got = [t for k, t in self.pieces("easyCMP__run_cmd", aliased=True) if k == "tool_args"]
+        self.assertGreater(len(got), 4, f"an aliased name must stream too, got {got}")
+        joined = "".join(got)
+        self.assertIn("step-three", joined)
+        self.assertEqual(json.loads(joined)["cmd"].strip(), self.VALUE.strip(),
+                         "and the streamed pieces are the call's arguments, in order")
+
+    def test_teaching_the_types_never_runs_an_undeclared_name(self):
+        # #4622: under the default undeclared_tool_calls="text" the call stays text. arg_schemas must not change
+        # that, or an alias would become a second way to declare a tool.
+        kinds = [k for k, _ in self.pieces("easyCMP__run_cmd", aliased=True, deferred=False)]
+        self.assertNotIn("tool_call", kinds, "an alias is a repair at the hub, not a declaration in the parser")
+        self.assertIn("content", kinds, "it comes back as the text the model wrote")
+
+    def test_an_alias_to_an_unknown_tool_teaches_nothing(self):
+        from serve.frontend import OutputParser
+        p = OutputParser(thinking=False, tools=self.TOOLS, recover=True, stream_tools=True, deferred=True)
+        pairs = {"easyCMP__nothere": "easyMCP__nothere", "easyCMP__run_cmd": "easyMCP__run_cmd"}
+        built = {a: p.schemas[t] for a, t in pairs.items() if a not in p.schemas and t in p.schemas}
+        self.assertEqual(list(built), ["easyCMP__run_cmd"], "a pair naming a tool that does not exist is dropped")
+
+
 if __name__ == "__main__":
     unittest.main()

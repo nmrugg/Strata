@@ -1909,6 +1909,14 @@ class OutputParser:
         # #4663: the request defers tools (Anthropic's tool search, see anthropic_tools): the client holds back more tools
         # than it declares, so a call for an undeclared name is a call too - Claude Code runs it, where text ended the turn.
         self.deferred = deferred
+        # A tool-name alias from the run config's "mcp_aliases" ({"what the model wrote": "a real tool"}). The hub
+        # resolves that name when the call RUNS; the parser only needs it to learn the parameter TYPES of a call
+        # being written. Without it an aliased call has no declared properties, so its value falls into the `raw`
+        # state, which holds the whole value until the call closes (#5493) - on the page that reads as a bare "{"
+        # and then a pause until the call is done (owner, 2026-12-23). Set by the server from the live hub. It
+        # changes nothing about acceptance: an undeclared name stays text unless the profile opts into running it
+        # (#4622), and `_accepts` never looks here.
+        self.arg_schemas: dict[str, dict] = {}
         # #804/#3075: in the answer too, a call counts only for a tool the request declared.  With tools declared a
         # call for another name stays text (the Responses spelling `namespace__tool` of a `namespace.tool` counts as
         # that tool); `declared_only` extends the rule to a request that declared none (Chat Completions, Anthropic:
@@ -2397,6 +2405,11 @@ class OutputParser:
         self._function_end_checked = -1 if end >= 0 else len(self.buf)
         return end
 
+    def _schema(self, name: str):
+        """The declared tool a streamed call's name means — the tool itself, or the tool an MCP tool-name alias
+        points at (see `arg_schemas`). Types only: acceptance still goes through `_accepts`."""
+        return self.schemas.get(name) or self.arg_schemas.get(name)
+
     def _call_names(self):
         """#6032 R4 (recover): the declared parameters of the tool the call in self.buf names, for call_end's walk."""
         if not self.recover:
@@ -2406,7 +2419,7 @@ class OutputParser:
             return None
         name = m.group(1).strip()
         name = self.aliases.get(name, name)
-        props = ((self.schemas.get(name) or {}).get("parameters") or {}).get("properties") or {}
+        props = ((self._schema(name) or {}).get("parameters") or {}).get("properties") or {}
         return set(props) or None
 
     def _wrapped_call_end(self) -> int:
@@ -2448,7 +2461,7 @@ class OutputParser:
                 if raw_name != raw_name.strip() and name not in self.schemas:
                     return out
                 self.scall = ToolCall(name=name, arguments={})
-                props = ((self.schemas.get(name) or {}).get("parameters") or {}).get("properties") or {}
+                props = ((self._schema(name) or {}).get("parameters") or {}).get("properties") or {}
                 self.sdeclared = {k: declared_type(v) for k, v in props.items()}
                 out.append(Event("tool_start", call=self.scall))
                 args("{")
@@ -2460,7 +2473,7 @@ class OutputParser:
                 got = None
                 if self.recover and stripped.startswith("{") and not self.sset:
                     # #6022: `<function=T>{"k": v}</function>`: the JSON object is the call's arguments (as parse_tool_call reads it), held until whole
-                    props = ((self.schemas.get(self.scall.name) or {}).get("parameters") or {}).get("properties") or {}
+                    props = ((self._schema(self.scall.name) or {}).get("parameters") or {}).get("properties") or {}
                     whole = json_args(ARGS_START + stripped, props)
                     if whole is None:
                         return out
@@ -2475,7 +2488,7 @@ class OutputParser:
                 if self.recover and (stripped.startswith(ARGS_START) or (stripped and ARGS_START.startswith(stripped))):
                     # #6032 R3: the arguments as one JSON object: held until it is whole, then sent with the call's
                     # other non-string values when it closes (as parse_tool_call reads it); a cut one sends nothing
-                    props = ((self.schemas.get(self.scall.name) or {}).get("parameters") or {}).get("properties") or {}
+                    props = ((self._schema(self.scall.name) or {}).get("parameters") or {}).get("properties") or {}
                     whole = json_args(stripped, props) if stripped.startswith(ARGS_START) else None
                     if whole is None:
                         return out

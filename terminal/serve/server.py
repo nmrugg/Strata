@@ -5833,6 +5833,22 @@ class Service:
         JSON text of the call, in the order the parser cut it."""
         return bool(req.get("strata_mcp_args"))
 
+    def teach_call_aliases(self, parser) -> None:
+        """Tell a streaming parser the parameter types of a call written under an MCP tool-name alias.
+
+        The hub resolves "what the model wrote" -> "the real tool" when the call RUNS (`McpHub.resolve`). The
+        parser has to know the same thing one step earlier, because it reads the declared properties of the name
+        in the markup to decide how to stream the value: with no schema it takes the `raw` path, which holds the
+        whole value until the call closes, and a large call then shows on the page as a bare "{" followed by a
+        pause instead of the arguments as they are typed. Types only — `_accepts` is untouched, so
+        `undeclared_tool_calls: "text"` still keeps an undeclared name as text (#4622), and an alias never
+        shadows a real tool (the same rule the hub follows)."""
+        hub = self.mcp
+        if hub is None or not getattr(hub, "aliases", None):
+            return
+        parser.arg_schemas = {a: parser.schemas[t] for a, t in hub.aliases.items()
+                              if a not in parser.schemas and t in parser.schemas}
+
     def metrics(self, all_requests=False, full=True, hw=False) -> dict:
         """GET /metrics: what the Monitor tab shows - the engine's facts, what it is doing, the last requests, and
         the hardware (with a minute of history per series).
@@ -6645,6 +6661,7 @@ class Service:
         parser = self.parser_cls(thinking=thinking, tools=with_history_tools(tools, sampling), stream_tools=True,
                                  recover=self.tool_call_recovery, declared_only=declared_only,
                                  deferred=deferred or self.undeclared_tool_calls == "call")   # #4622: opt-in, as for a deferred tool
+        self.teach_call_aliases(parser)         # an aliased tool name still streams its arguments as they are written
         inkling_special_ids = None
         if self.inkling and hasattr(parser, "feed_token"):
             types = getattr(self.tok, "token_types", None)
@@ -7140,6 +7157,7 @@ class Service:
                                                              stream_tools=True, recover=self.tool_call_recovery,
                                                              declared_only=declared_only,
                                                              deferred=deferred or self.undeclared_tool_calls == "call")
+                                    self.teach_call_aliases(parser)   # the rewrite must stream like the first attempt
                                     detok, tail, parser_done, force, budget = Detokenizer(self.tok), "", False, None, None
                                     if forced_text:     # a forced call (tool_choice): its opening again, read as
                                         for ev in cut(parser.feed(forced_text)):     # if the model had written it
