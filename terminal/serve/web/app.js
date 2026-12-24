@@ -4280,7 +4280,7 @@ async function send(payload) {
   // property of the conversation. Cleared when a turn starts, so a block opened three chats ago does not
   // come back already expanded.
   for (const m of messages) for (const t of m.tools || []) delete t.open;
-  const key = draftKey();                            // taken BEFORE the message lands: a blank chat is keyed differently, and after the push it would not be
+  const key = draftKey();                            // the chat's own id; read before the push so the draft is cleared on the chat this post came from
   messages.push({role: "user", text: p.text, images: p.images, files: p.files, time: Date.now()});
   if (own) {
     attachments = [];
@@ -4329,7 +4329,15 @@ function finishFromThinking(m) {
 // PORT (fork, item stream-goes-silent): how long a stream may say NOTHING at all before the turn is given up
 // on. The server keeps a waiting request and a held-back tool argument alive with a keep-alive every
 // KEEPALIVE_S (serve/server.py), so silence this long is a dead connection rather than a slow one.
-const TURN_QUIET_S = 60;
+// 60 s was shorter than this box's slowest HEALTHY silence, measured 2026-12-24 out of /api/requests and the
+// engine log: 80.5 s to a first token, one request reading 11,565 new tokens in 42.7 s, a conversation park of
+// 397,330 tokens taking 25.2 s, and an engine that has to be started taking 106-128 s before the stream begins
+// at all. Two requests that day were disconnected before their first token, at 74.9 s and 17.5 s: the reader
+// gave up mid-re-read, and the re-read it had already paid for went with it. 300 s is the same order as the
+// server's own ENGINE_SILENCE_S (300), which is the honest ceiling - past it the server has ended the engine
+// anyway. What raising it costs: a connection that really is dead holds the turn - and that chat's queue behind
+// it - for up to 300 s instead of 60 before the row admits it; Stop still cuts it short at any point.
+const TURN_QUIET_S = 300;
 
 async function generateReply(opts = {}) {
   // the record holds pointers; the model needs the bytes (see hydrateAttachments)
@@ -4601,16 +4609,35 @@ $("input").addEventListener("keydown", (e) => {
 });
 function autosize() { const t = $("input"); t.style.height = "auto"; t.style.height = `${Math.min(t.scrollHeight, innerHeight * 0.4)}px`; }
 // PORT (fork, todo #per-chat-drafts): the composer keeps what you typed - per conversation across a switch,
-// and across a reload.  A chat with no messages is keyed "blank" rather than by its id: blank chats are
-// never written to the store and a fresh id is invented on every load, so persisting them just to stabilise
-// the id would fill the list with empty rows.
-const draftKeyOf = (id, blank) => "draft." + (blank ? "blank" : id);
-const draftKey = () => draftKeyOf(chatId, !messages.length);
-function saveDraft() { store.set(draftKey(), $("input").value); }
-function loadDraft() { const t = store.get(draftKey(), ""); if ($("input").value !== t) { $("input").value = t; autosize(); } }
+// and across a reload.  Every draft is keyed by its own chat's id, a blank chat included: the list can hold
+// more than one blank chat now (chats-ui.js, startChat, 2026-12-24), and the old shared "blank" key made the
+// text typed in one appear inside the other.  That key is still read ONCE, so a draft written before this
+// change lands in the blank chat the page opens on rather than vanishing; then it is retired.
+const draftKeyOf = (id) => "draft." + id;
+const draftKey = () => draftKeyOf(chatId);
+const LEGACY_BLANK_DRAFT = "draft.blank";
+function saveDraft() {
+  const v = $("input").value;
+  store.set(draftKey(), v);
+  // A blank chat earns its record the moment it holds text, and only then: its id is stable from that point,
+  // which is what makes the draft above findable after a reload.  (The shared "blank" key this replaces was
+  // the old way to survive the reload, and it made two blank chats share one composer - case 171.)
+  // One write per chat, not one per keystroke; `moved=false` because a list kept in send order must not jump
+  // when someone starts typing and stops.
+  if (v && listOn && !messages.length && !chat._drafted) { chat._drafted = true; saveChat(chat, false); }
+}
+function loadDraft() {
+  let t = store.get(draftKey(), "");
+  if (!t && !messages.length && String(store.get(LEGACY_BLANK_DRAFT, "")).trim()) {
+    t = store.get(LEGACY_BLANK_DRAFT, "");
+    store.set(LEGACY_BLANK_DRAFT, "");              // claimed by the chat that read it; the next blank starts empty
+  }
+  if ($("input").value !== t) { $("input").value = t; autosize(); }
+}
 $("input").addEventListener("input", () => { autosize(); saveDraft(); });
 
-// one chat, as before: New chat clears it, with an Undo (with the saved-chats list on, its own New chat button does this job)
+// Upstream's single-chat mode only: with the saved-chats list on this button is hidden (chats-ui.js:290) and
+// the list's own New chat owns the job, so this path is the one left when the list is off.
 $("new-btn").onclick = () => {
   if (busy) { stillWriting(); return; }
   if (panel) { closePanel(); }

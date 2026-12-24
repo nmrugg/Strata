@@ -334,18 +334,22 @@ class ChatSidebar(unittest.TestCase):
         self.assertIn("if (turnIn(c.id))", self.body("deleteChat"))
 
     def test_the_composer_keeps_its_text_per_conversation(self):
-        # the box keeps what you typed: per chat across a switch, and across a reload.  A chat with no messages
-        # is keyed "blank" rather than by its id, because blank chats are never written to the store and newChat()
-        # invents a fresh id on every load - persisting them just to stabilise the id would fill the list with
-        # empty rows, and the list had no reason to hold more than one blank chat anyway.
-        self.assertIn('const draftKeyOf = (id, blank) => "draft." + (blank ? "blank" : id);', self.js)
-        self.assertIn("const draftKey = () => draftKeyOf(chatId, !messages.length);", self.js)
+        # the box keeps what you typed: per chat across a switch, and across a reload.  Every draft is keyed by
+        # its chat's OWN id now, a blank chat included.  It used to be the shared key "blank" because blank
+        # chats were never written to the store and newChat() invented a fresh id on every load; that shared
+        # key is what made two blank chats share one composer, and the owner asked for several blank chats
+        # (2026-12-24).  A blank chat now earns its record when it first holds text (saveDraft), which is what
+        # makes the id stable enough to key on.  Behaviour: node cases 31 and 171.
+        self.assertIn('const draftKeyOf = (id) => "draft." + id;', self.js)
+        self.assertIn("const draftKey = () => draftKeyOf(chatId);", self.js)
+        self.assertIn("if (v && listOn && !messages.length && !chat._drafted)", self.body("saveDraft"))
+        self.assertIn("const LEGACY_BLANK_DRAFT = \"draft.blank\";", self.js)   # an old draft is carried, not lost
         show = self.body("showChat", self.ui)
         self.assertIn("if (c.id !== chatId) saveDraft();", show)
         self.assertIn("loadDraft();", show)
         self.assertIn('addEventListener("input", () => { autosize(); saveDraft(); });', self.js)
         self.assertIn("store.set(key, \"\");", self.body("send"))      # the key is taken before the message lands
-        self.assertIn("const blank = chats.find((c) => !c.messages.length);", self.body("startChat", self.ui))
+        self.assertNotIn("chats.find((c) => !c.messages.length)", self.body("startChat", self.ui))
         self.assertIn("loadDraft();", self.body("openChats", self.ui))   # the list loads it once the store answers
 
     def test_the_thinking_block_follows_only_if_you_were_at_its_bottom(self):
@@ -1086,7 +1090,12 @@ console.log(JSON.stringify(bad));
         self.assertIn("The last one was cleared.", self.js)
         self.assertIn('$("new-btn").hidden = on;', self.ui)                         # only one of the two shows
         blank = self.body("startChat", self.ui)
-        self.assertIn("const blank = chats.find((c) => !c.messages.length);", blank)  # at most one blank row
+        # standing in a blank chat adds no row; that guard is the part of the old "at most one blank chat" rule
+        # that was protecting something.  The other part - jumping back to a blank chat elsewhere in the list -
+        # is gone by the owner's instruction of 2026-12-24 ("I want to be able to create multiple New Chats"),
+        # and pinned gone here so it cannot come back quietly.  Behaviour: node case 171.
+        self.assertIn('if (!messages.length && !chat.parent) { $("input").focus(); return; }', blank)
+        self.assertNotIn("chats.find((c) => !c.messages.length)", blank)
 
     def test_the_record_keeps_a_preview_and_a_pointer_not_the_bytes(self):
         """CHANGED TO UPSTREAM'S CONTRACT (policy 1), then widened by the owner on 2026-12-09.

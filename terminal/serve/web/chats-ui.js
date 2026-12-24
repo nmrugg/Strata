@@ -403,11 +403,14 @@ function startChat() {
   releasePending();
   closePanel();
   const prev = chatId;
-  // PORT (fork, #per-chat-drafts): the list holds at most one blank chat. Pressing New chat a few times
-  // while you think otherwise leaves a pile of empty rows, and a blank chat's draft is keyed "blank" - so a
-  // second blank chat would also hide the text you typed in the first.
-  const blank = chats.find((c) => !c.messages.length);
-  if (blank) { showChat(blank); $("input").focus(); return; }
+  // PORT (fork, #per-chat-drafts) CHANGED at the owner's request, 2026-12-24: the list used to hold at most
+  // one blank chat and a second press jumped back to it - "I want to be able to create multiple New Chats.
+  // Right now, if I press it twice, it just jumps to the first one."  Two reasons were given for that rule and
+  // both are answered now.  (1) "a pile of empty rows": impossible from here, because the guard above already
+  // returns when the chat you are standing in is blank - a blank row can only be made by leaving a chat you
+  // were about to write into, which is exactly what a second parallel question looks like.  (2) "a blank
+  // chat's draft is keyed 'blank', so a second blank chat would hide the text you typed in the first" - real,
+  // and fixed where it lives: app.js's draftKeyOf now keys every draft by the chat's own id.
   const c = newChat();
   chats.push(c);
   showChat(c);

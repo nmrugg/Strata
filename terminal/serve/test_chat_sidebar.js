@@ -1304,17 +1304,29 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
   await g2.s.send();
   assert.strictEqual(JSON.parse(g2.stored["strata.draft.a"]), "", "sending spends the draft");
   assert.strictEqual(g2.s.el("input").value, "", "and the box is empty");
-  // a blank chat is never written to the store and its id is invented per load, so its draft is the one "blank"
+  // a blank chat is written to the store as soon as it holds text (app.js saveDraft): its id is then stable, so
+  // its draft is keyed by that id and survives the reload.  Case 171 is why the old shared "blank" key had to
+  // go - two blank chats, one composer - and the shared key is still read once, so a draft written before this
+  // change is not lost.
   const bl = run({}, {"strata.history": "true"}, {});
   await wait();
+  const blId = bl.s.chatId;
   bl.s.el("input").value = "a fresh question";
   bl.s.el("input")._l["input"]();
-  assert.strictEqual(JSON.parse(bl.stored["strata.draft.blank"]), "a fresh question", "the blank chat's draft");
-  const bl2 = run({}, JSON.parse(JSON.stringify(bl.stored)), {});
   await wait();
-  assert.notStrictEqual(bl2.s.chatId, bl.s.chatId, "the blank chat has a different id on the new load");
-  assert.strictEqual(bl2.s.el("input").value, "a fresh question", "and the draft is still found");
-  // and New chat reuses the blank chat that is already there instead of adding a second
+  assert.strictEqual(JSON.parse(bl.stored["strata.draft." + blId]), "a fresh question",
+                     "the blank chat's draft is stored under its own id");
+  assert.ok(bl.records[blId], "typing in a blank chat gave it a record, so its id survives the load");
+  const bl2 = run({}, JSON.parse(JSON.stringify(bl.stored)), JSON.parse(JSON.stringify(bl.records)));
+  await wait();
+  assert.strictEqual(bl2.s.chatId, blId, "the same blank chat, the same id, after the reload");
+  assert.strictEqual(bl2.s.el("input").value, "a fresh question", "and its own draft came back with it");
+  // the one-time carry for a draft written under the old shared key
+  const bl3 = run({}, {"strata.history": "true", "strata.draft.blank": JSON.stringify("typed before the change")}, {});
+  await wait();
+  assert.strictEqual(bl3.s.el("input").value, "typed before the change", "an old shared-key draft is not lost");
+  assert.strictEqual(JSON.parse(bl3.stored["strata.draft.blank"]), "", "and the shared key is retired once claimed");
+  // and New chat makes a second blank chat rather than reusing the first (case 171 owns the full behaviour)
   const n = run({}, {"strata.history": "true", "strata.chatId": JSON.stringify("full")},
                 {full: {id: "full", title: "full", time: Date.now(), messages: [msg("used")]},
                  blank: {id: "blank", title: "", time: Date.now(), messages: []}});
@@ -1322,9 +1334,10 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
   assert.strictEqual(n.s.chatId, "full", "a used chat is open");
   n.s.startChat();
   await wait();
-  assert.strictEqual(n.s.chatId, "blank", "New chat reused the blank chat already in the list");
-  assert.strictEqual(n.s.chats.length, 2, "and did not add a third row to it");
-  done.push("drafts: the box keeps its text per chat and across a reload, and New chat reuses a blank chat");
+  assert.notStrictEqual(n.s.chatId, "blank", "New chat opened a blank conversation of its own, not the old blank row");
+  assert.strictEqual(n.s.chats.length, 3, "and that is the row the owner asked for (two blanks, each with its own draft)");
+  done.push("drafts: the box keeps its text per chat (by id, blank chats included) and across a reload; "
+            + "sending spends the draft");
 
   // 32. a conversation that still holds unsent text is marked in the list.  The stub does not parse the row's
   // innerHTML, so what is checked is the markup the page generates for the row.
@@ -6335,6 +6348,91 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
     assert.ok(posts() > before, "the retry reaches the server once the chat can be read again");
     done.push("failed-turn-retires: a throw while the request is being built ends the turn and says why, instead " +
               "of leaving the chat spinning on a phantom turn that swallows every later Send and Edit");
+  }
+
+  // 170. the page's patience must outlast the server's slowest HEALTHY silence.  Measured on this box,
+  //      2026-12-24, out of its own /api/requests and the engine log: a first token that took 80.5 s to
+  //      arrive; a request that read 11,565 new tokens in 42.7 s; a conversation park of 397,330 tokens that
+  //      took 25.2 s; and an engine that has to be started takes 106-128 s, during which the stream has not
+  //      begun at all.  At 60 s the reader gave up inside every one of those - two records today disconnected
+  //      before the first token, at 74.9 s and 17.5 s - and each abort threw away a re-read that had already
+  //      been paid for.  The server pings every KEEPALIVE_S/QUEUE_BEAT_S = 10 s while a request waits its turn,
+  //      while the prompt is read and while a tool argument is held back, so this window is not what keeps a
+  //      live connection alive: it only decides when a dead one is given up on.
+  {
+    const pend = [];
+    const qq = run({fetch: async (u) => (u === "v1/chat/completions"
+        ? {ok: true, body: {getReader: () => ({read: () => new Promise((res, rej) => { pend.push({res, rej}); })})}}
+        : {ok: true, json: async () => ({lite: true, live: {}})})}, {});
+    await wait();
+    qq.s.el("input").value = "go"; qq.s.send(); await wait(); await wait();
+    const armed = () => qq.timers.filter((t) => t.f && t.ms === qq.s.TURN_QUIET_S * 1000);
+    assert.strictEqual(armed().length, 1, "the open stream armed one quiet timer");
+    assert.ok(qq.s.TURN_QUIET_S >= 300,
+              "the window must outlast the slowest healthy silence on this box (a model that has to start "
+              + "takes 106-128 s before the stream begins): " + qq.s.TURN_QUIET_S + " s");
+    const t = qq.s.turns[0];
+    // the window as the page actually armed it, not the constant: this is the byte that decides when the turn
+    // is given up on, and 60000 is what it used to be
+    assert.ok(armed()[0].ms >= 300000, "the armed silence window: " + armed()[0].ms + " ms");
+    assert.ok(!qq.timers.some((x) => x.f && x.ms === 60000),
+              "nothing arms a 60 s silence window any more: "
+              + qq.timers.filter((x) => x.f).map((x) => x.ms).join(", "));
+    assert.ok(!t.controller.signal.aborted, "and a turn that has been quiet for a minute is still live");
+    pend.shift().res({done: true});                   // end the stream the way a finished answer does
+    for (let i = 0; i < 5; i++) await wait();
+    assert.strictEqual(qq.s.turns.length, 0, "the turn finished normally, not given up on");
+    done.push("quiet-window: the stream is only given up on after a window longer than the slowest healthy "
+              + "silence this box produces (80.5 s to a first token, 42.7 s of prompt read, 25.2 s of park, a "
+              + "106-128 s engine start); the server's 10 s ping is what proves the connection alive");
+  }
+
+  // 171. more than one New chat, and a draft that belongs to the chat it was typed in.  The owner, 2026-12-24:
+  //      "I want to be able to create multiple New Chats. Right now, if I press it twice, it just jumps to the
+  //      first one."  startChat() held at most one blank conversation: any later New chat jumped back to it
+  //      (showChat(blank)), which is the symptom - and the reason it gave for the rule, "a blank chat's draft
+  //      is keyed 'blank'", was the second bug: two blank chats would have shared one composer.  So both
+  //      halves have to go: the reuse, and the shared key.  The one part of the old rule that was protecting
+  //      something - pressing New chat while you are already standing in a blank chat adds no row - stays.
+  {
+    const ncv = run({}, {"strata.history": "true", "strata.chatId": JSON.stringify("a")},
+                    {a: {id: "a", title: "the one", time: Date.now(), messages: [msg("keep me")]},
+                     b: {id: "b", title: "the other", time: Date.now() - 1000, messages: [msg("keep me too")]}});
+    await wait();
+    assert.strictEqual(ncv.s.chat.id, "a", "the page opened on chat a");
+    ncv.s.startChat(); await wait();
+    const blankA = ncv.s.chat;
+    assert.strictEqual(blankA.messages.length, 0, "New chat made a blank conversation");
+    ncv.s.el("input").value = "the first parallel question";
+    ncv.s.el("input")._l.input();                       // the page's own handler: autosize + saveDraft
+    await wait();
+    ncv.s.openChat("b"); await wait();
+    assert.strictEqual(ncv.s.chat.id, "b", "back to a real conversation to start the next one");
+    ncv.s.startChat(); await wait();
+    assert.notStrictEqual(ncv.s.chat, blankA,
+                          "a second New chat is a SECOND blank conversation, not a jump back to the first");
+    assert.strictEqual(ncv.s.chat.messages.length, 0, "and the new one is blank");
+    assert.strictEqual(ncv.s.el("input").value, "",
+                       "its composer is empty: the text typed in the other blank chat did not follow you");
+    ncv.s.el("input").value = "the second one";
+    ncv.s.el("input")._l.input(); await wait();
+    assert.strictEqual(ncv.s.chats.filter((c) => !c.messages.length).length, 2, "both blank chats are in the list");
+    assert.strictEqual(ncv.stored["strata.draft." + blankA.id], JSON.stringify("the first parallel question"),
+                       "the first blank chat's draft is kept under its own id");
+    assert.strictEqual(ncv.stored["strata.draft." + ncv.s.chat.id], JSON.stringify("the second one"),
+                       "and the second's under its own - not one shared 'blank' entry");
+    const blankB = ncv.s.chat;
+    ncv.s.startChat(); await wait();
+    assert.strictEqual(ncv.s.chats.filter((c) => !c.messages.length).length, 2,
+                       "pressing New chat while standing in a blank chat still adds no row (the guard that was real)");
+    assert.strictEqual(ncv.s.chat, blankB, "and it stays where you were");
+    ncv.s.renderSidebar(); await wait();
+    assert.strictEqual(ncv.s.chats.filter((c) => !c.messages.length)
+                         .filter((c) => !!String(JSON.parse(ncv.stored["strata.draft." + c.id] || '""')).trim()).length, 2,
+                       "each blank row can still show that it holds a draft");
+    done.push("multiple-new-chats: New chat creates a blank conversation every time you ask for one (from a "
+              + "chat that has posts in it), and every chat's draft is its own - the shared 'blank' key that "
+              + "made one blank chat's text appear in another is gone");
   }
 
   finished = true;      // must be the LAST thing before the report: set anywhere earlier, the hung-await guard
