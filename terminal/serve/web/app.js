@@ -4443,6 +4443,12 @@ async function generateReply(opts = {}) {
     if (updateAssistant(el, m, true)) clearDeferredPaint(m); else deferPaint(m, turn.chat);
     scrollDown();
   };
+    // Arm the watchdog BEFORE the request leaves, not only once the response starts. A connection that
+    // never produces a response has no bytes to re-arm on, and the server can see the client go while the
+    // page still waits (`http_status: null, outcome: disconnected`): with the timer armed after the
+    // headers, that turn lived in `turns` forever, `busy` for that chat never cleared, and every later
+    // Send parked on the record unread - a chat bricked by a socket, with the engine idle.
+    armQuiet();
     const r = await fetch("v1/chat/completions", {method: "POST", headers: headers(true), body: JSON.stringify(body),
                                                    signal: controller.signal});
     if (!r.ok) {

@@ -6435,6 +6435,55 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
               + "made one blank chat's text appear in another is gone");
   }
 
+  // 172. a turn whose response never starts must be given up on too: the quiet window has to cover the
+  //      connection, not only the bytes after it.  The server records these as `http_status: null,
+  //      outcome: disconnected` - it saw the client leave before a single byte went out (twice today:
+  //      74.9 s and 107.9 s).  armQuiet() used to run only AFTER fetch() resolved, so a half-open connection
+  //      had no watchdog at all: the turn stayed in `turns` forever, that chat's busy flag never cleared, and
+  //      every later Send parked on the record unread (`send()`'s `if (busy) { park(p, own); return; }`) - the
+  //      chat would never send again while the engine sat idle.  The owner's console today: turns.length 1,
+  //      an assistant row with no text, no `lost` and no `error`.
+  {
+    const hung = run({fetch: (u, init) => {
+      if (String(u).startsWith("v1/chat/completions")) {
+        return new Promise((res, rej) => {
+          // a real browser rejects the pending fetch when its signal aborts. The stub has to, or the case
+          // says nothing about what firing the timer actually achieves.
+          const sig = init && init.signal;
+          if (sig) sig.addEventListener("abort", () => rej(Object.assign(new Error("The operation was aborted."), {name: "AbortError"})));
+        });
+      }
+      return Promise.resolve({ok: true, json: async () => ({lite: true, live: {}})});
+    }}, {});
+    await wait(); await wait();
+    hung.s.el("input").value = "go";
+    hung.s.send().catch(() => {});                    // never awaited: this fetch is never answered, by design
+    for (let i = 0; i < 4; i++) await wait();
+    const armed = () => hung.timers.filter((t) => t.f && t.ms === hung.s.TURN_QUIET_S * 1000);
+    assert.strictEqual(hung.s.turns.length, 1, "the turn is in flight (no response has started)");
+    assert.strictEqual(armed().length, 1,
+      "a request whose response has not started is still watched: " + armed().length + " quiet timer(s)");
+    const t = hung.s.turns[0];
+    armed()[0].f();                                   // the window elapsed with not one byte received
+    assert.ok(t.controller.signal.aborted, "so the pending fetch is aborted");
+    for (let i = 0; i < 6; i++) await wait();
+    assert.strictEqual(hung.s.turns.length, 0, "and the turn retires instead of owning the chat forever");
+    assert.strictEqual(hung.s.busy, null, "the chat is not stuck busy");
+    const last = hung.s.messages[hung.s.messages.length - 1];
+    assert.ok(/said nothing/.test(String(last.error || last.lost || "")),
+              "the row says why, so the reader can act: " + JSON.stringify(last.error || last.lost));
+    // and the chat works again: the next Send leaves the page instead of parking behind a phantom turn
+    const posts = () => hung.posts.filter((x) => String(x.path).includes("chat/completions")).length;
+    const before = posts();
+    hung.s.el("input").value = "now again";
+    hung.s.send().catch(() => {});
+    for (let i = 0; i < 3; i++) await wait();
+    assert.ok(posts() > before, "a later Send reaches the server (posts " + before + " -> " + posts() + ")");
+    done.push("hung-connection-retires: the quiet window covers the connection setup too, so a fetch that "
+              + "never gets a response cannot own a chat forever - the turn is given up on with a reason and "
+              + "the next Send goes out");
+  }
+
   finished = true;      // must be the LAST thing before the report: set anywhere earlier, the hung-await guard
                         // above goes quiet and a stalled run exits 0 printing nothing (it sat here, 1450 lines
                         // and ~30 cases before the end, so every case after ~126 was unprotected)
