@@ -462,6 +462,7 @@ function run(hooks, stored, seed, shared) {
     "openDrawer, closeDrawer, loadDrawer, drawerSettings, drawerDirty, get sharedOn() { return sharedOn; }, " +
     "loadMcp, renderMcp, mcpServers, get mcpInfo() { return mcpInfo; }, " +
     "renderPill, renderLite, pollUrl, pollDelay, schedulePoll, pollNow, prefetchFull, hoverTab, noteLive, liveMeta, ctxInfo, " +
+    "get ACTIVE_STATES() { return ACTIVE_STATES; }, " +
     "get lastLive() { return lastLive; }, " +
     "getLastHoverFetch: () => lastHoverFetch, setLastHoverFetch: (t) => { lastHoverFetch = t; }, " +
     "aliasPairs, aliasText, renderMcpAliases, mcpAliasSave, " +
@@ -6482,6 +6483,25 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
     done.push("hung-connection-retires: the quiet window covers the connection setup too, so a fetch that "
               + "never gets a response cannot own a chat forever - the turn is given up on with a reason and "
               + "the next Send goes out");
+  }
+
+  // 173. a request that is reading a chat's PICTURES is visible on the Chat tab. Pictures are encoded on the CPU
+  //      before the engine is ever handed the prompt, so a chat carrying a few print-resolution ones spends
+  //      minutes there - and every symptom the owner reported follows from that silence: no log line, no byte of
+  //      response, `/api/requests` stuck at `state=queued` with `q=0.0` while the engine idled, and a chat that
+  //      looked bricked beyond repair. The server now names the step; the page has to show it and keep polling.
+  {
+    const p1 = run({}, {});
+    await wait();
+    p1.s.renderPill({live: {state: "pictures", phase: "reading picture 2 of 3", pictures: [1, 3]}});
+    const t = p1.s.el("pill-text").textContent;
+    assert.ok(/Reading picture 2 of 3/.test(t), "the pill names the picture being read: " + t);
+    assert.ok(/1\/3/.test(t), "and how far along it is: " + t);
+    assert.ok(p1.s.ACTIVE_STATES.includes("pictures"), "this state counts as active work");
+    assert.strictEqual(p1.s.pollDelay({live: {state: "pictures"}}), p1.s.pollDelay({live: {state: "generating"}}),
+                       "a chat reading its pictures polls as fast as one generating tokens, not on the idle timer");
+    done.push("pictures-are-visible: reading a chat's pictures is named in the pill, counted, and polled at the "
+              + "live rate - minutes of CPU work that used to be indistinguishable from a dead server");
   }
 
   finished = true;      // must be the LAST thing before the report: set anywhere earlier, the hung-await guard

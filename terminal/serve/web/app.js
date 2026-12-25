@@ -297,7 +297,7 @@ let metricsEpoch = 0;
 // snapshot and re-read the engine log to answer it. The server has answered ?lite=1 and &hw=1 all along
 // (serve/server.py:8475); this is the half that asks.
 const POLL_FULL_MS = 1000, POLL_LIVE_MS = 1000, POLL_IDLE_MS = 15000, POLL_HIDDEN_MS = 60000;
-const ACTIVE_STATES = ["reading", "generating", "running-tool", "queued"];
+const ACTIVE_STATES = ["reading", "generating", "running-tool", "queued", "pictures"];
 function pollUrl() {
   if (tab === "monitor") return reqShowAll ? "metrics?requests=all" : "metrics";
   // About draws three blocks: engine facts and the two hardware ones. No sparklines, no request table, no
@@ -1141,6 +1141,14 @@ function renderPill(m) {
     const left = promptUnreused(live);
     const pct = left > 0 ? Math.round((100 * promptNew(live)) / left) : null;
     setPill("reading", pct != null ? tr("pill.readingPct", "Reading prompt · {pct}%", {pct}) : tr("pill.reading", "Reading prompt"));
+  } else if (live.state === "pictures") {
+    // A chat's pictures are read on the CPU BEFORE the engine ever sees the prompt, and a chat carrying a few
+    // print-resolution ones spends minutes there. Until now that showed as nothing at all: no log line, no byte
+    // of response, `state=queued` with the engine idle - which reads as a bricked chat. The server names the
+    // step ("reading picture 2 of 3"); say it here, so the Chat tab is not silent for minutes.
+    const step = live.phase || "reading pictures";
+    setPill("reading", step[0].toUpperCase() + step.slice(1)
+                       + (live.pictures && live.pictures[1] ? ` · ${live.pictures[0]}/${live.pictures[1]}` : ""));
   } else if (live.state === "generating") {
     setPill("generating", tr("pill.generating", "Generating · {rate} tok/s", {rate: fmt(live.tok_s, 1)}));
   } else if (live.state === "running-tool") {
@@ -1398,6 +1406,12 @@ function renderMonitor(live, hw, st, eng, h, last, requests, totals, kept) {
     pct = 0;
     detail = live.tool ? `${live.tool}${live.elapsed_s != null ? ` · ${fmt(live.elapsed_s, 1)} s into this turn` : ""}`
                        : (live.elapsed_s != null ? `${fmt(live.elapsed_s, 1)} s into this turn` : "running");
+  } else if (live.state === "pictures") {
+    label = live.phase ? live.phase[0].toUpperCase() + live.phase.slice(1) : "Reading pictures";
+    prog.dataset.tone = "info";                    // the engine is not the thing working right now
+    pct = live.pictures && live.pictures[1] ? Math.min(100, (100 * live.pictures[0]) / live.pictures[1]) : 0;
+    detail = live.pictures ? `${fmt(live.pictures[0])} of ${fmt(live.pictures[1])} read`
+                           : "the pictures in this chat are read before the model runs";
   } else if (live.state === "generating") {
     label = live.phase ? live.phase[0].toUpperCase() + live.phase.slice(1) : "Generating";
     delete prog.dataset.tone;

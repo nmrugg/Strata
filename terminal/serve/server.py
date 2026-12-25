@@ -470,6 +470,13 @@ ADMIT_MAX_WAIT_S = _timeout_env("STRATA_ADMIT_MAX_WAIT_S", 30.0) or 0.0
 
 VISION_READY_S = _timeout_env("STRATA_VISION_READY_S", 300.0)
 VISION_ENCODE_S = _timeout_env("STRATA_VISION_ENCODE_S", 300.0)
+#: one picture's encode time that earns a log line: the encoder is working, but the client is waiting on a step
+#: they cannot see (a print-resolution PNG on the CPU reader is tens of seconds).
+VISION_SLOW_S = float(os.environ.get("STRATA_VISION_SLOW_S") or 5.0)
+#: the whole picture set of ONE request, in CPU seconds, before it is refused with what it read and how to make
+#: it cheaper.  Without a bound a chat that carries a dozen big pictures re-pays minutes on every send, and the
+#: request looks dead: nothing is logged, no HTTP response starts, and the engine never sees the prompt at all.
+VISION_BUDGET_S = _timeout_env("STRATA_VISION_BUDGET_S", 300.0)
 ENGINE_READY_S = _timeout_env("STRATA_ENGINE_READY_S", 900.0)
 # #7060: ENGINE_READY_S (config "engine_ready_s", STRATA_ENGINE_READY_S) is how long a start may go WITHOUT A SIGN OF LIFE, not
 # how long it may take in all: a model read from a slow disk can need much longer than 15 minutes.  A sign of life is a new line in the
@@ -3772,21 +3779,48 @@ class Vision:
                     self._trim_cache()
 
 
-    def encode_all(self, sources: list, cancel=None) -> list[tuple[Path, int]]:
+    #: `encode_all` reports which picture it is on and how long each one took, so a caller with a client
+    #: waiting on the answer can keep a minutes-long CPU step from looking like a dead server.
+    supports_progress = True
+
+    def encode_all(self, sources: list, cancel=None, progress=None) -> list[tuple[Path, int]]:
         """encode() for every image of one request: the files of this request's earlier images are never evicted to
         make room for a later one (#1072: with more than 64 unique images the first was deleted before the request
-        had read it).  `cancel` (#1999): a request whose client left does not encode its next pictures."""
+        had read it).  `cancel` (#1999): a request whose client left does not encode its next pictures.
+        `progress(i, total)` runs before each encode and `progress(i, total, seconds)` after it."""
         out: list[tuple[Path, int]] = []
-        for src in sources:
-            if cancel is not None and cancel.is_set():
-                raise ClientGone()
-            out.append(self.encode(src, keep=[p for p, _ in out]))
+        try:
+            for i, src in enumerate(sources, 1):
+                if cancel is not None and cancel.is_set():
+                    raise ClientGone()
+                self.encoding_index = (i, len(sources))
+                if progress is not None:
+                    progress(i, len(sources))
+                started = time.monotonic()
+                out.append(self.encode(src, keep=[p for p, _ in out]))
+                if progress is not None:
+                    progress(i, len(sources), time.monotonic() - started)
+        finally:
+            self.encoding_index = None               # a refused or failed batch leaves no stale "picture 4 of 6"
         return out
+
+    @staticmethod
+    def describe(data: bytes) -> str:
+        """What to call a picture in a log line: its pixels when they can be read from the header (Pillow reads
+        that without decoding), else its size."""
+        try:
+            import io
+            from PIL import Image
+            w, h = Image.open(io.BytesIO(data), formats=PICTURE_FORMATS).size
+            return f"{w}x{h}, {len(data) / 1024:.0f} KiB"
+        except Exception:
+            return f"{len(data) / 1024:.0f} KiB"
 
     def encode(self, source: str | bytes, keep=()) -> tuple[Path, int]:
         """-> (embeddings file, number of image tokens).  `source`: what load() reads, or the image's bytes.
         `keep`: files the caller still needs (never evicted by this call)."""
         data = self.normalize(source if isinstance(source, bytes) else self.load(source))
+        self.last_description = self.describe(data)
         key = hashlib.sha256(data).hexdigest()[:32]
         with self.lock:
             if self._ensure_dir() and self.alive():
@@ -3801,6 +3835,7 @@ class Vision:
                 raise ValueError("the picture reader is not running")
             img, out = self.dir / f"{key}.img", self.dir / f"{key}.sve"
             img.write_bytes(data)
+            enc_started = time.monotonic()
             try:
                 self.proc.stdin.write(f"ENC {img.name} {out.name}\n")      # relative to the encoder's cwd (#480)
                 self.proc.stdin.flush()
@@ -3825,6 +3860,13 @@ class Vision:
                 raise ValueError(f"the vision encoder stopped: {e}") from None
             finally:                                                   # #352: also when the encoder's pipe is gone
                 img.unlink(missing_ok=True)
+            # A CPU reader on a big picture is minutes of nothing on the client's side. Say what it was, in the
+            # log the owner reads, with the size that made it slow.
+            took = time.monotonic() - enc_started
+            if took >= VISION_SLOW_S:
+                which = getattr(self, "encoding_index", None)
+                print(f"[strata] picture {which[0]}/{which[1]}" if which else "[strata] picture",
+                      f"{self.last_description} read in {took:.1f} s", flush=True)
             if not line.startswith("OK"):
                 raise ValueError("the image could not be read: " + (line[4:] if line.startswith("ERR") else
                                                                      "the vision encoder stopped"))
@@ -4767,6 +4809,10 @@ class Service:
         self.conv_locks: dict[str, list] = {}             # conversation token -> [lock, waiters]
         self.conv_guard = threading.Lock()
         self.conv_wait_s = 300.0                          # how long a second request waits for the first of them
+        # what a request is doing BEFORE the engine has it: a chat's pictures are read on the CPU, in this
+        # handler, and can take minutes. None means "nothing of that kind is happening" (item pictures-are-invisible)
+        self.encode_phase = None
+        self.encode_pictures = None                       # (read so far, total) for the live view to show
         # (a): a reply to a request with tools that ends in tool-call markup that is no call is written again once (default
         # on; STRATA_TOOL_MARKUP_RETRY=0 is the way back to sending it as text)
         self.tool_markup_retry = os.environ.get("STRATA_TOOL_MARKUP_RETRY", "1").strip().lower() not in ("0", "off", "false", "no")
@@ -5918,6 +5964,15 @@ class Service:
                 # per-conversation turn lock is keyed on the same token (item turn-lock-per-conversation)
                 "conv": s.get("conv"),
                 "tok_s_window_s": RATE_WINDOW_S if state == "generating" else None}
+        # What a request is doing BEFORE the engine has it: reading the chat's pictures on the CPU. No engine turn
+        # is running for it (`shown` is False), so without this the live view reads "idle" while the handler has
+        # minutes of work in flight and the client is staring at a request that has no response at all.
+        pic = getattr(self, "encode_phase", None)
+        if pic:
+            live["phase"] = pic
+            live["pictures"] = list(self.encode_pictures) if getattr(self, "encode_pictures", None) else None
+            if not shown:
+                live["state"] = "pictures"
         if state == "reading" and progress:
             # a status dict from before this field exists (and the hand-built ones in tests) falls back to the
             # request's own first token, so only a pass that deliberately cleared it reads as back in prefill
@@ -6163,19 +6218,50 @@ class Service:
                     self.conv_locks.pop(token, None)
 
     @contextlib.contextmanager
-    def _turn(self, cancel=None):
+    def _turn(self, cancel=None, phase: str | None = None):
         """The engine's single turn (self.fifo) for an image encode.  #1999: a client that leaves while this request
-        waits for it gives its place up (ClientGone), as a queued generation does (#1619)."""
-        if cancel is None:
-            self.fifo.acquire()
-        else:
-            while not self.fifo.acquire(timeout=0.25):
-                if cancel.is_set():
-                    raise ClientGone()
+        waits for it gives its place up (ClientGone), as a queued generation does (#1619).  `phase`: what to call
+        this wait in the live view - waiting for the turn to read a chat's pictures is minutes of nothing to the
+        client unless it is named."""
+        if phase:
+            self.encode_phase = phase
+        try:
+            if cancel is None:
+                self.fifo.acquire()
+            else:
+                while not self.fifo.acquire(timeout=0.25):
+                    if cancel.is_set():
+                        raise ClientGone()
+        finally:
+            if phase:                               # only ours: another request's picture phase is not ours to clear
+                self.encode_phase = None
         try:
             yield
         finally:
             self.fifo.release()
+
+    def _picture_progress(self, total: int):
+        """The callback Vision.encode_all calls before and after each picture: it names the picture being read in
+        the live view, and it stops a request whose pictures have already cost more than VISION_BUDGET_S of CPU.
+        Measured on this box: a chat holding ~10 print-resolution pictures re-paid minutes on every send, with no
+        log line and no HTTP response - the engine was never reached, because pictures are read before the prompt
+        is - and the chat looked bricked beyond repair. Refusing with what it read, and how to make it cheaper, is
+        the honest version of the same minutes."""
+        started = time.monotonic()
+
+        def report(i, n, took=None):
+            if took is None:
+                waited = time.monotonic() - started
+                if VISION_BUDGET_S and waited > VISION_BUDGET_S:
+                    raise ValueError(f"this request's pictures have already taken {waited:.0f} s of CPU: "
+                                     f"{i - 1} of {n} pictures read. Send a smaller picture (a side around 1024 px "
+                                     f"reads in seconds; a print-resolution one takes minutes), or start the chat "
+                                     f"without it. STRATA_VISION_BUDGET_S raises or disables this limit (0 = off)")
+                self.encode_phase = f"reading picture {i} of {n}"
+                self.encode_pictures = (i - 1, n)
+            else:
+                self.encode_pictures = (i, n)
+        return report
 
     def _note_unreadable_tool_images(self, messages, cancel=None):
         """A picture a tool returned (Claude Code's Read of an image file) that this server cannot read - it has no
@@ -6311,16 +6397,21 @@ class Service:
             # run on the GPU at the same time - an encode during a running request left that request stuck at
             # "reading the prompt" with CPU and GPU busy, for good (reproduced).  So encoding takes its turn in the
             # same FIFO as the requests.
-        with (self._turn(cancel) if images else contextlib.nullcontext()), \
+        with (self._turn(cancel, "waiting for the engine to read its pictures") if images else contextlib.nullcontext()), \
                 (self.vision.batch() if images and hasattr(self.vision, "batch") else contextlib.nullcontext()):
             if images:
                 if not (hasattr(self.vision, "all_cached") and self.vision.all_cached(images)):
                     self._vision_up()
                 try:
-                    encoded = (self.vision.encode_all(images, cancel) if hasattr(self.vision, "encode_all")
-                               else [self.vision.encode(src) for src in images])
+                    if hasattr(self.vision, "encode_all"):
+                        progress = self._picture_progress(len(images)) if getattr(self.vision, "supports_progress", False) else None
+                        encoded = (self.vision.encode_all(images, cancel, progress=progress) if progress is not None
+                                   else self.vision.encode_all(images, cancel))
+                    else:
+                        encoded = [self.vision.encode(src) for src in images]
                 finally:
                     self.last_image_at = time.time()
+                    self.encode_phase = self.encode_pictures = None      # read: the engine's turn is what shows next
                 # one <|image_pad|> per image -> one per image token.  Only the markers the template writes for an image
                 # (right after <|vision_start|>) are images: the same text inside a message (an agent reading these docs,
                 # #150) is kept as plain text, or it took an image's place and the counts no longer matched.
