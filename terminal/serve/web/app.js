@@ -4394,6 +4394,12 @@ async function generateReply(opts = {}) {
     // re-arm through armQuiet, which clears the id that just fired - otherwise a fired timer is still counted
     // as pending, and a turn that has been quiet through two tools looks like it has two timers watching it
     if ((m.tools || []).some((t) => t.state === "running" || t.state === "writing")) { armQuiet(); return; }
+    // A silent STREAM is not a silent SERVER. While the server is reading this chat's pictures, waiting for the
+    // engine's turn, prefilling, or running a tool, the turn's own socket carries nothing at all - measured here:
+    // ten pictures at 7.5 s each, the first engine token at 285.8 s, and this watchdog ending the turn at 301.3 s.
+    // The poll keeps the server's own state current, and three failed polls already end every turn with a reason
+    // of their own, so a stale report cannot mask a dead server. Give up only when the server says it is idle.
+    if (ACTIVE_STATES.includes((lastLive && lastLive.state) || "")) { armQuiet(); return; }
     quiet = null;
     turn.lost = m.lost = `the server said nothing for ${TURN_QUIET_S} s`;
     controller.abort();

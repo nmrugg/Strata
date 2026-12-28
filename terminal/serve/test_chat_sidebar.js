@@ -6504,6 +6504,44 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
               + "live rate - minutes of CPU work that used to be indistinguishable from a dead server");
   }
 
+  // 174. the server being BUSY is not the server being SILENT. A request reading a chat's pictures, waiting for
+  //      the engine's turn, or prefilling a big prompt sends nothing at all on its own socket until the answer
+  //      starts - while /metrics says precisely what it is doing. Measured on this box after the progress work
+  //      landed: `picture 920x1088, 181 KiB read in 7.5 s` ten times, first engine token at 285.8 s, and the
+  //      page's own watchdog ending the turn at 301.3 s (`the server said nothing for 300 s`) on a server that
+  //      had never stopped talking. Give up only when the server says it is doing nothing.
+  {
+    const liveBusy = {lite: true, live: {state: "pictures", phase: "reading picture 4 of 9", pictures: [3, 9], queued: 0}};
+    const q2 = run({fetch: async (u) => (String(u).startsWith("v1/chat/completions")
+        ? {ok: true, body: {getReader: () => ({read: () => new Promise(() => {})})}}   // no byte, ever
+        : {ok: true, json: async () => liveBusy})}, {});
+    await wait();
+    q2.s.el("input").value = "go"; q2.s.send().catch(() => {});
+    for (let i = 0; i < 4; i++) await wait();
+    await q2.s.poll();                                  // the page asks, and the server answers
+    const armed = () => q2.timers.filter((t) => t.f && t.ms === q2.s.TURN_QUIET_S * 1000);
+    assert.strictEqual(armed().length, 1, "one quiet timer watches the open turn");
+    const t = q2.s.turns[0];
+    armed()[0].f();                                     // 300 s of nothing on the turn's own stream
+    assert.ok(!t.controller.signal.aborted,
+              "the turn survives while the server reports it is reading the chat's pictures");
+    assert.strictEqual(armed().length, 1, "and exactly one timer is re-armed, not stacked");
+    // the same silence over an idle server is still a dead connection (case 121 keeps that half honest)
+    const q3 = run({fetch: async (u) => (String(u).startsWith("v1/chat/completions")
+        ? {ok: true, body: {getReader: () => ({read: () => new Promise(() => {})})}}
+        : {ok: true, json: async () => ({lite: true, live: {state: "idle"}})})}, {});
+    await wait();
+    q3.s.el("input").value = "go"; q3.s.send().catch(() => {});
+    for (let i = 0; i < 4; i++) await wait();
+    await q3.s.poll();
+    const t3 = q3.s.turns[0];
+    q3.timers.filter((x) => x.f && x.ms === q3.s.TURN_QUIET_S * 1000)[0].f();
+    assert.ok(t3.controller.signal.aborted, "an idle server with a silent stream is still given up on");
+    done.push("server-busy-is-not-silence: the quiet watchdog re-arms while /metrics says the server is reading "
+              + "pictures, waiting for the turn, prefilling or running a tool - it only ends a turn when the "
+              + "server says it is doing nothing at all");
+  }
+
   finished = true;      // must be the LAST thing before the report: set anywhere earlier, the hung-await guard
                         // above goes quiet and a stalled run exits 0 printing nothing (it sat here, 1450 lines
                         // and ~30 cases before the end, so every case after ~126 was unprotected)
