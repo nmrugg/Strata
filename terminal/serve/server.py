@@ -6270,6 +6270,12 @@ class Service:
         the conversation; a picture the user sends keeps the 400.  A picture that encodes stays in the cache, so the
         prompt's own encode below finds it."""
         fetched = {}                     # a URL's bytes, so prepare() does not download the same picture again
+        # Named and counted like the prompt's own pictures, because on a chat whose tools return screenshots this is
+        # where the minutes go: measured here at 7.5 s a picture, and the log line used to say only "picture",
+        # with no index - the encoder had no idea how many this request carried.
+        tool_pics = sum(1 for m in messages if m.get("role") == "tool" and isinstance(m.get("content"), list)
+                        for item in m["content"] if isinstance(item, dict) and item.get("type") == "image")
+        seen = 0
         for m in messages:
             content = m.get("content")
             if m.get("role") != "tool" or not isinstance(content, list):
@@ -6288,7 +6294,11 @@ class Service:
                         if src.startswith(("http://", "https://")):
                             src = fetched[item["source"]] = Vision.download(src)   # outside the FIFO, as in prepare()
                         if self.vision is not None:
-                            with self._turn(cancel):  # the encoder takes its turn with the requests (see below)
+                            seen += 1
+                            if getattr(self.vision, "supports_progress", False):
+                                self.vision.encoding_index = (seen, tool_pics)   # a stub/sidecar reader may not hold it
+                            with self._turn(cancel, "waiting for the engine to read a picture a tool returned"):
+                                self.encode_phase, self.encode_pictures = "reading a picture a tool returned", (seen - 1, tool_pics)
                                 self._vision_up()         # an elastic encoder is not running until a picture needs it
                                 self.vision.encode(src)
                         else:
@@ -6299,6 +6309,9 @@ class Service:
                 if why is not None:
                     print(f"[strata] a picture a tool returned was left out of the prompt: {why}", flush=True)
                     content[n] = {"type": "text", "text": f"[image omitted: {why}]"}
+        if getattr(self.vision, "supports_progress", False):
+            self.vision.encoding_index = None
+        self.encode_phase = self.encode_pictures = None
         return fetched
 
     def forget_prompt(self, ids):

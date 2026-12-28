@@ -157,6 +157,31 @@ class PictureProgress(unittest.TestCase):
             self.assertIn("smaller", msg)
             self.assertLessEqual(pipe.calls, 4, f"it kept encoding after the budget: {pipe.calls}")
 
+    def test_a_picture_a_tool_returned_is_named_and_counted_too(self):
+        """On a chat like the owner's the pictures usually arrive through a tool - a screenshot of the cover, a
+        Read of an image file - not as an attachment. Those encodes measured 7.5 s each on this box, and the log
+        line said only `picture`: no index, no count, no phase, because this path never went through encode_all."""
+        with self.service(slow=0.05) as (svc, v, pipe):
+            messages = [{"role": "tool", "tool_call_id": "c1", "content": [{"type": "image", "source": "0"}]},
+                        {"role": "tool", "tool_call_id": "c2", "content": [{"type": "image", "source": "1"}]}]
+            seen, real = [], v.encode
+
+            def enc(src, keep=()):
+                seen.append((svc.encode_phase, svc.encode_pictures, getattr(v, "encoding_index", None)))
+                return real(src, keep=keep)
+            with mock.patch.object(server.Vision, "encode", side_effect=enc), \
+                    mock.patch.object(server, "VISION_SLOW_S", 0.01), contextlib.redirect_stdout(io.StringIO()) as out:
+                svc._note_unreadable_tool_images(messages)
+            self.assertEqual(seen[0][0], "reading a picture a tool returned",
+                             f"the phase said {seen[0][0]!r}")
+            self.assertEqual([c for _, c, _ in seen], [(0, 2), (1, 2)], "and how far along the set is")
+            self.assertEqual([ix for _, _, ix in seen], [(1, 2), (2, 2)],
+                             "the encoder knows which of the two it is on, so the log line can say so")
+            text = out.getvalue()
+            self.assertIn("picture 1/2", text)
+            self.assertIn("picture 2/2", text)
+            self.assertIsNone(getattr(v, "encoding_index", "left over"), "the index does not outlive the request")
+
     def test_pictures_already_read_are_not_claimed_as_work(self):
         with self.service() as (svc, v, pipe):
             self.prepare(svc, range(2))
