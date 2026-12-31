@@ -63,19 +63,59 @@
       if (!db) problem("memory");
       return !!db;
     }
+    // Three answers, not one: the array when the store answered, [] when the store is genuinely empty, and
+    // null when the read FAILED. Those are different facts, and the page read the third as the second: one
+    // record whose payload file is gone aborts the whole batch (Chromium answers NotReadableError, "Data lost
+    // due to missing file"), the page saw an empty list, ran the one-time migration off localStorage, and drew
+    // a single blank row over sixty intact chats (the owner, 2026-12-31: "every time I reload, my chats
+    // disappear"). A store that cannot be read must never look like a store with nothing in it.
     function all() {
       return new Promise((resolve) => {
-        if (!db) { resolve([]); return; }
+        if (!db) { resolve([]); return; }              // no store at all: the memory list, exactly as before
         // the result is on the request, not on the store: reading it at oncomplete gives nothing
         let req;
         // A browser can close the connection under the page - another tab deleted the database, this tab was
         // evicted and restored - and transaction() then THROWS. A page that cannot read its chat list should
-        // still open on an empty one and say the list is not being kept, not fail to start at all.
+        // say so once and carry on, not fail to start at all.
         try { req = db.transaction("chats", "readonly").objectStore("chats").getAll(); }
-        catch (e) { problem("failed"); resolve([]); return; }
+        catch (e) { problem("failed"); resolve(null); return; }
         req.onsuccess = () => resolve(req.result || []);
-        req.onerror = () => resolve([]);
-        req.transaction.onabort = () => resolve([]);        // an aborted read fires abort, not error: do not hang
+        // deliberately NOT problem() here: it warns once a visit (the `told` flag), and the write that follows a
+        // read failure has the better message. The page reports a failed read itself, where it knows what the
+        // salvage read found - see openChats (chats-ui.js).
+        req.onerror = () => resolve(null);
+        req.transaction.onabort = () => resolve(null);    // an aborted read fires abort, not error: do not hang,
+                                                          // and do not report an unreadable store as an empty one
+      });
+    }
+    // The batch read died with one poisoned record in it: ask for the keys, then read each record in a
+    // transaction of its own, so the one conversation the browser cannot deserialize costs that conversation
+    // and not every other one. Measured on the owner's store on 2026-12-31: getAll() aborted, and 59 of 60
+    // records came back one at a time.
+    function allPerKey() {
+      return new Promise((resolve) => {
+        if (!db) { resolve({chats: [], unreadable: []}); return; }
+        let req, t;
+        try { t = db.transaction("chats", "readonly"); req = t.objectStore("chats").getAllKeys(); }
+        catch (e) { resolve({chats: [], unreadable: [], failed: true}); return; }
+        req.onsuccess = () => each(req.result || []);
+        req.onerror = () => resolve({chats: [], unreadable: [], failed: true});
+        t.onabort = () => resolve({chats: [], unreadable: [], failed: true});
+        async function each(keys) {
+          const chats = [], unreadable = [];
+          for (const key of keys) {
+            const rec = await new Promise((done) => {
+              let t2, r2;
+              try { t2 = db.transaction("chats", "readonly"); r2 = t2.objectStore("chats").get(key); }
+              catch (e) { done(undefined); return; }                 // the connection closed under us
+              r2.onsuccess = () => done(r2.result);
+              r2.onerror = () => done(undefined);
+              t2.onabort = () => done(undefined);                    // this record is the poisoned one
+            });
+            if (rec === undefined || rec === null) unreadable.push(key); else chats.push(rec);
+          }
+          resolve({chats, unreadable});
+        }
       });
     }
     // one record read, for the other tab's re-read before a write
@@ -117,7 +157,7 @@
       watch(t);
       tell("deleted", id);
     }
-    return {start, all, get, put, remove,
+    return {start, all, allPerKey, get, put, remove,
             tombstoned, relive: (id) => tombstones.delete(id),
             get usable() { return !!db; }};
   }

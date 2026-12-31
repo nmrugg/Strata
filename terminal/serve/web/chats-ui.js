@@ -262,12 +262,36 @@ async function openChats(fromScreen) {
   await chatStore.start();
   attStore.start();     // the kept originals: a second database, and nothing waits for it (attstore.js keeps
                         // its one start promise, so an attach that lands first still gets its bytes written)
-  chats = (await chatStore.all()).map(dropToolOpenChat);   // a record is a chat: clean its messages, not itself
+  const read = await chatStore.all();    // array: the store answered; []: it is empty; null: the read FAILED
+  let unreadable = [], readFailed = false;
+  if (read === null) {
+    readFailed = true;
+    const salv = await chatStore.allPerKey();        // one poisoned record must not hide the rest (chatstore.js)
+    chats = salv.chats.map(dropToolOpenChat);
+    unreadable = salv.unreadable || [];
+  } else chats = read.map(dropToolOpenChat);         // a record is a chat: clean its messages, not itself
   // PORT (fork): posts that came back from the record are HELD. Restoring a queue and firing it on the
   // reader's behalf, minutes later, in a tab they just opened, is not what they asked for; the row shows a
   // Send button for exactly that reason.
   for (const c of chats) for (const q of (c.queue || [])) q.held = true;
-  if (!chats.length) {
+  if (readFailed) {
+    // said once, in the reader's language, with the count in it: an unreadable record that leaves no trace is
+    // indistinguishable from a lost conversation, and the reader cannot tell which one they are looking at.
+    // The 2026-12-31 case was sixty records in DevTools and a silent empty sidebar.
+    toast("warn", tr("store.title", "Chat list not saved"), unreadable.length
+      ? tr("store.unreadable", `${unreadable.length} conversation(s) could not be read and are not in the list. ` +
+           `The other ${chats.length} are here - export them before anything else touches this store.`)
+      : tr("store.unreadall", "The saved chat list could not be read. Your conversations are not necessarily gone: " +
+           "reload, and do not clear this site's data - that is what would delete them."),
+      9000,
+      // the record is beyond reading, so leaving it costs the whole list on every load: offer to drop it, by
+      // name, and write nothing until the reader says so (dropUnreadable)
+      unreadable.length ? {label: tr("store.drop", "Delete the unreadable"), run: () => dropUnreadable(unreadable)} : null);
+  }
+  // A FAILED read is not an empty store. The one-time migration below turns the old single chat in
+  // localStorage into a record - right when the list is genuinely empty, wrong when the store refused to answer
+  // and the salvage read found nothing readable: writing a blank chat then buries the evidence of what failed.
+  if (!chats.length && !readFailed) {
     const old = fromScreen ? messages : dropToolOpen(store.get("chat", []));
     if (old.length) {
       const c = {...H.newChat(), messages: old, time: old[old.length - 1].time || Date.now()};
@@ -284,6 +308,29 @@ async function openChats(fromScreen) {
   if (!store.get(draftKey(), "")) saveDraft();
   loadDraft();
 }
+// A record the browser cannot read is not a conversation anyone can get back - the bytes are already gone - and
+// it takes the whole list read down with it, every load, forever. The reader used to be left with a blank sidebar
+// and no word about it; now they are told, shown the ids, and asked. Nothing is deleted unless they say yes.
+// (the owner, 2026-12-31: "I don't want to manually find the broken one. There's no risk if it's already
+// broken. It could ask if I want to delete the bad id.")
+async function dropUnreadable(keys) {
+  if (!keys || !keys.length) return;
+  const shown = keys.slice(0, 8).join("\n");
+  if (!confirm(tr("store.drop.ask",
+      `${keys.length} conversation(s) cannot be read: the browser has lost their bytes, and that is why the chat ` +
+      `list fails every time you load the page.\n\nDelete them? Export first if you are not sure.\n\n` +
+      shown + (keys.length > 8 ? `\n…and ${keys.length - 8} more` : "")))) return;
+  for (const k of keys) chatStore.remove(k);
+  // IndexedDB runs a connection's transactions in the order they were opened, so the reads queued above have
+  // all finished by the time this one starts: the answer below is about the store as it now is, not as it was.
+  const again = await chatStore.all();
+  toast(again === null ? "warn" : "success", tr("store.title", "Chat list not saved"),
+    again === null
+      ? tr("store.drop.still", "They are gone, but the list still cannot be read. Do not clear this site's data - " +
+           "use Export to save what is on the screen.")
+      : tr("store.drop.done", "Removed. The chat list reads normally again."), 7000);
+}
+
 async function setChatList(on, fromScreen) {
   listOn = on;
   $("sidebar").hidden = !on;

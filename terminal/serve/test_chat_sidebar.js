@@ -263,6 +263,10 @@ function makeDb(name, storesDef, hooks, seed) {
         });
       },
       get(key) {
+        // hooks.poisonKeys: these records exist but their bytes cannot be read - the same abort the batch
+        // read takes, scoped to one key, which is how a missing blob file behaves in a real browser.
+        // The flag must be set BEFORE the transaction's own microtask decides, i.e. here, not in the callback.
+        if (hooks.poisonKeys && hooks.poisonKeys.includes(key)) t._poison = true;
         return request(t, (req) => {
           req.result = key in data[st] ? JSON.parse(JSON.stringify(data[st][key])) : undefined;
           return true;
@@ -271,10 +275,21 @@ function makeDb(name, storesDef, hooks, seed) {
       delete(key) {
         return request(t, (req) => { if (refused(req)) return false; delete data[st][key]; req.result = true; return true; });
       },
+      getAllKeys() {
+        return request(t, (req) => { req.result = Object.keys(data[st]); return true; });
+      },
       getAll() {
+        // ONE record whose payload the browser cannot read aborts the whole batch: Chromium answers
+        // NotReadableError ("Data lost due to missing file"), the request never succeeds, and reads of the
+        // other keys in their own transactions still work. hooks.poisonGetAll is that state, and it has to be
+        // flagged before the transaction's microtask decides - not from inside the request callback.
+        // mark it as a batch read; whether it dies is decided when the transaction RUNS, not here, because a
+        // delete queued moments earlier may already have removed the unreadable record by then
+        if (hooks.poisonGetAll && (!hooks.poisonDb || hooks.poisonDb === name)) t._batchRead = true;
         return request(t, (req) => {
           // a full store refuses writes, not reads: only an aborted transaction takes the read down
           if (hooks.abort && (!hooks.abortDb || hooks.abortDb === name)) return false;
+          if (t.error) return false;          // the transaction aborted before this request could answer
           // a real IndexedDB read structured-clones: the record and the object the page gets back are separate.
           // Handing out the live objects made case 5 pass for the wrong reason - writing chats[0].title wrote the
           // record by aliasing - so an app that stops mutating the object it read looked like a regression.
@@ -291,8 +306,20 @@ function makeDb(name, storesDef, hooks, seed) {
     if (hooks.deadDb && (!hooks.deadDbName || hooks.deadDbName === name)) throw new Error("The database connection is closed");
     const t = {error: null, oncomplete: null, onerror: null, onabort: null, objectStore: (s2) => storeFor(s2, t)};
     queueMicrotask(() => {
-      const cut = hooks.abort && (!hooks.abortDb || hooks.abortDb === name);
-      if (full() || cut) { t.error = {name: full() ? "QuotaExceededError" : hooks.abort}; t.onabort && t.onabort(); }
+      // a full store refuses WRITES, not reads (the comment on getAll says so, and a real browser agrees):
+      // aborting a readonly transaction on quota made the stub contradict its own model and let a quota test
+      // pass by way of a failed read.
+      // a batch read dies while one of the unreadable records is still in the store, and recovers once it is
+      // gone - which is what the page's post-delete re-read depends on
+      const missing = (hooks.poisonGetAll && (!hooks.poisonDb || hooks.poisonDb === name) && t._batchRead)
+        ? (hooks.poisonKeys ? hooks.poisonKeys.some((k) => k in (data[st] || {})) : true) : false;
+      const poisoned = t._poison || missing;
+      const cut = (hooks.abort && (!hooks.abortDb || hooks.abortDb === name)) || poisoned;
+      if ((full() && mode === "readwrite") || cut) {
+        t.error = {name: (full() && mode === "readwrite") ? "QuotaExceededError"
+                                    : (poisoned ? "NotReadableError" : hooks.abort)};
+        t.onabort && t.onabort();
+      }
       else if (t.oncomplete) t.oncomplete();
     });
     return t;
@@ -6540,6 +6567,67 @@ const msg = (text) => ({role: "user", text, time: Date.now()});
     done.push("server-busy-is-not-silence: the quiet watchdog re-arms while /metrics says the server is reading "
               + "pictures, waiting for the turn, prefilling or running a tool - it only ends a turn when the "
               + "server says it is doing nothing at all");
+  }
+
+  // 175. ONE unreadable record is not an empty chat list. A record whose value file is gone makes Chromium
+  //      abort the whole getAll() with NotReadableError ("Data lost due to missing file"); chatstore.all()
+  //      used to answer that with [], which is the same answer the page gets from a store with nothing in it.
+  //      openChats() then ran the one-time migration off localStorage and drew a single blank row. The owner's
+  //      store on 2026-12-31: sixty records in DevTools, one blank chat on the page, and re-importing them only
+  //      lasted until the next reload ("everytime I reload the page, my chats disappear").
+  {
+    const seed = {};
+    for (let i = 0; i < 3; i++) seed["p" + i] = {id: "p" + i, title: "kept " + i, time: Date.now() - i * 3600000,
+                                                 messages: [msg("kept " + i)]};
+    const d = run({poisonGetAll: true, poisonKeys: ["p1"]},
+                  {"strata.chat": JSON.stringify([{role: "user", text: "the old single chat", time: Date.now()}])}, seed);
+    for (let i = 0; i < 12; i++) await wait();
+    assert.strictEqual(d.s.chats.length, 2, "the two readable records survived a batch read that died: " + d.s.chats.length);
+    assert.strictEqual(rows(d.s), 2, "and both are on the list");
+    assert.ok(d.s.chats.every((c) => c.id), "no blank chat was written over them");
+    assert.ok(!d.s.chats.some((c) => (c.messages || []).some((m) => m.text === "the old single chat")),
+              "a FAILED read is not an empty store: the localStorage migration did not run");
+    const tt = d.s.el("toasts").children.map((x) => ((x.querySelector(".st-toast__title").textContent || "") + " " +
+                                                 (x.querySelector(".t-text").textContent || "")));
+    assert.ok(tt.some((x) => /could not be read/i.test(x)), "the reader is told one conversation is missing: " + tt);
+    // the negative control: with the poison gone, an empty store still migrates - the fix must not eat that
+    const e = run({}, {"strata.chat": JSON.stringify([{role: "user", text: "the old single chat", time: Date.now()}])}, {});
+    for (let i = 0; i < 12; i++) await wait();
+    assert.strictEqual(e.s.chats.length, 1, "an empty store still migrates the single chat of before");
+    assert.strictEqual(firstText(e.s.chats[0]), "the old single chat", "and the reader still sees the old conversation");
+    done.push("one unreadable record: the rest of the list survives the aborted batch read, and a failed read is not an empty store");
+  }
+
+  // 176. the page offers to drop the record that kills the read, and drops nothing the reader did not approve.
+  {
+    const seed = {};
+    for (let i = 0; i < 3; i++) seed["q" + i] = {id: "q" + i, title: "ok " + i, time: Date.now() - i * 1000, messages: [msg("ok " + i)]};
+    const d = run({poisonGetAll: true, poisonKeys: ["q1"]}, {}, seed);
+    for (let i = 0; i < 12; i++) await wait();
+    const btnOf = (x) => (x.children || []).find((c) => (c.className || "").includes("st-btn--secondary"));
+    const btns = d.s.el("toasts").children.map(btnOf).filter(Boolean);
+    assert.strictEqual(btns.length, 1, "the warning carries exactly one action: drop the unreadable record");
+    d.confirmAnswer.yes = false;
+    btns[0].onclick();
+    for (let i = 0; i < 8; i++) await wait();
+    assert.strictEqual(d.confirms.length, 1, "the reader is asked before anything is written");
+    assert.ok(d.confirms[0].includes("q1"), "and asked by name: " + d.confirms[0]);
+    assert.ok("q1" in d.records, "answering no deletes nothing");
+    // yes: that record goes, the others stay, and the page re-reads to prove the store is healthy again
+    const seed2 = {};
+    for (let i = 0; i < 3; i++) seed2["r" + i] = {id: "r" + i, title: "ok " + i, time: Date.now() - i * 1000, messages: [msg("ok " + i)]};
+    const e = run({poisonGetAll: true, poisonKeys: ["r1"]}, {}, seed2);
+    for (let i = 0; i < 12; i++) await wait();
+    const eb = e.s.el("toasts").children.map(btnOf).filter(Boolean);
+    e.confirmAnswer.yes = true;
+    eb[0].onclick();
+    for (let i = 0; i < 12; i++) await wait();
+    assert.ok(!("r1" in e.records), "answering yes drops the unreadable record");
+    assert.ok("r0" in e.records && "r2" in e.records, "and only that record");
+    const et = e.s.el("toasts").children.map((x) => ((x.querySelector(".st-toast__title").textContent || "") + " " +
+                                                (x.querySelector(".t-text").textContent || "")));
+    assert.ok(et.some((x) => /reads normally again/.test(x)), "the re-read says the store is healthy: " + et);
+    done.push("unreadable record: asked by name, no delete without a yes, and the store is re-read afterwards");
   }
 
   finished = true;      // must be the LAST thing before the report: set anywhere earlier, the hung-await guard

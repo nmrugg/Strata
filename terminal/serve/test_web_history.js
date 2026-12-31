@@ -202,7 +202,21 @@ function makeIdb(hooks = {}, seed = {}) {
     },
     getAll() {
       const req = request();
-      queueMicrotask(() => { if (hooks.abort) return; req.result = Object.values(data); req.onsuccess && req.onsuccess(); });
+      // one record whose bytes are gone aborts the WHOLE batch in a real browser (NotReadableError: "Data lost
+      // due to missing file"), while single-key reads in their own transactions still work
+      if (hooks.poisonGetAll) current._poison = true;
+      queueMicrotask(() => { if (hooks.abort || current._poison) return; req.result = Object.values(data); req.onsuccess && req.onsuccess(); });
+      return req;
+    },
+    getAllKeys() {
+      const req = request();
+      queueMicrotask(() => { if (hooks.abort) return; req.result = Object.keys(data); req.onsuccess && req.onsuccess(); });
+      return req;
+    },
+    get(key) {
+      const req = request();
+      if (hooks.poisonKeys && hooks.poisonKeys.includes(key)) current._poison = true;
+      queueMicrotask(() => { if (hooks.abort || current._poison) return; req.result = data[key]; req.onsuccess && req.onsuccess(); });
       return req;
     },
   };
@@ -210,7 +224,10 @@ function makeIdb(hooks = {}, seed = {}) {
     const t = {error: null, oncomplete: null, onerror: null, onabort: null, objectStore: () => store};
     current = t;
     queueMicrotask(() => {
-      if (hooks.quota || hooks.abort) { t.error = {name: hooks.quota ? "QuotaExceededError" : hooks.abort}; t.onabort && t.onabort(); }
+      if (hooks.quota || hooks.abort || t._poison) {
+        t.error = {name: hooks.quota ? "QuotaExceededError" : (t._poison ? "NotReadableError" : hooks.abort)};
+        t.onabort && t.onabort();
+      }
       else if (t.oncomplete) t.oncomplete();
     });
     return t;
@@ -283,10 +300,20 @@ Object.assign(cases, {
     a.store.put(chat("bad")); await wait();
     assert.deepEqual(a.problems, ["failed"]);
   },
-  async store_a_read_that_aborts_answers_empty() {
+  async store_a_read_that_aborts_answers_null_not_empty() {
     const a = mk({abort: "DataError"}, {c0: chat("c0")});
     await a.store.start();
-    assert.deepEqual(await a.store.all(), [], "no hang, no records");
+    // NOT []: that was the bug of 2026-12-31. An unreadable store answered the same as an empty one, the page
+    // ran the one-time migration, and one blank row stood where sixty conversations were sitting.
+    assert.strictEqual(await a.store.all(), null, "no hang - and a failed read is not reported as an empty store");
+  },
+  async store_salvage_reads_past_one_unreadable_record() {
+    const a = mk({poisonGetAll: true, poisonKeys: ["c1"]}, {c0: chat("c0"), c1: chat("c1"), c2: chat("c2")});
+    await a.store.start();
+    assert.strictEqual(await a.store.all(), null, "the batch read dies on one poisoned record");
+    const s = await a.store.allPerKey();
+    assert.deepEqual(s.chats.map((c) => c.id).sort(), ["c0", "c2"], "every readable record still comes back");
+    assert.deepEqual(s.unreadable, ["c1"], "and the unreadable one is named, not silently dropped");
   },
 });
 
